@@ -356,3 +356,7 @@ RUNS=100000 SEED=42 ./scripts/fuzz.sh
 - [verify](fuzz/fuzz_targets/verify.rs) 从分支、回边和递归种子变异出最多 128 条指令。通过验证后分别传入两个布尔值，每次调用限制为 256 fuel、8 帧和 64 个 Slot。四字节分组仅用于生成测试数据。当前使用固定函数签名和寄存器类型，不覆盖全部原生操作和宿主能力。
 
 增量语料保存在 `fuzz/corpus/`。已有语料会影响随机探索顺序，复现崩溃时使用保存的输入，如 `cargo +nightly fuzz run compile fuzz/artifacts/compile/<文件名>`。可用 `cargo +nightly fuzz tmin compile <路径>` 缩小样本，再把触发条件加入常规回归测试。
+
+## 许可证
+
+Tyle 使用 [Apache License 2.0](LICENSE)。

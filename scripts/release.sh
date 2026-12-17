@@ -17,6 +17,7 @@ archive() {
         -C "$stage" -cf - "$1" | gzip -n > "$stage/$1.tar.gz"
 }
 mkdir "$stage/$src"
+cp LICENSE "$stage/$src/"
 # Only include project sources. Omit generated targets, local caches and fuzz runs.
 find Cargo.toml Cargo.lock .gitignore ./*.md crates gui web scripts examples \
     fuzz/Cargo.toml fuzz/Cargo.lock fuzz/.gitignore fuzz/fuzz_targets fuzz/seeds \
@@ -35,7 +36,7 @@ tar -xzf "$stage/$src.tar.gz" -C "$stage/check"
     cargo build --offline --locked --release --target "$host" -p tyle-cli
     mkdir "$stage/$bin"
     strip -o "$stage/$bin/tyle" "$CARGO_TARGET_DIR/$host/release/tyle"
-    cp -r examples LANGUAGE.md TOOLING.md MODULES.md RELEASE.md "$stage/$bin/"
+    cp -r LICENSE examples LANGUAGE.md TOOLING.md MODULES.md RELEASE.md "$stage/$bin/"
 )
 (
     cd "$stage/$bin"

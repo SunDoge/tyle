@@ -12,5 +12,6 @@ mkdir -p dist/runtime
 wasm-bindgen --target web --out-dir dist/runtime --out-name core --no-typescript \
     target/wasm32-unknown-unknown/release/tyle_web.wasm
 cp sdk/* dist/runtime/
+cp ../LICENSE dist/runtime/
 cp playground/* dist/
 cp ../examples/{types,sum,build,validation,constants}.tyl dist/
