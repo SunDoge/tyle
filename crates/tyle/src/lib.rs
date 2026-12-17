@@ -148,6 +148,7 @@ impl<A: Arguments, T: Tyle> Callback<A, Vec<T>> {
     {
         let values = self.prepare(vm, args)?;
         let value = vm.call_index(self.id, values.as_ref(), fuel)?;
+        let _schemas = convert::SchemaCacheScope::new(self.module.registry());
         let input = Input::new(&self.module, &vm.runtime.heap, value);
         let inputs = input.array_inputs::<T>().map_err(failure)?;
         let bytes = inputs

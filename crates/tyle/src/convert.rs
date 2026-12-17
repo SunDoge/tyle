@@ -431,9 +431,77 @@ thread_local! {
         std::cell::RefCell::new((Vec::new(),0))
     };
 }
+struct CheckedSchemas {
+    registry: usize,
+    types: std::collections::HashMap<std::any::TypeId, Type>,
+}
+
+thread_local! {
+    static CHECKED_SCHEMAS: std::cell::RefCell<Option<CheckedSchemas>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+// A conversion borrows the verified registry for the cache's entire lifetime.
+// Nested conversions restore the previous cache before returning.
+pub(crate) struct SchemaCacheScope<'a> {
+    previous: Option<CheckedSchemas>,
+    registry: PhantomData<&'a Registry>,
+}
+
+impl<'a> SchemaCacheScope<'a> {
+    pub(crate) fn new(types: &'a Registry) -> Self {
+        let previous = CHECKED_SCHEMAS.replace(Some(CheckedSchemas {
+            registry: std::ptr::from_ref(types) as usize,
+            types: Default::default(),
+        }));
+        Self {
+            previous,
+            registry: PhantomData,
+        }
+    }
+}
+
+impl Drop for SchemaCacheScope<'_> {
+    fn drop(&mut self) {
+        CHECKED_SCHEMAS.replace(self.previous.take());
+    }
+}
+
 #[doc(hidden)]
 pub struct SchemaGuard(std::marker::PhantomData<*const ()>);
 impl SchemaGuard {
+    /// Validate a derived schema, reusing a successful match in the active
+    /// conversion of this verified registry.
+    pub fn check<T: 'static, Site: 'static>(
+        types: &Registry,
+        validate: impl FnOnce() -> Result<Type, Trap>,
+    ) -> Result<Type, Trap> {
+        let registry = std::ptr::from_ref(types) as usize;
+        let schema = std::any::TypeId::of::<Site>();
+        if let Some(ty) = CHECKED_SCHEMAS.with_borrow(|cache| {
+            cache
+                .as_ref()
+                .filter(|cached| cached.registry == registry)?
+                .types
+                .get(&schema)
+                .copied()
+        }) {
+            return Ok(ty);
+        }
+        let _guard = Self::enter::<T>()?;
+        let ty = validate()?;
+        CHECKED_SCHEMAS.with_borrow_mut(|cache| {
+            if let Some(cached) = cache.as_mut()
+                && cached.registry == registry
+                && cached.types.len() < 128
+            {
+                cached.types.insert(schema, ty);
+            }
+        });
+        Ok(ty)
+    }
+
     pub fn enter<T: 'static>() -> Result<Self, Trap> {
         SCHEMA.with_borrow_mut(|(stack, work)| {
             let id = std::any::TypeId::of::<T>();

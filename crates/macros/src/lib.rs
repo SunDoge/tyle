@@ -141,13 +141,15 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
                 format!("pub {}", #declaration)
             }
             fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
-                let _guard=::tyle::SchemaGuard::enter::<#schema_type>()?;
-                let ty=types.lookup(stringify!(#name)).ok_or(::tyle::Trap::SignatureMismatch)?;
-                let desc=types.descriptor(ty).ok_or(::tyle::Trap::SignatureMismatch)?;
-                let cases=desc.variants();
-                if !matches!(desc.kind,::tyle::Kind::#kind(_))||cases.len()!=#count{return Err(::tyle::Trap::SignatureMismatch)}
-                #(#checks)*
-                Ok(ty)
+                struct SchemaSite;
+                ::tyle::SchemaGuard::check::<#schema_type, SchemaSite>(types, || {
+                    let ty=types.lookup(stringify!(#name)).ok_or(::tyle::Trap::SignatureMismatch)?;
+                    let desc=types.descriptor(ty).ok_or(::tyle::Trap::SignatureMismatch)?;
+                    let cases=desc.variants();
+                    if !matches!(desc.kind,::tyle::Kind::#kind(_))||cases.len()!=#count{return Err(::tyle::Trap::SignatureMismatch)}
+                    #(#checks)*
+                    Ok(ty)
+                })
             }
             fn write(self,module:&::tyle::Module,heap:&mut ::tyle::Heap)->::std::result::Result<::tyle::Value,::tyle::Trap>{
                 let ty=<Self as ::tyle::Tyle>::ty(module.registry())?;
