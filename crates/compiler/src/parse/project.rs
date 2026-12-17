@@ -3,6 +3,7 @@
 use super::*;
 use bumpalo::Bump;
 use std::collections::{BTreeMap, BTreeSet};
+mod syntax;
 
 pub type Sources = Vec<(String, Vec<u8>)>;
 /// Resolve a file-local specifier to a canonical package identity. The loader
@@ -17,6 +18,7 @@ pub struct Project {
     files: Vec<File>,
     tests: Vec<(String, Span)>,
     end: usize,
+    syntax_cache: Option<syntax::Cache>,
 }
 struct File {
     path: String,
@@ -35,6 +37,7 @@ struct Graph<'a> {
     loaded: BTreeSet<String>,
     visiting: BTreeSet<String>,
     tokens: usize,
+    entry: &'a str,
 }
 fn error(s: Span, msg: impl Into<String>) -> Diagnostic {
     Diagnostic {
@@ -98,6 +101,29 @@ fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &
     Ok((specifier, alias))
 }
 impl Project {
+    /// Keep a bounded, in-memory cache of the syntax of imported source files.
+    /// Every compilation still resolves imports and checks their types.
+    pub fn with_syntax_cache() -> Self {
+        Self {
+            syntax_cache: Some(syntax::Cache::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Number of imported source files reused during the last compilation.
+    pub fn syntax_cache_hits(&self) -> usize {
+        self.syntax_cache.as_ref().map_or(0, |cache| cache.hits)
+    }
+
+    fn reset(&mut self) {
+        self.files.clear();
+        self.tests.clear();
+        self.end = 0;
+        if let Some(cache) = &mut self.syntax_cache {
+            cache.hits = 0;
+        }
+    }
+
     fn file(&self, span: Span) -> Option<&File> {
         let index = self.files.partition_point(|f| f.start <= span.start);
         self.files.get(index.checked_sub(1)?)
@@ -118,7 +144,7 @@ impl Project {
         &self.tests
     }
     pub fn compile_file(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedModule> {
-        *self = Self::default();
+        self.reset();
         let arena = Bump::new();
         let checked = crate::parse_file(bytes, &arena, Registry::default())?;
         self.finish(checked, require_main, None)
@@ -157,7 +183,7 @@ impl Project {
         require_main: bool,
         prelude: Option<&str>,
     ) -> Result<VerifiedModule> {
-        *self = Self::default();
+        self.reset();
         let arena = Bump::new();
         let mut graph = Graph {
             arena: &arena,
@@ -165,6 +191,7 @@ impl Project {
             loaded: BTreeSet::new(),
             visiting: BTreeSet::new(),
             tokens: 0,
+            entry,
         };
         if let Some(prelude) = prelude {
             // The entry implicitly imports the prelude.
@@ -251,37 +278,14 @@ impl<'a> Graph<'a> {
                 start,
                 package: id.into(),
             });
-            let bytes = &project.files.last().unwrap().bytes;
-            let source = std::str::from_utf8(bytes).map_err(|e| {
-                let n = start + e.valid_up_to();
-                diag(
-                    "E001",
-                    "invalid UTF-8",
-                    Span {
-                        start: n,
-                        end: n + e.error_len().unwrap_or(bytes.len() - e.valid_up_to()),
-                    },
-                )
-            })?;
-            let offset = |s: &mut Span| {
-                s.start += start;
-                s.end += start;
+            let file = project.files.last().unwrap();
+            let cache = if id == self.entry {
+                None
+            } else {
+                project.syntax_cache.as_mut()
             };
-            let mut tokens =
-                tokenize(self.arena.alloc_str(source), Some(self.arena)).map_err(|mut e| {
-                    offset(&mut e.span);
-                    e
-                })?;
-            self.tokens += tokens.len();
-            if self.tokens > MAX_TOKENS {
-                return Err(limit(at));
-            }
-            for t in &mut tokens {
-                offset(&mut t.span);
-            }
-            tokens.pop();
+            let mut groups = self.groups(file, cache, at)?;
             let mut aliases = BTreeMap::new();
-            let mut groups = project_groups(expand::explicit_results(tokens)?, self.arena)?;
             for group in groups.extract_if(.., |g| g[0].text == "import" && g[1].text != "fn") {
                 let span = group[0].span;
                 let (specifier, alias) = package_import(&group, self.arena)?;
@@ -304,6 +308,56 @@ impl<'a> Graph<'a> {
         self.visiting.remove(id);
         self.loaded.insert(id.into());
         Ok(())
+    }
+
+    fn groups(
+        &mut self,
+        file: &File,
+        mut cache: Option<&mut syntax::Cache>,
+        at: Span,
+    ) -> Result<Vec<Vec<Token<'a>>>> {
+        if let Some(cache) = cache.as_mut()
+            && let Some((count, groups)) =
+                cache.get(file, self.arena, MAX_TOKENS - self.tokens, at)?
+        {
+            self.tokens += count;
+            return Ok(groups);
+        }
+        let source = std::str::from_utf8(&file.bytes).map_err(|e| {
+            let n = file.start + e.valid_up_to();
+            diag(
+                "E001",
+                "invalid UTF-8",
+                Span {
+                    start: n,
+                    end: n + e.error_len().unwrap_or(file.bytes.len() - e.valid_up_to()),
+                },
+            )
+        })?;
+        let relocate = |mut diagnostic: Diagnostic| {
+            syntax::shift_span(&mut diagnostic.span, file.start);
+            diagnostic
+        };
+        let mut tokens =
+            tokenize(self.arena.alloc_str(source), Some(self.arena)).map_err(relocate)?;
+        let count = tokens.len();
+        if count > MAX_TOKENS - self.tokens {
+            return Err(limit(at));
+        }
+        self.tokens += count;
+        tokens.pop();
+        let mut groups = expand::explicit_results(tokens)
+            .and_then(|tokens| project_groups(tokens, self.arena))
+            .map_err(relocate)?;
+        if let Some(cache) = cache
+            && count <= syntax::MAX_FILE_TOKENS
+        {
+            cache.insert(file, count, &groups);
+        }
+        for token in groups.iter_mut().flatten() {
+            syntax::shift_token(token, file.start, self.arena);
+        }
+        Ok(groups)
     }
 }
 

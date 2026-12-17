@@ -161,6 +161,43 @@ fn diagnostic_spans_are_byte_offsets_in_original_file() {
 }
 
 #[test]
+fn cached_imports_recheck_dependencies_and_relocate_diagnostics() {
+    let library = r#"import "local/value"; pub fn answer()->i64{value::get()}"#;
+    let files = |main: &str, value: &str| {
+        let mut files = Files::default();
+        files.add("local", "main", main);
+        files.add("local/lib", "lib", library);
+        files.add("local/value", "value", value);
+        files
+    };
+    let main = r#"import "local/lib"; fn main()->i64{lib::answer()}"#;
+    let value = "pub fn get()->i64{42}";
+    let mut project = Project::with_syntax_cache();
+    project
+        .compile("local", &mut files(main, value), true)
+        .unwrap();
+    assert_eq!(project.syntax_cache_hits(), 0);
+    let edited = format!("// shift the spans of every imported file\n{main}");
+    project
+        .compile("local", &mut files(&edited, value), true)
+        .unwrap();
+    assert_eq!(project.syntax_cache_hits(), 2);
+    let changed = "pub fn get()->bool{true}";
+    let err = project
+        .compile("local", &mut files(&edited, changed), true)
+        .unwrap_err();
+    let actual = project.locate(err.span).unwrap();
+    assert_eq!(project.syntax_cache_hits(), 1);
+    let mut fresh = Project::default();
+    let expected = fresh
+        .compile("local", &mut files(&edited, changed), true)
+        .unwrap_err();
+    assert_eq!(err.code, expected.code);
+    assert_eq!(actual, fresh.locate(expected.span).unwrap());
+    assert_eq!(actual.0, "local/lib/lib.tyl");
+}
+
+#[test]
 fn public_methods_can_use_private_state_but_cannot_expose_private_types() {
     let lib = "struct Inner{v:i64} pub struct S{inner:Inner}
         pub fn make()->S{S{inner:Inner{v:17}}}
