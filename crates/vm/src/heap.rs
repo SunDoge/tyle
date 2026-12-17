@@ -68,6 +68,7 @@ pub(crate) type View<'a> = Payload<&'a [u8], &'a [Value]>;
 enum Stored<'a> {
     Bytes(Range<usize>),
     Values(Range<usize>),
+    Collect(Range<usize>, usize),
     External(u64),
     Shared(std::sync::Arc<dyn std::any::Any + Send + Sync>),
     Pointer(Option<&'a (dyn std::any::Any + Send + Sync)>),
@@ -416,6 +417,50 @@ impl<'a> Heap<'a> {
         }
         Ok(self.publish(ty, Stored::Values(dest)))
     }
+    // Iterator collection uses a private immutable chain. Each append stores
+    // two values, and only the finished array exposes a contiguous slice.
+    pub(crate) fn collect_len(&self, chain: Value) -> Result<usize, Trap> {
+        match self.stored(chain)? {
+            Stored::Collect(_, len) => Ok(*len),
+            Stored::Values(r) if r.is_empty() => Ok(0),
+            _ => Err(Trap::InvalidHandle),
+        }
+    }
+
+    pub(crate) fn collect_push(
+        &mut self,
+        ty: Type,
+        chain: Value,
+        item: Value,
+    ) -> Result<Value, Trap> {
+        let len = self
+            .collect_len(chain)?
+            .checked_add(1)
+            .ok_or(Trap::HeapLimit)?;
+        let remaining = self.prepare()?;
+        let range = reserve_tail(&mut self.values, 2, self.limits.storage, remaining)?;
+        self.values.extend([chain, item]);
+        Ok(self.publish(ty, Stored::Collect(range, len)))
+    }
+
+    pub(crate) fn collect_finish(&mut self, ty: Type, mut chain: Value) -> Result<Value, Trap> {
+        let len = self.collect_len(chain)?;
+        if len == 0 {
+            return Ok(chain);
+        }
+        let remaining = self.prepare()?;
+        let dest = reserve_tail(&mut self.values, len, self.limits.storage, remaining)?;
+        for _ in 0..len {
+            let Stored::Collect(range, _) = self.stored(chain)? else {
+                return Err(Trap::InvalidHandle);
+            };
+            chain = self.values[range.start];
+            self.values.push(self.values[range.start + 1]);
+        }
+        self.values[dest.clone()].reverse();
+        Ok(self.publish(ty, Stored::Values(dest)))
+    }
+
     pub(crate) fn keys(&mut self, ty: Type, src: Value) -> Result<Value, Trap> {
         let Stored::Values(r) = self.stored(src)? else {
             return Err(Trap::InvalidHandle);
@@ -476,7 +521,7 @@ impl<'a> Heap<'a> {
             Stored::Values(r) => View::Values(&self.values[r.clone()]),
             Stored::External(k) => View::External(*k),
             Stored::Shared(_) | Stored::Pointer(Some(_)) => View::Pointer,
-            Stored::Pointer(None) => return Err(Trap::InvalidHandle),
+            Stored::Pointer(None) | Stored::Collect(..) => return Err(Trap::InvalidHandle),
         })
     }
     /// Borrow immutable UTF-8 for the heap lifetime. The host retains the storage.
@@ -624,6 +669,22 @@ impl<'a> Heap<'a> {
         if !types.valid(v.ty()) || matches!(v,Value::Type(t) if !types.valid(t)) {
             return Err(Trap::SignatureMismatch);
         }
+        if matches!(v, Value::Ref(h) if h.generation != 0) {
+            return match self.stored(v)? {
+                Stored::Pointer(None) => Err(Trap::InvalidHandle),
+                // A collector travels in an array register. Only CollectFinish
+                // can materialize it as a contiguous array.
+                Stored::Collect(..)
+                    if !matches!(
+                        types.descriptor(v.ty()).map(|d| &d.kind),
+                        Some(Kind::Array(_))
+                    ) =>
+                {
+                    Err(Trap::InvalidHandle)
+                }
+                _ => Ok(()),
+            };
+        }
         if matches!(v, Value::Ref(_))
             && let View::EmptyClosure(site) = self.get(v)?
             && !matches!(types.descriptor(v.ty()).map(|d|&d.kind),Some(Kind::Closure{captures,..}) if captures.get(site).is_some_and(Vec::is_empty))
@@ -680,7 +741,7 @@ impl<'a> Heap<'a> {
             mark(v, &mut self.cells, &mut self.work)
         }
         while let Some(i) = self.work.pop() {
-            if let Some(Stored::Values(r)) = &self.cells[i].data {
+            if let Some(Stored::Values(r) | Stored::Collect(r, _)) = &self.cells[i].data {
                 for &v in &self.values[r.clone()] {
                     mark(v, &mut self.cells, &mut self.work)
                 }
@@ -712,7 +773,7 @@ impl<'a> Heap<'a> {
             }
         });
         compact(&mut self.values, &mut self.cells, &mut self.work, |d| {
-            if let Stored::Values(r) = d {
+            if let Stored::Values(r) | Stored::Collect(r, _) = d {
                 Some(r)
             } else {
                 None

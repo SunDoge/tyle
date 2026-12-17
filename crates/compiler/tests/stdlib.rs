@@ -316,3 +316,34 @@ fn schema_builders_disappear_before_execution() {
         .is_err()
     );
 }
+
+#[test]
+fn collect_large_ranges_in_order_with_bounded_fuel() {
+    let code = r#"fn main() -> str {
+        let names = (0..10000).map(|i| i+1).collect();
+        let empty = (0..0).collect();
+        "${names.len()} ${names.get(0)} ${names.get(9999)} ${empty.len()}"
+    }"#;
+    // The compiler's default runtime has a 4 MiB heap.
+    assert_eq!(run(code, 400_000).unwrap(), "10000 1 10000 0");
+}
+
+#[test]
+fn collector_keeps_links_and_elements_alive_during_gc() {
+    let module = compile(
+        br#"
+        fn main() -> str {
+            let names = (0..250).map(|i| "name${i}").collect();
+            names.get(0) + names.get(249)
+        }
+    "#,
+    )
+    .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    vm.set_auto_gc(true);
+    let value = vm.call("main", &[], 8_000_000).unwrap();
+    assert!(vm.runtime.heap.collections() > 0);
+    assert_eq!(vm.runtime.heap.as_str(value).unwrap(), "name0name249");
+}

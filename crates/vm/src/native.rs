@@ -21,6 +21,8 @@ pub enum Native {
     Array(Type),
     Map(Type),
     Push,
+    CollectPush,
+    CollectFinish,
     Put,
     Get,
     Keys(Type),
@@ -87,7 +89,10 @@ impl Native {
             (Map(t), []) if matches!(container(types,*t),Some(Kind::Map(k,_)) if k.is_integer() || matches!(k,Bool|Str|Atom|Bytes)) => {
                 Some(*t)
             }
-            (Push, [t, e]) if matches!(container(types,*t),Some(Kind::Array(a)) if e==a) => {
+            (Push | CollectPush, [t, e]) if matches!(container(types,*t),Some(Kind::Array(a)) if e==a) => {
+                Some(*t)
+            }
+            (CollectFinish, [t]) if matches!(container(types, *t), Some(Kind::Array(_))) => {
                 Some(*t)
             }
             (Put, [t, k, v]) if matches!(container(types,*t),Some(Kind::Map(a,b)) if k==a&&v==b) => {
@@ -648,6 +653,9 @@ impl<'a> Runtime<'a> {
         };
         for (index, &a) in args.iter().enumerate() {
             self.heap.validate(types, a)?;
+            if index == 0 && matches!(n, CollectPush | CollectFinish) {
+                continue;
+            }
             // Captures copy handles, never traverse referenced payloads.
             if matches!(n, Close(..) | ClosureIs(_) | Capture(..)) {
                 cost = cost.checked_add(1).ok_or(Trap::OutOfFuel)?;
@@ -678,6 +686,11 @@ impl<'a> Runtime<'a> {
             let bytes = self.heap.as_bytes(args[1])?.len();
             cost = cost
                 .checked_add(comparisons.checked_mul(bytes).ok_or(Trap::OutOfFuel)? as u64)
+                .ok_or(Trap::OutOfFuel)?;
+        }
+        if let (CollectFinish, [chain]) = (n, args) {
+            cost = cost
+                .checked_add(self.heap.collect_len(*chain)? as u64)
                 .ok_or(Trap::OutOfFuel)?;
         }
         if let (TextCases(table), [v]) = (n, args) {
@@ -786,6 +799,8 @@ impl<'a> Runtime<'a> {
             } as i64),
             Array(_) | Map(_) => h.insert(out, View::Values(args))?,
             Push => h.update(out, args[0], &args[1..], None)?,
+            CollectPush => h.collect_push(out, args[0], args[1])?,
+            CollectFinish => h.collect_finish(out, args[0])?,
             Put => {
                 let replace = find(h, h.values(args[0])?, args[1])?;
                 h.update(out, args[0], &args[1..], replace)?

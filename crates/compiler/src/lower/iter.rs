@@ -420,6 +420,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut edges = LoopEdges::default();
+        let collecting = matches!(consumer, Consumer::Collect);
         match consumer {
             Consumer::For(label, names, stmts) => {
                 self.enter_loop(label, LoopMode::Control)?;
@@ -449,7 +450,7 @@ impl<'a> Builder<'a> {
                 let t = self.specialization("Array", &[self.regs[value]], s)?;
                 let array = self.reg(t, s)?;
                 self.code[init].op = Op::Native(array, Native::Array(t), Box::new([]));
-                let next = self.native(Native::Push, vec![array, value], s)?;
+                let next = self.native(Native::CollectPush, vec![array, value], s)?;
                 self.emit(Op::Move(array, next), s);
                 acc = Some(array);
             }
@@ -545,6 +546,9 @@ impl<'a> Builder<'a> {
         }
         if let Some(exit) = last {
             self.patch(exit);
+        }
+        if collecting {
+            return self.native(Native::CollectFinish, vec![acc.unwrap()], s);
         }
         Ok(acc.unwrap_or(cursor))
     }
