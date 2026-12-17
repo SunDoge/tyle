@@ -118,6 +118,23 @@ impl<A: Arguments, T: Tyle> Callback<A, Vec<T>> {
         vm: &'h mut Vm,
         args: A,
         fuel: u64,
+        map: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Vec<U>, E>
+    where
+        T: Read<'h>,
+        E: From<Failure>,
+    {
+        self.map_array_with_budget(vm, args, fuel, MAX_COPY_BYTES, map)
+    }
+
+    /// Map an array using a host-selected budget for retained output.
+    /// A nested mapping shares the active outer budget.
+    pub fn map_array_with_budget<'h, U, E>(
+        &'h self,
+        vm: &'h mut Vm,
+        args: A,
+        fuel: u64,
+        copy_bytes: usize,
         mut map: impl FnMut(T) -> Result<U, E>,
     ) -> Result<Vec<U>, E>
     where
@@ -133,7 +150,7 @@ impl<A: Arguments, T: Tyle> Callback<A, Vec<T>> {
             .len()
             .checked_mul(size_of::<U>().max(1))
             .ok_or_else(|| failure(Trap::HeapLimit))?;
-        let _budget = convert::CopyBudget::charge(bytes).map_err(failure)?;
+        let _budget = convert::CopyBudget::charge_with_limit(bytes, copy_bytes).map_err(failure)?;
         let mut out = Vec::new();
         out.try_reserve_exact(inputs.len())
             .map_err(|_| failure(Trap::OutOfMemory))?;

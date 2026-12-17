@@ -362,9 +362,12 @@ impl Drop for BorrowedOutput {
 pub(crate) struct CopyBudget(bool);
 impl CopyBudget {
     pub(crate) fn charge(bytes: usize) -> Result<Self, Trap> {
+        Self::charge_with_limit(bytes, MAX_COPY_BYTES)
+    }
+    pub(crate) fn charge_with_limit(bytes: usize, limit: usize) -> Result<Self, Trap> {
         let left = COPY_LEFT.get();
         let remaining = left
-            .unwrap_or(MAX_COPY_BYTES)
+            .unwrap_or(limit)
             .checked_sub(bytes)
             .ok_or(Trap::HeapLimit)?;
         COPY_LEFT.set(Some(remaining));

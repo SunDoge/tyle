@@ -420,4 +420,10 @@ fn mapped_array_borrows_strings_from_the_vm() {
         .unwrap();
     assert_eq!(text, ["é 中文", "é 中文"]);
     assert!(std::ptr::eq(text[0], text[1]));
+    let err = rows
+        .map_array_with_budget(&mut vm, (), 10_000, 1, |row| {
+            Ok::<_, tyle::Failure>(row.text)
+        })
+        .unwrap_err();
+    assert_eq!(err.trap, Trap::HeapLimit);
 }
