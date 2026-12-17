@@ -56,7 +56,7 @@
 4. 调用 `task.complete(id, result)` 恢复对应协程，可任意顺序完成。借助 `task.text`、`task.bytes`、`task.import_inline` 构造返回值。结果须通过类型、句柄和宽度检查。重复或过期 ID 返回 InvalidHandle，不影响活动任务。合法请求的 Trap 或错误类型由 complete 在导入位置报告，并终止整个任务组。
 5. `task.pending()` 列出未完成 ID。取消或出错时宿主负责终止外部 I/O 或忽略迟到数据。VM 在回滚动作前尝试执行已登记的 [defer 清理](LANGUAGE.md#defer-资源清理)，然后清空执行状态。宿主需要自己设置超时，fuel 不计外部等待时间。
 
-运行 `cargo run -q -p tyle-compiler --example suspend` 查看[线程与消息队列示例](compiler/examples/suspend.rs)。同步 `Vm::call` 在执行可挂起导入前返回 WouldBlock，不发送请求。Wasm 和输入记录模式暂不支持该导入。
+运行 `cargo run -q -p tyle-compiler --example suspend` 查看[线程与消息队列示例](crates/compiler/)examples/suspend.rs)。同步 `Vm::call` 在执行可挂起导入前返回 WouldBlock，不发送请求。Wasm 和输入记录模式暂不支持该导入。
 
 ## 并发任务组
 
@@ -119,18 +119,18 @@ runtime.collect(&[text, other]);
 assert_eq!(runtime.heap.as_str(text).unwrap(), input);
 ```
 
-`s.bytes()` 只改变句柄的视图类型。任一视图作为根都能保持对象存活。GC 可搬移池内数据，不能跨可变调用缓存裸地址。零拷贝限于文本载荷，首次创建句柄可能扩容对象表，解码结果的 Result 封装及错误消息也可能占用堆空间。参见[互操作回归测试](compiler/tests/utf8.rs)。
+`s.bytes()` 只改变句柄的视图类型。任一视图作为根都能保持对象存活。GC 可搬移池内数据，不能跨可变调用缓存裸地址。零拷贝限于文本载荷，首次创建句柄可能扩容对象表，解码结果的 Result 封装及错误消息也可能占用堆空间。参见[互操作回归测试](crates/compiler/)tests/utf8.rs)。
 
 ## Rust 对象与动态分发
 
-运行 `cargo run -q -p tyle-compiler --example host_widget`，同一个 [Tyle 调用点](examples/host_widget.tyl) 对 [Rust 的两个 Draw 实现](compiler/examples/host_widget.rs) 分别输出 `I64(42)` 和 `I64(12)`。
+运行 `cargo run -q -p tyle-compiler --example host_widget`，同一个 [Tyle 调用点](examples/host_widget.tyl) 对 [Rust 的两个 Draw 实现](crates/compiler/)examples/host_widget.rs) 分别输出 `I64(42)` 和 `I64(12)`。
 
 1. 用 `HostPtr::<Box<dyn Draw>>::bind(module.registry(), "ptr<RustWidget>")` 绑定模块类型。Rust 载体须满足 `Send + Sync + 'static`，对象本身可以是局部变量。宿主选择 Rust 载体与 Tyle 标记的映射，访问时还会核对实际 Rust 类型。
 2. 用 `binding.grant` 授权一个导入。参数列表省略接收者，链接检查完整签名。回调获得借用的 Rust 对象、只读堆和其余参数。由 Rust 执行 trait 动态分发。需要新建返回值时可以用 `Runtime::grant`，在回调里通过 `binding.get` 读取对象，结束共享借用后再写堆。
 3. 用 `binding.borrow(&mut vm.runtime.heap, &object)` 得到脚本值。堆保存共享引用，外部对象占用由宿主计费。堆的生命周期不得超过对象。需要更新对象可使用 Rust 内部可变性。线程受限且不满足 Send + Sync 的 GUI 对象可继续通过 opaque 键在宿主线程处理。
 4. GC 时保留需要的根。调用 `binding.revoke` 后，所有副本都不能再取得该对象，旧句柄访问返回 InvalidHandle。撤销不会缩短 Rust 借用周期，也不会析构对象。独立注册的其他句柄不受影响。记录模式只写实例内句柄编号和代际，不记录地址或对象内容，不能据此跨实例还原对象状态。
 
-脚本侧的 `interface` 和 Rust trait 各自分发。两者通过明确授权的导入连接，无需读取 Rust 虚表布局。尚无自动绑定生成、裸指针 ABI 或自动跨线程调度。见[权限与回收测试](compiler/tests/pointers.rs)。
+脚本侧的 `interface` 和 Rust trait 各自分发。两者通过明确授权的导入连接，无需读取 Rust 虚表布局。尚无自动绑定生成、裸指针 ABI 或自动跨线程调度。见[权限与回收测试](crates/compiler/)tests/pointers.rs)。
 
 ## 权限与确定性
 
@@ -160,7 +160,7 @@ Provider 未授权时链接失败，授权但缺失时返回 Result::Err。动�
 
 显式闭包使用一个 Slot。非空环境是堆上的不可变记录，首项为当前签名下的创建点编号，其后按声明顺序保存捕获值。内联聚合值通过现有的装箱路径保存，GC 沿环境追踪存活的引用。空环境用代际 0 和创建点编号加一表示，不占堆单元。普通堆单元的代际从 1 开始。VM 检查堆归属、签名和空环境的创建点。
 
-编译器为每种用到的签名生成一个分发函数和各创建点的独立函数体。验证器检查分发入口签名、创建点、捕获位置与类型。运行时读取字段前重新检查环境标签。所有跳转和调用都遵守原有工作区和 fuel 限制，脚本没有可修改的代码指针。当前分发按创建点顺序测试，最坏开销随同签名创建点数量线性增长。一次间接调用通常需要分发和函数体两个帧。见[负例与资源测试](compiler/tests/closures.rs)。
+编译器为每种用到的签名生成一个分发函数和各创建点的独立函数体。验证器检查分发入口签名、创建点、捕获位置与类型。运行时读取字段前重新检查环境标签。所有跳转和调用都遵守原有工作区和 fuel 限制，脚本没有可修改的代码指针。当前分发按创建点顺序测试，最坏开销随同签名创建点数量线性增长。一次间接调用通常需要分发和函数体两个帧。见[负例与资源测试](crates/compiler/)tests/closures.rs)。
 
 ### 持久根与长调用
 
@@ -175,7 +175,7 @@ vm.runtime.collect(&[]);
 assert!(weak.get(&vm).is_none()); // 假设捕获环境已无其他根
 ```
 
-- 宿主可用 `vm.persist(value)` 保留 Value 或强类型闭包，导入回调内可用 `heap.persist(value)`。克隆 Persistent 会共享根，最后一个副本析构后解除保留。弱引用只检查当前堆、代际和类型，其他根仍能让它存活。标量和无捕获闭包无需堆单元。HostPtr::share 保存的 Arc 在单元回收或堆销毁时释放，Rust 对象由最后一个 Arc 析构。参见[宿主资源测试](compiler/tests/roots.rs)。
+- 宿主可用 `vm.persist(value)` 保留 Value 或强类型闭包，导入回调内可用 `heap.persist(value)`。克隆 Persistent 会共享根，最后一个副本析构后解除保留。弱引用只检查当前堆、代际和类型，其他根仍能让它存活。标量和无捕获闭包无需堆单元。HostPtr::share 保存的 Arc 在单元回收或堆销毁时释放，Rust 对象由最后一个 Arc 析构。参见[宿主资源测试](crates/compiler/)tests/roots.rs)。
 - 登记根由宿主主动调用，会使用 Rust 系统分配器保存 Arc 和弱引用表，元数据不计入脚本堆字节限额。登记数受对象上限约束。需要严格限制系统分配的宿主可继续使用手动根，并保持自动回收关闭。
 - `vm.set_auto_gc(true)` 在寄存器解释器的分配、挂起和返回等指令边界检查增长阈值。回收前按工作区、根、对象表和载荷预扣 fuel。根包括入口实参、任务组结果、挂起或运行中的所有已用槽位及已登记的根。按槽位位模式保守扫描，普通数字或过期槽可能延长对象寿命。扫描不会赋予脚本访问权。未实现增量回收。单条原生操作内没有回收点，仍可能耗尽分区。
 - 启用前须登记所有跨调用持有的引用。宿主回调、Future 或事件队列保留的临时引用也要登记，或复制成宿主拥有的数据。对 yield 交出的值可在再次恢复前调用 `task.persist(value)`。Wasm 后端仍在调用间由宿主选择回收时机。

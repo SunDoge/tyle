@@ -1,4 +1,4 @@
-// Embedded QuickJS counterpart to wasm/examples/register.rs.
+// Embedded QuickJS counterpart to crates/wasm/examples/register.rs.
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>

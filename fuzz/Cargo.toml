@@ -9,8 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-tyle-compiler = { path = "../compiler" }
-tyle-vm = { path = "../vm" }
+tyle-compiler = { path = "../crates/compiler" }
+tyle-vm = { path = "../crates/vm" }
 
 [workspace]
 

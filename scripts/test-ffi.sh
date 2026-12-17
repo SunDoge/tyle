@@ -16,7 +16,7 @@ for line in open(sys.argv[1]):
 sys.exit("missing shared library")
 PY
 )
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Iffi/include ffi/tests/host.c "$lib" -Wl,-rpath,"$(dirname "$lib")" -o "$build/c"
-"${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -Iffi/include ffi/tests/host.cpp "$lib" -Wl,-rpath,"$(dirname "$lib")" -o "$build/cpp"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Icrates/ffi/include crates/ffi/tests/host.c "$lib" -Wl,-rpath,"$(dirname "$lib")" -o "$build/c"
+"${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -Icrates/ffi/include crates/ffi/tests/host.cpp "$lib" -Wl,-rpath,"$(dirname "$lib")" -o "$build/cpp"
 "$build/c"
 "$build/cpp"

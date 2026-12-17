@@ -18,7 +18,7 @@ archive() {
 }
 mkdir "$stage/$src"
 # Only include project sources. Omit generated targets, local caches and fuzz runs.
-find Cargo.toml Cargo.lock .gitignore ./*.md cli compiler vm wasm macros tyle ffi gui web scripts examples \
+find Cargo.toml Cargo.lock .gitignore ./*.md crates gui web scripts examples \
     fuzz/Cargo.toml fuzz/Cargo.lock fuzz/.gitignore fuzz/fuzz_targets fuzz/seeds \
     \( -name target -o -name node_modules -o -path web/dist -o -name .tyle-cache -o -name .git \) -prune -o \
     -type f \( -name '*.rs' -o -name '*.tyl' -o -name '*.toml' -o -name '*.lock' -o -name '*.md' \

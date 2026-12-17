@@ -10,7 +10,7 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
-tyle = { path = "../tyle" }
+tyle = { path = "../crates/tyle" }
 plico = { git = "https://github.com/SunDoge/plico", tag = "v0.10.0" }
 plico-tree = { git = "https://github.com/SunDoge/plico", tag = "v0.10.0" }
 plico-desktop = { git = "https://github.com/SunDoge/plico", tag = "v0.10.0" }

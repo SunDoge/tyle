@@ -1,6 +1,6 @@
 # Rust 与 Tyle 互调用
 
-依赖工作区的 `tyle` crate 可使用绑定宏和类型化调用。只需寄存器 VM 的宿主仍可单独依赖 `tyle-vm`。运行 `cargo run -q -p tyle --example bindings`，由 [Rust 宿主](tyle/examples/bindings.rs) 拼接声明和 [Tyle 函数](examples/bindings.tyl)，得到 42。该脚本片段依赖宿主提供的声明，不能单独交给 CLI 编译。
+依赖工作区的 `tyle` crate 可使用绑定宏和类型化调用。只需寄存器 VM 的宿主仍可单独依赖 `tyle-vm`。运行 `cargo run -q -p tyle --example bindings`，由 [Rust 宿主](crates/tyle/)examples/bindings.rs) 拼接声明和 [Tyle 函数](examples/bindings.tyl)，得到 42。该脚本片段依赖宿主提供的声明，不能单独交给 CLI 编译。
 
 ## 调用入口与授权
 
@@ -15,7 +15,7 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 
 - `pub fn` 允许类型化查找。查找时核对 0 至 8 个参数和结果类型，缓存函数索引。单参数写成 `(arg,)`。调用仍检查模块身份、签名、权限、工作区和 fuel。
 - Rust 的 `#[tyle::export]` 生成同名模块，提供 `declaration()` 与 `grant(&module, &mut vm.runtime, cost)`。声明由宿主在编译前拼入源文件，成本在导入执行前扣除。用 `vm.runtime.link(&module)` 在启动前检查所有导入。注册过宏绑定的 Runtime 只接受当前注册表，替换模块后重新创建 Runtime 并显式授权。
-- `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。虚调用由 Rust 完成。参见[可运行测试](tyle/tests/bindings.rs)。
+- `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/)tests/bindings.rs)。
 - 绑定宏依赖 Rust crate 名 `tyle`。生成的声明参与正常的名称检查和语法检查，源位置按拼接后的文本计算。程序员仍需选择权限、执行预算和宿主对象的生命周期。
 
 ## 类型映射
@@ -68,7 +68,7 @@ pub fn setup(name: str) -> void {
 }
 ```
 
-宿主把 `button::declaration()` 加入源码并调用 `button::grant`。setup 完成后可取出 handler，释放锁，再执行 `handler.call(&mut vm, (1,), 500)`。支持通过 call_async 驱动可挂起闭包。可以用 `let handler = vm.persist(handler)?;` 自动登记并在注销时 drop。若手动管理，每次 GC 都要把 `handler.root()` 加入根集合，例如 `vm.runtime.collect(&[handler.root()])`。仅克隆 Rust 句柄不会自动登记 GC 根。注销事件时释放句柄并停止保留根。跨堆、跨模块或环境被回收后调用会返回 InvalidHandle。回调中不要重入正在执行的 VM。参见[完整测试](tyle/tests/bindings.rs)。
+宿主把 `button::declaration()` 加入源码并调用 `button::grant`。setup 完成后可取出 handler，释放锁，再执行 `handler.call(&mut vm, (1,), 500)`。支持通过 call_async 驱动可挂起闭包。可以用 `let handler = vm.persist(handler)?;` 自动登记并在注销时 drop。若手动管理，每次 GC 都要把 `handler.root()` 加入根集合，例如 `vm.runtime.collect(&[handler.root()])`。仅克隆 Rust 句柄不会自动登记 GC 根。注销事件时释放句柄并停止保留根。跨堆、跨模块或环境被回收后调用会返回 InvalidHandle。回调中不要重入正在执行的 VM。参见[完整测试](crates/tyle/)tests/bindings.rs)。
 
 ## 资源边界
 

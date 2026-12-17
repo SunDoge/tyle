@@ -20,11 +20,11 @@ fn user_schema() -> type {
 type User = user_schema();
 ```
 
-运行 `cargo run -q -p tyle-cli -- test examples/schema.tyl`。输入经过 JSON 解码，再由手写的纯函数验证年龄和姓名长度。姓名按 Unicode 标量计数，最多读 33 个就能判断是否超过 32。缺少 bio 时得到 None。测试包含错误输入和中文姓名。[编译器测试](compiler/tests/stdlib.rs) 还检查生成的字段类型和最终模块中没有 named_record、user_schema、with_field。
+运行 `cargo run -q -p tyle-cli -- test examples/schema.tyl`。输入经过 JSON 解码，再由手写的纯函数验证年龄和姓名长度。姓名按 Unicode 标量计数，最多读 33 个就能判断是否超过 32。缺少 bio 时得到 None。测试包含错误输入和中文姓名。[编译器测试](crates/compiler/)tests/stdlib.rs) 还检查生成的字段类型和最终模块中没有 named_record、user_schema、with_field。
 
 ## 当前成本
 
-[编译器](compiler/src/parse/stage.rs) 在独立注册表内生成并验证程序，复用寄存器 VM。每次类型求值有 4096 fuel、16 帧、1024 槽、64 个堆对象和 65536 字节堆预算。编译期只开放受控的类型操作。运行时不保留这个构造过程的临时形状表。应用仍需承担结构体布局、解析和校验的开销。当前 [JSON 解码器](vm/src/heap/json.rs) 会查询类型描述符。
+[编译器](crates/compiler/)src/parse/stage.rs) 在独立注册表内生成并验证程序，复用寄存器 VM。每次类型求值有 4096 fuel、16 帧、1024 槽、64 个堆对象和 65536 字节堆预算。编译期只开放受控的类型操作。运行时不保留这个构造过程的临时形状表。应用仍需承担结构体布局、解析和校验的开销。当前 [JSON 解码器](crates/vm/)src/heap/json.rs) 会查询类型描述符。
 
 ## 进一步设计，尚未实现
 

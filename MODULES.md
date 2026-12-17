@@ -2,7 +2,7 @@
 
 `tyle check .` 和 `tyle run .` 编译目录项目。传入文件路径仍按单文件处理。可运行的本地项目见 [examples/project](examples/project)，执行 `cargo run -q -p tyle-cli -- run examples/project` 得到 42。
 
-项目支持包间 `pub const`、`pub fn`、`pub struct`、`pub enum`、`pub interface` 和 `pub opaque`。结构体字段和固有方法分别写 pub。枚举变体跟随枚举可见性。导入依赖包不会将其中的函数加入根包的强类型宿主导出表。签名检查和字段访问检查见[项目测试](compiler/tests/project.rs)。私有字段属于源码访问规则，不适合存放依靠字段隐藏保护的秘密。反射和 JSON 仍会处理结构体字段。
+项目支持包间 `pub const`、`pub fn`、`pub struct`、`pub enum`、`pub interface` 和 `pub opaque`。结构体字段和固有方法分别写 pub。枚举变体跟随枚举可见性。导入依赖包不会将其中的函数加入根包的强类型宿主导出表。签名检查和字段访问检查见[项目测试](crates/compiler/)tests/project.rs)。私有字段属于源码访问规则，不适合存放依靠字段隐藏保护的秘密。反射和 JSON 仍会处理结构体字段。
 
 ## 最小项目
 
@@ -87,11 +87,11 @@ tyle run .
 
 ## 嵌入和诊断
 
-宿主实现 `tyle_compiler::Loader` 的 resolve 和 load。前者依据当前包和 use 分段返回规范包名，后者返回文件名和原始字节列表。相同包名只加载一次。传给 `Project::compile(entry, &mut loader, require_main)`，保留 Project 供 `locate(span)` 查回原路径、源文件和文件内半开字节区间。重新编译会替换源映射，保留旧模块时也应保留对应的 Project。[内存加载器示例](compiler/tests/project.rs) 不访问文件系统。
+宿主实现 `tyle_compiler::Loader` 的 resolve 和 load。前者依据当前包和 use 分段返回规范包名，后者返回文件名和原始字节列表。相同包名只加载一次。传给 `Project::compile(entry, &mut loader, require_main)`，保留 Project 供 `locate(span)` 查回原路径、源文件和文件内半开字节区间。重新编译会替换源映射，保留旧模块时也应保留对应的 Project。[内存加载器示例](crates/compiler/)tests/project.rs) 不访问文件系统。
 
 ## 获取边界
 
 - 根项目还可用绝对 `file:///...` Git URL 做本地开发和测试。传递依赖只接受 HTTPS 或 SSH。只支持 40 位 Git SHA-1 提交 ID。tag、rev 二选一。add 目前仅添加新别名，修改已有依赖请编辑清单后运行 fetch。
 - fetch 使用本机 Git，在临时裸仓库中读取根清单和普通 .tyl 文件。没有工作树，不递归检出子模块。缓存存放于项目的 `.tyle-cache/`，以清单与源码快照的 SHA-256 命名。提交 tyle.lock，忽略缓存。check 和 run 读取并校验依赖图的本地快照，仅把引用到的包交给编译器。快照损坏时用 fetch 按锁定提交重建。
 - 单个清单和锁文件均限 256 KiB，单仓库快照限 16 MiB、1024 个源文件及清单条目。依赖图上限 128 条边，编译图上限 128 个包、32 层、1024 个源文件，总源码与文件分隔预算 1 MiB。单次 Git 传输的磁盘、网络和时间开销由宿主管理。
-- 仅在可信的目录运行依赖管理命令，先核对仓库地址、清单和锁文件。Git 客户端配置、凭据、本地目录并发修改和远程仓库均在 VM 隔离范围之外。锁文件和快照摘要不证明发布者身份。测试使用临时本地 Git 仓库，见 [CLI 集成测试](cli/tests/packages.rs)。
+- 仅在可信的目录运行依赖管理命令，先核对仓库地址、清单和锁文件。Git 客户端配置、凭据、本地目录并发修改和远程仓库均在 VM 隔离范围之外。锁文件和快照摘要不证明发布者身份。测试使用临时本地 Git 仓库，见 [CLI 集成测试](crates/cli/)tests/packages.rs)。

@@ -1,6 +1,6 @@
 # Tyle 0.1.0 语言约定
 
-适用于编写脚本、生成代码和实现宿主。以[可执行示例](examples/quickstart.tyl)和[版本回归测试](compiler/tests/v010.rs)核对规则。[版本说明](RELEASE.md)划分本版范围和实验接口。
+适用于编写脚本、生成代码和实现宿主。以[可执行示例](examples/quickstart.tyl)和[版本回归测试](crates/compiler/)tests/v010.rs)核对规则。[版本说明](RELEASE.md)划分本版范围和实验接口。
 
 ## 推荐写法
 
@@ -167,7 +167,7 @@ fn offset(index: Scalar) -> Scalar {
 - `void` 使用无字段结构体表示。返回 void 的函数和方法可用 `return;` 或自然结束，调用可单独写成语句。其他结果仍须使用或显式丢弃。
 - 实例方法和普通函数一样可以挂起。保留迭代器终结操作 `sum` 和 `fold`。没有默认方法、关联类型或运行时注册实现。方法尚不能标注纯度，纯函数不允许调用它们。
 
-见[完整示例](examples/interface.tyl)与[正反例测试](compiler/tests/interface.rs)。
+见[完整示例](examples/interface.tyl)与[正反例测试](crates/compiler/)tests/interface.rs)。
 
 ## 枚举构造
 
@@ -270,7 +270,7 @@ fn main() -> i64 {
 - 同一任务组所有帧共享 16 个登记位置，递归或并发超限触发 DeferLimit。正常执行时各帧独立清理。发生 Trap 或宿主丢弃未完成任务时，在回滚堆之前按全组登记的逆序尝试剩余回调。取消时无法返回清理错误。回调执行的外部操作不会回滚。
 - 宿主须保证清理有界、不会挂起或 panic，最好不依赖额外的脚本堆分配。清理参数是 GC 根。进程终止、宿主强制遗忘任务和宿主代码崩溃不提供清理保证。脚本有权直接或多次调用已授权导入，宿主仍须校验资源所有权和句柄有效性。
 
-见[退出与故障测试](compiler/tests/defer.rs)和[两后端的 fuel 对照](wasm/tests/differential.rs)。
+见[退出与故障测试](crates/compiler/)tests/defer.rs)和[两后端的 fuel 对照](crates/wasm/)tests/differential.rs)。
 
 ## task 并发语句
 
@@ -361,7 +361,7 @@ fn count(data: bytes) -> Result<i64, str> {
 | `Map<str,T>` | JSON 对象，保留输入顺序，拒绝解转义后相同的键。不隐式转换其他键类型 |
 | 枚举 | 无载荷变体写 `"Idle"`，单位置载荷写 `{"Count":3}`，多个位置载荷写 `{"Pair":[4,5]}`，具名载荷写 `{"Point":{"x":7}}`。对象必须只有一个变体键 |
 
-null 只作为 JSON 输入存在。解码不执行隐式类型转换。字段规则和跨字段校验见[数据校验](#数据校验)。json::encode(value) 按相同映射返回 Result<str,str>。格式与传播的正反例见[双后端测试](wasm/tests/try_json.rs)。
+null 只作为 JSON 输入存在。解码不执行隐式类型转换。字段规则和跨字段校验见[数据校验](#数据校验)。json::encode(value) 按相同映射返回 Result<str,str>。格式与传播的正反例见[双后端测试](crates/wasm/)tests/try_json.rs)。
 
 ## 显式捕获闭包
 
@@ -528,13 +528,13 @@ fn main() -> i64 {
 
 `argument = [identifier ":"] expression`。调用列表允许结尾逗号。位置实参必须在所有命名实参之前，每个形参恰好提供一次。名字只在当前调用签名里解析。先按书写顺序求值，再按声明顺序传递寄存器。拒绝 `size(width = 7, ...)`，等号保留给赋值。现有位置调用无需修改。
 
-具名函数、导入、泛型函数、方法、task 和尾随块前的普通参数都适用。接口调用采用静态接口声明中的名字。参数改名会影响使用该名字的调用方。尾随块占据最后一个回调位置。闭包类型和内建操作没有公开参数名，按位置调用。见[正反例](compiler/tests/named_arguments.rs)。
+具名函数、导入、泛型函数、方法、task 和尾随块前的普通参数都适用。接口调用采用静态接口声明中的名字。参数改名会影响使用该名字的调用方。尾随块占据最后一个回调位置。闭包类型和内建操作没有公开参数名，按位置调用。见[正反例](crates/compiler/)tests/named_arguments.rs)。
 
 ## 数据校验
 
 校验也可以完全用普通函数编写。[Settings 示例](examples/validate.tyl) 使用 `#[pure] fn validate(kind: Type<Settings>, data: Settings) -> Result<Settings, str>` 返回业务错误。已有具体参数类型时可省略第一个形参。泛型版本可用 `Type<T>` 关联类型值与数据，访问具体字段需已知布局。
 
-若调用方只需要成功时的类型值，可用下列[已测试写法](compiler/tests/stdlib.rs)。`Type<T>` 在编译期关联两个实参。`?` 原样传播校验错误。成功时的 `type` 仍是普通类型值，不能作为数据已经校验的凭证。
+若调用方只需要成功时的类型值，可用下列[已测试写法](crates/compiler/)tests/stdlib.rs)。`Type<T>` 在编译期关联两个实参。`?` 原样传播校验错误。成功时的 `type` 仍是普通类型值，不能作为数据已经校验的凭证。
 
 ```tyl
 #[pure]
@@ -571,7 +571,7 @@ fn main() -> bool {
 
 ## 标准库与插值
 
-参见[服务器配置示例](examples/standard.tyl)和[语义测试](compiler/tests/stdlib.rs)。
+参见[服务器配置示例](examples/standard.tyl)和[语义测试](crates/compiler/)tests/stdlib.rs)。
 
 | 类型 | 操作 |
 | --- | --- |
@@ -608,4 +608,4 @@ fn width(input: Option<(i64, i64)>) -> i64 {
 - if 作表达式时必须有 else，支持 else if。条件为 bool，只执行选中的分支。每个能继续执行的分支以同型表达式结尾，末尾不写分号。提前 return、break 或 continue 的路径不产生合流值。没有任何结果路径的表达式会被拒绝。普通条件语句仍可省略 else。
 - 元组是固定布局的值，支持 2 至 16 个元素，位置从 0 开始。用 `(T, U)` 写类型，`(a, b)` 构造，按书写顺序求值。多返回值就是返回一个元组。嵌套元组可按位置读取、解构，JSON 表示为固定长度数组。`(x)` 仍然只是括号，暂不支持单元素元组。注册表中元组的规范名为 `Tuple<T,U>`。
 - `let Point { x, y: other } = p;` 按字段名解构。用 `..` 忽略剩余字段。解构绑定不可变，初始化表达式只求值一次。可能匹配失败的模式必须带 `else { ... };`，失败块必须退出当前路径，不可引用成功绑定。不可失败的模式不允许 else。
-- 枚举模式可用限定名或 `.Variant`，let 模式最外层的 Some、Ok、Err 还允许省略前导点。检查沿用 match 的模式矩阵。见[分支测试](compiler/tests/if_expr.rs)和[解构测试](compiler/tests/destructure.rs)。
+- 枚举模式可用限定名或 `.Variant`，let 模式最外层的 Some、Ok、Err 还允许省略前导点。检查沿用 match 的模式矩阵。见[分支测试](crates/compiler/)tests/if_expr.rs)和[解构测试](crates/compiler/)tests/destructure.rs)。

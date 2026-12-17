@@ -17,7 +17,7 @@ Rust 嵌入可直接使用 [tyle 强类型绑定](BINDINGS.md)，支持 `pub fn`
 
 [Plico 桌面示例](gui/README.md)由 Tyle 定义设置面板与点击回调。运行 `cargo run --locked --manifest-path gui/Cargo.toml`。追加 `-- --permissions` 可打开[权限计算器](gui/README.md#unix-权限计算器)。
 
-[C 与 C++ 嵌入](ffi/README.md)提供头文件、静态库和动态库。用 `./scripts/test-ffi.sh` 验证两个宿主。
+[C 与 C++ 嵌入](crates/ffi/)README.md)提供头文件、静态库和动态库。用 `./scripts/test-ffi.sh` 验证两个宿主。
 
 [defer 资源清理](LANGUAGE.md#defer-资源清理)支持在离开词法块、任务取消或触发 Trap 时逆序调用预先授权的同步宿主清理函数。
 
@@ -55,7 +55,7 @@ cargo run -q -p tyle-cli -- run examples/closures.tyl  # 42
 cargo run -q -p tyle-cli --features wasm -- run --wasm examples/build.tyl
 ```
 
-[构建规则](examples/rule.tyl) 要求 CppInfo 和声明动作的权限。普通 CLI 会拒绝它。[Rust 示例宿主](compiler/examples/build_rule.rs) 提供两项授权，调用后打印 `compile sdk/include/input.cpp`，不会执行命令。
+[构建规则](examples/rule.tyl) 要求 CppInfo 和声明动作的权限。普通 CLI 会拒绝它。[Rust 示例宿主](crates/compiler/)examples/build_rule.rs) 提供两项授权，调用后打印 `compile sdk/include/input.cpp`，不会执行命令。
 
 | 接口 | 约定 |
 | --- | --- |
@@ -87,7 +87,7 @@ check 和 run 将诊断写入 stderr，遇第一个错误即停。文本行列�
 - **[数值](examples/numbers.tyl)**　支持 [i8/i16/i32/i64、u8/u16/u32/u64、f32/f64](LANGUAGE.md#定宽数值)。整数按声明宽度检查溢出，浮点按声明精度逐步舍入。`i64` 独立保存全部 64 位，范围为 −2⁶³ 到 2⁶³−1。`f64` 使用 IEEE 754 双精度，支持 `1.5`、`2e-3`、负号、四则运算和比较。浮点字面量必须有限。浮点除零按 IEEE 754 产生无穷或 NaN。混合运算须显式转换，`f64(i)` 对不能精确表示的整数舍入，`i64(x)` 向零截断，对非有限值或越界值触发 Overflow。无 NaN 装箱。
 - **模式匹配**　[枚举与 match](examples/build.tyl)。支持单元、位置和具名载荷。具名参数按源码顺序求值、按声明顺序存储。已知目标枚举时可直接构造 `.Ok(user)`，见 [JSON 校验示例](examples/validation.tyl)。模式可写 `.Ok(.Some(n))` 或 `.Done { code, .. }`，支持完整路径、通配符 `_`、整数和布尔字面量。见[模式简写](LANGUAGE.md#match-模式简写)。守卫不参与穷尽证明。E212 表示被遮蔽的模式，E213 附遗漏样例，E214 表示模式矩阵超出预算。禁止递归内联布局和枚举隐式相等。
 - **数据类型**　不可变 UTF-8 文本 str 与二进制 bytes。`text.bytes()` 提供零拷贝视图，`str.from_utf8(data)` 检查编码，`text.chars()` 按 Unicode 标量遍历。见[示例](examples/utf8.tyl)和 [Rust 互操作](RUNTIME.md#rust-字符串互操作)。`struct` 按名义区分，`type A = B;` 声明透明别名。用 `module geometry { struct Point { x:i64 } }` 定义同一源码内的命名空间，通过 `geometry::Point` 引用。通过 `type_info(t).name`、`type_info(t).fields`、`type_info(t).variants` 读取反射信息，后两者返回 JSON 描述字符串。宿主可直接读取 Registry 的结构化描述。opaque 声明的对象只能由宿主提供。用 [ptr<T> 和 HostPtr](RUNTIME.md#rust-对象与动态分发) 可从脚本调用 Rust trait 对象。
-- **精确类型**　类型字面量、不可变别名和 type_of 可保留精确类型，`Type<User>` 限定特定类型值，允许拓宽为 type。在 `if t == User { ... }` 内可收窄不可变的动态类型。见[解码示例](examples/json.tyl)和[测试](compiler/tests/runtime.rs)。[JSON 解码](LANGUAGE.md#json-解码) 支持数值、布尔、字符串、嵌套结构体、数组、Option、字符串键 Map 和枚举。null 或缺失字段仅对 Option 合法。解码错误以 str 返回。
+- **精确类型**　类型字面量、不可变别名和 type_of 可保留精确类型，`Type<User>` 限定特定类型值，允许拓宽为 type。在 `if t == User { ... }` 内可收窄不可变的动态类型。见[解码示例](examples/json.tyl)和[测试](crates/compiler/)tests/runtime.rs)。[JSON 解码](LANGUAGE.md#json-解码) 支持数值、布尔、字符串、嵌套结构体、数组、Option、字符串键 Map 和枚举。null 或缺失字段仅对 Option 合法。解码错误以 str 返回。
 - **泛型**　[泛型与容器](examples/containers.tyl)。按需单态化函数、枚举和结构体。可以显式写出 `identity::<i64>(42)`，也可以让编译器从调用位置推导。Option 和 Result 使用普通泛型枚举定义。[try 块](examples/try.tyl) 用末尾表达式构造 Ok，`?` 把 Err 传播到最近的 try 或兼容的返回边界。Option 返回函数也支持传播 None。Trap 始终终止调用。[容器方法](LANGUAGE.md#容器操作) `xs.push(v)` 和 `m.put(k, v)` 返回新容器，`m.get(k)` 读取值，`m.keys()` 按首次插入顺序返回键。`s.len()` 对字符串计 UTF-8 字节。`s.intern()` 将 str 规范化为受限 atom。浮点数可作容器元素和 Map 的值，暂不支持浮点键。
 - **编译期计算**　[编译期求值与类型派生](examples/pure.tyl) 在独立的验证后 VM 中执行。后端选择、两套执行器的测量与限制见[测量记录](MEASUREMENTS.md)。
 
@@ -200,7 +200,7 @@ fn main() -> i64 {
 }
 ```
 
-块内可写语句，以最后一个表达式或显式 return 给出结果。块内的 return 仅结束当前块。普通实参先求值一次。块仅在执行 `body(...)` 时求值，每调用一次都重新执行，可以读写调用处的局部变量。隐藏的面板可以完全跳过子控件。最后一个参数带有 `#[noescape]` 时，临时块在编译期展开，禁止逃逸、保存和跨块跳转，这种模板不能作为宿主入口或导入。见[嵌套示例](examples/gui.tyl)，它演示布局计算与条件执行，绘制仍由宿主负责。[响应式布局](wasm/examples/common/layout.tyl) 演示宿主传入窗口宽度后，如何在单列与双列之间切换。
+块内可写语句，以最后一个表达式或显式 return 给出结果。块内的 return 仅结束当前块。普通实参先求值一次。块仅在执行 `body(...)` 时求值，每调用一次都重新执行，可以读写调用处的局部变量。隐藏的面板可以完全跳过子控件。最后一个参数带有 `#[noescape]` 时，临时块在编译期展开，禁止逃逸、保存和跨块跳转，这种模板不能作为宿主入口或导入。见[嵌套示例](examples/gui.tyl)，它演示布局计算与条件执行，绘制仍由宿主负责。[响应式布局](crates/wasm/)examples/common/layout.tyl) 演示宿主传入窗口宽度后，如何在单列与双列之间切换。
 
 ## `#[pure]` 与 type
 
@@ -235,7 +235,7 @@ fn main() -> i64 {
 
 ## Rust 嵌入
 
-依赖 `tyle-compiler` 和 `tyle-vm`。`compile` 接受库，`compile_script` 检查入口，`compile_named` 接受宿主的模块名和版本。预构造指令的宿主只需依赖 VM，见[最小宿主](vm/examples/minimal.rs)。
+依赖 `tyle-compiler` 和 `tyle-vm`。`compile` 接受库，`compile_script` 检查入口，`compile_named` 接受宿主的模块名和版本。预构造指令的宿主只需依赖 VM，见[最小宿主](crates/vm/)examples/minimal.rs)。
 
 ```rust
 use tyle_vm::{Frame, Slot, Type, Value, Vm};
@@ -255,7 +255,7 @@ assert_eq!(vm.call("select", &args, 10), Ok(Value::Type(Type::I64)));
 
 需要保留 UI 状态时，用 `#[state]` 标出一个结构体并提供 `#[pure] fn init() -> AppState`。宿主按需调用 `tyle_compiler::reload::LiveModule::reload`，无需文件监听器。运行 `cargo run -q -p tyle-compiler --example reload` 可看到[旧脚本](examples/reload/v1.tyl)的用户名和计数保留，[新脚本](examples/reload/v2.tyl)的新增字段采用初值。
 
-[宿主示例](compiler/examples/reload.rs)中的 `call` 自动将状态作为第一个参数，成功返回同一状态类型才更新它。调用 `collect` 时状态始终保留，宿主需传入其他仍使用的堆值。重载先编译、验证、检查新授权，再在独立堆上初始化和复制字段。成功后独占替换，失败时旧版本仍可用。旧模块可通过 Arc 留给独立 VM 中的在途任务。重载期间两代内存同时存在，初始化受 fuel 和工作区限制，宿主复制字段会额外消耗时间与内存。详见[状态规则](LANGUAGE.md#可选状态)。
+[宿主示例](crates/compiler/)examples/reload.rs)中的 `call` 自动将状态作为第一个参数，成功返回同一状态类型才更新它。调用 `collect` 时状态始终保留，宿主需传入其他仍使用的堆值。重载先编译、验证、检查新授权，再在独立堆上初始化和复制字段。成功后独占替换，失败时旧版本仍可用。旧模块可通过 Arc 留给独立 VM 中的在途任务。重载期间两代内存同时存在，初始化受 fuel 和工作区限制，宿主复制字段会额外消耗时间与内存。详见[状态规则](LANGUAGE.md#可选状态)。
 
 ### 协作式任务
 
@@ -288,7 +288,7 @@ fn load() -> i64 { return lookup("answer") + 1; }
 fn main() -> i64 { return load(); }
 ```
 
-运行 `cargo run -q -p tyle-compiler --example suspend` 输出 42。[Rust 示例](compiler/examples/suspend.rs) 展示授权、提交请求和恢复协程。详见[宿主协议](RUNTIME.md#可挂起的宿主调用)。
+运行 `cargo run -q -p tyle-compiler --example suspend` 输出 42。[Rust 示例](crates/compiler/)examples/suspend.rs) 展示授权、提交请求和恢复协程。详见[宿主协议](RUNTIME.md#可挂起的宿主调用)。
 
 ### 启动子任务
 
@@ -296,7 +296,7 @@ fn main() -> i64 { return load(); }
 
 ### 每实例分配器
 
-使用 `Runtime::new_in(limits, &allocator)` 借用实现 `std::alloc::Allocator + Sync` 的宿主分配器。也可用 [固定缓冲区示例](compiler/examples/fixed_memory.rs)，在调用前一次性分好对象表、GC 工作区和各载荷池。
+使用 `Runtime::new_in(limits, &allocator)` 借用实现 `std::alloc::Allocator + Sync` 的宿主分配器。也可用 [固定缓冲区示例](crates/compiler/)examples/fixed_memory.rs)，在调用前一次性分好对象表、GC 工作区和各载荷池。
 
 ```rust
 use tyle_vm::{FixedBuffer, Limits, Runtime, Vm};
@@ -336,7 +336,7 @@ cargo run -q -p tyle-cli -- run --fuel 1 examples/sum.tyl
 
 ### 属性测试和模糊测试
 
-`cargo test --workspace` 会运行 [proptest 属性测试](compiler/tests/properties.rs)。一项通过宿主传入完整范围的 i64，用 Rust 的受检算术对照脚本的计算结果和首个 Trap。另一项根据两条分支各自写过的寄存器集合预测验证结果，并对通过验证的模块执行两个分支。单独复跑可指定每项的用例数和随机种子。
+`cargo test --workspace` 会运行 [proptest 属性测试](crates/compiler/)tests/properties.rs)。一项通过宿主传入完整范围的 i64，用 Rust 的受检算术对照脚本的计算结果和首个 Trap。另一项根据两条分支各自写过的寄存器集合预测验证结果，并对通过验证的模块执行两个分支。单独复跑可指定每项的用例数和随机种子。
 
 ```sh
 PROPTEST_CASES=2048 PROPTEST_RNG_SEED=42 cargo test --locked -p tyle-compiler --test properties
