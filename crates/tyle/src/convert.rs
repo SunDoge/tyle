@@ -4,6 +4,10 @@ use Trap::SignatureMismatch as Bad;
 /// Owned or borrowed argument encoding. References passed into a VM are copied.
 pub trait Tyle: Sized {
     fn name() -> String;
+    /// Compare with the name returned by `name`, without requiring an allocation.
+    fn matches_name(name: &str) -> bool {
+        Self::name() == name
+    }
     fn declaration() -> String {
         String::new()
     }
@@ -25,7 +29,7 @@ pub trait Read<'a>: Tyle {
 /// A value whose VM type has been matched to the schema of `T`.
 pub struct CheckedInput<'a, T> {
     input: Input<'a>,
-    schema: std::marker::PhantomData<fn() -> T>,
+    schema: std::marker::PhantomData<fn(T) -> T>,
 }
 impl<'a, T> CheckedInput<'a, T> {
     pub fn into_input(self) -> Input<'a> {
@@ -80,13 +84,14 @@ impl<'a> Input<'a> {
     pub(crate) fn array_inputs<T: Tyle>(
         self,
     ) -> Result<impl ExactSizeIterator<Item = Result<CheckedInput<'a, T>, Trap>>, Trap> {
-        self.expect::<Vec<T>>()?;
-        let Some(Kind::Array(element)) =
-            self.module.registry().descriptor(self.ty).map(|d| &d.kind)
-        else {
+        let registry = self.module.registry();
+        let descriptor = registry.descriptor(self.ty).ok_or(Bad)?;
+        let Kind::Array(element) = descriptor.kind else {
             return Err(Bad);
         };
-        let element = *element;
+        if !Vec::<T>::matches_name(&descriptor.name) || element != T::ty(registry)? {
+            return Err(Bad);
+        }
         Ok(self.slots()?.iter().map(move |&value| {
             if value.ty() != element {
                 return Err(Bad);
@@ -102,6 +107,25 @@ impl<'a> Input<'a> {
             return Err(Bad);
         };
         usize::try_from(*tag).map_err(|_| Bad)
+    }
+    #[doc(hidden)]
+    pub fn fields(self) -> Result<Fields<'a>, Trap> {
+        let slots = self.slots()?;
+        let Some(Value::I64(tag)) = slots.first() else {
+            return Err(Bad);
+        };
+        let tag = usize::try_from(*tag).map_err(|_| Bad)?;
+        let variant = self
+            .module
+            .registry()
+            .variant(self.ty, tag)
+            .ok_or(Trap::InvalidVariant)?;
+        Ok(Fields {
+            parent: self,
+            tag,
+            fields: variant.fields.iter(),
+            slots: &slots[1..],
+        })
     }
     pub fn field<T: Read<'a>>(self, index: usize) -> Result<T, Trap> {
         let types = self.module.registry();
@@ -120,10 +144,46 @@ impl<'a> Input<'a> {
         T::read(child)
     }
 }
+// Derived readers consume fields in declaration order, so each field's
+// width is resolved once and the parent payload is looked up only once.
+#[doc(hidden)]
+pub struct Fields<'a> {
+    parent: Input<'a>,
+    tag: usize,
+    fields: std::slice::Iter<'a, (String, Type)>,
+    slots: &'a [Value],
+}
+impl<'a> Fields<'a> {
+    pub fn tag(&self) -> usize {
+        self.tag
+    }
+
+    pub fn read<T: Read<'a>>(&mut self) -> Result<T, Trap> {
+        let &(_, ty) = self.fields.next().ok_or(Bad)?;
+        let registry = self.parent.module.registry();
+        let child = if registry.inline(ty) {
+            let (inline, tail) = self.slots.split_at_checked(registry.width(ty)).ok_or(Bad)?;
+            self.slots = tail;
+            Input {
+                ty,
+                inline,
+                value: None,
+                ..self.parent
+            }
+        } else {
+            let (&value, tail) = self.slots.split_first().ok_or(Bad)?;
+            self.slots = tail;
+            Input::new(self.parent.module, self.parent.heap, value)
+        };
+        T::read(child)
+    }
+}
+
 macro_rules! scalar{
     ($($t:ty:$v:ident),*)=>{$(
         impl Tyle for $t {
             fn name()->String{Type::$v.name().into()}
+            fn matches_name(name:&str)->bool{Type::$v.name()==name}
             fn ty(_: &Registry)->Result<Type,Trap>{Ok(Type::$v)}
             fn write(self,_:&Module,_:&mut Heap)->Result<Value,Trap>{Ok(Value::$v(self))}
         }
@@ -140,6 +200,9 @@ macro_rules! buffer {
         impl Tyle for &$t {
             fn name() -> String {
                 Type::$v.name().into()
+            }
+            fn matches_name(name: &str) -> bool {
+                Type::$v.name() == name
             }
             fn ty(_: &Registry) -> Result<Type, Trap> {
                 Ok(Type::$v)
@@ -166,6 +229,9 @@ impl Tyle for String {
     fn name() -> String {
         "str".into()
     }
+    fn matches_name(name: &str) -> bool {
+        name == "str"
+    }
     fn ty(_: &Registry) -> Result<Type, Trap> {
         Ok(Type::Str)
     }
@@ -188,6 +254,11 @@ impl Read<'_> for String {
 impl<T: Tyle> Tyle for Vec<T> {
     fn name() -> String {
         format!("Array<{}>", T::name())
+    }
+    fn matches_name(name: &str) -> bool {
+        name.strip_prefix("Array<")
+            .and_then(|name| name.strip_suffix('>'))
+            .is_some_and(T::matches_name)
     }
     fn ty(r: &Registry) -> Result<Type, Trap> {
         let t = r.lookup(&Self::name()).ok_or(Bad)?;

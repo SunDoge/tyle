@@ -85,7 +85,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
             };
             let member = field.ident.as_ref().map(|ident| quote!(#ident:));
             names.push(quote!(#member #id));
-            values.push(quote!(#member input.field::<#ty>(#i)?));
+            values.push(quote!(#member fields.read::<#ty>()?));
             ids.push(id);
             decls.push(quote!(
                 format!("{}{}",#prefix,<#ty as ::tyle::Tyle>::name())
@@ -133,6 +133,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     Ok(quote! {
         impl #impl_generics ::tyle::Tyle for #name #type_generics {
             fn name()->String{stringify!(#name).into()}
+            fn matches_name(name:&str)->bool{name==stringify!(#name)}
             fn declaration()->String{let cases:[String;#count]=[#(#declarations),*]; #declaration}
             fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
                 let _guard=::tyle::SchemaGuard::enter::<#schema_type>()?;
@@ -153,8 +154,8 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
                 <Self as ::tyle::Read<#read_lifetime>>::read_checked(input.check::<Self>()?)
             }
             fn read_checked(input: ::tyle::CheckedInput<#read_lifetime, Self>)->::std::result::Result<Self,::tyle::Trap>{
-                let input = input.into_input();
-                match input.tag()? {#(#reads,)*_=>Err(::tyle::Trap::InvalidVariant)}
+                let mut fields = input.into_input().fields()?;
+                match fields.tag() {#(#reads,)*_=>Err(::tyle::Trap::InvalidVariant)}
             }
         }
     })
