@@ -41,17 +41,17 @@ fn host_memory_only() {
         }
         fn work(x:str)->str{
             let wide=Array<str>(x,x,x,x,x,x);
-            let key=intern(wide.get(5));
+            let key=wide.get(5).intern();
             let m=Map<atom,str>().put(key,x+"!");
             let a=Array<i64>(1,2,3,4,5,6);
-            let _=action("compile",m.get(key));
+            let _=build::action("compile",m.get(key));
             let _=type_info(Item).fields;
             let _=type_info(Bundle).variants;
             if a.get(5)==6{return echo(m.get(key));}
             return "";
         }
         fn render()->str{let xs=Array<i64>(3,1).sort();return "${json::encode(xs).unwrap_or("")}:${xs.get(0):04x}";}
-        fn fail()->i64{let _=action("rollback","x");return 1/0;}
+        fn fail()->i64{let _=build::action("rollback","x");return 1/0;}
     "#,
     )
     .unwrap();

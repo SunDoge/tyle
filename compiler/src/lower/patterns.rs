@@ -141,7 +141,11 @@ impl<'a> Builder<'a> {
         fields: &Fields,
         rest: bool,
     ) -> Result<(usize, Vec<(usize, Type)>)> {
-        let invalid = || diag("E211", "invalid variant or payload fields", v.span);
+        let invalid = || Diagnostic {
+            code: "E211",
+            span: v.span,
+            message: format!("invalid payload for {}::{}", self.types.name(ty), v.text).into(),
+        };
         let (tag, desc) = self
             .types
             .descriptor(ty)
@@ -150,13 +154,30 @@ impl<'a> Builder<'a> {
             .iter()
             .enumerate()
             .find(|(_, d)| d.name == v.text)
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| Diagnostic {
+                code: "E211",
+                span: v.span,
+                message: format!("{} has no variant `{}`", self.types.name(ty), v.text).into(),
+            })?;
         if shape != desc.shape
             || (rest && shape != Shape::Named)
             || (!rest && fields.len() != desc.fields.len())
             || fields.len() > desc.fields.len()
         {
-            return Err(invalid());
+            return Err(Diagnostic {
+                code: "E211",
+                span: v.span,
+                message: format!(
+                    "{}::{} expects {:?} payload with {} fields, found {:?} with {}",
+                    self.types.name(ty),
+                    v.text,
+                    desc.shape,
+                    desc.fields.len(),
+                    shape,
+                    fields.len()
+                )
+                .into(),
+            });
         }
         let mut order = vec![];
         let mut used = vec![false; desc.fields.len()];
@@ -165,7 +186,12 @@ impl<'a> Builder<'a> {
                 desc.fields
                     .iter()
                     .position(|(k, _)| k == n.text)
-                    .ok_or_else(invalid)?
+                    .ok_or_else(|| Diagnostic {
+                        code: "E211",
+                        span: n.span,
+                        message: format!("unknown field `{}` on {}", n.text, self.types.name(ty))
+                            .into(),
+                    })?
             } else {
                 i
             };

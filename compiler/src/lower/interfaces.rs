@@ -310,7 +310,7 @@ impl<'a> Builder<'a> {
             let &(id, _) = b
                 .signatures
                 .get(key.as_str())
-                .ok_or_else(|| unknown(n.span))?;
+                .ok_or_else(|| unknown(n.text, n.span))?;
             inputs[0] = x;
             let result = b.reg(sig.result.ty, s)?;
             b.known[result] = sig.result.exact;

@@ -43,12 +43,12 @@ fn child_failure_cancels_group() {
     let m = compile(
         br#"
         fn child()->void{
-            let _=action("child","pending");
+            let _=build::action("child","pending");
             yield 1;
             let _=1/0;
         }
         fn main()->i64{
-            let _=action("parent","pending");
+            let _=build::action("parent","pending");
             task child();
             return 42;
         }

@@ -41,7 +41,7 @@ fn reject_effects_and_invalid_stages() {
     for src in [
         "fn f()->i64{return 1;} #[pure] fn p()->i64{return f();}",
         "import fn h()->bool; #[pure] fn p()->bool{if false{return h();}return true;}",
-        "#[pure] fn a()->bool{return b();} #[pure] fn b()->bool{return action(\"a\",\"b\");}",
+        "#[pure] fn a()->bool{return b();} #[pure] fn b()->bool{return build::action(\"a\",\"b\");}",
         "fn f()->type{return i64;} type Bad=f();",
         "#[pure] fn f()->type{return f();} type Bad=f();",
         "#[pure] fn f(t:type)->type{return with_field(t,\"x\",bool);} type Bad=f(i64);",
@@ -69,7 +69,7 @@ fn traps_stay_on_the_taken_path() {
 fn purity_is_checked_even_after_a_return() {
     for src in [
         "import fn read()->i64; #[pure] fn bad()->i64{return 0;return read();}",
-        "#[pure] fn bad()->atom{return intern(\"x\");}",
+        "#[pure] fn bad()->atom{return \"x\".intern();}",
         "fn impure()->bool{return true;} #[pure] fn bad()->bool{return impure();}",
     ] {
         assert_eq!(compile(src.as_bytes()).unwrap_err().code, "E225");

@@ -22,11 +22,24 @@ pub enum Math {
     Floor,
     Ceil,
     Round,
+    Trunc,
+    Pow,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum Library {
     Math(Math),
+    LessEqual,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    BitNot,
+    Shl,
+    Shr,
+    End(Type, bool),
+    TrimStart,
+    TrimEnd,
     Format(Format),
     Pieces,
     Trim,
@@ -62,10 +75,27 @@ impl Library {
         let &t = args.first()?;
         let array = |out, element| matches!(kind(types,out),Some(Kind::Array(e)) if *e==element);
         match (self, args) {
+            (LessEqual, [a, b]) if a == b && a.is_numeric() => Some(Bool),
+            (Rem | BitAnd | BitOr | BitXor | Shl | Shr, [a, b]) if a == b && a.is_integer() => {
+                Some(t)
+            }
+            (BitNot, [a]) if a.is_integer() => Some(t),
+            (End(out, _), [_]) => {
+                let elem = if t == Bytes {
+                    Type::U8
+                } else if let Kind::Array(elem) = kind(types, t)? {
+                    *elem
+                } else {
+                    return None;
+                };
+                (types.option_element(out) == Some(elem)).then_some(out)
+            }
             (Math(m), _) if m.accepts(args) => Some(t),
             (Format(f), [_]) if f.accepts(t) => Some(Str),
             (Pieces, _) if args.iter().all(|a| *a == Str) => Some(Str),
-            (Trim | Upper | Lower, [Str]) | (Replace, [Str, Str, Str]) => Some(Str),
+            (Trim | TrimStart | TrimEnd | Upper | Lower, [Str]) | (Replace, [Str, Str, Str]) => {
+                Some(Str)
+            }
             (Split(out), [Str, Str]) if array(out, Str) => Some(out),
             (Join, [_, Str]) if array(t, Str) => Some(Str),
             (Find, [Str, Str] | [Bytes, Bytes]) => Some(I64),
@@ -109,7 +139,7 @@ impl Library {
 impl Math {
     fn accepts(self, args: &[Type]) -> bool {
         let n = match self {
-            Self::Min | Self::Max => 2,
+            Self::Min | Self::Max | Self::Pow => 2,
             Self::Clamp => 3,
             _ => 1,
         };
@@ -139,6 +169,8 @@ impl Math {
                     Floor => $x.floor(),
                     Ceil => $x.ceil(),
                     Round => $x.round(),
+                    Trunc => $x.trunc(),
+                    Pow => $x.powf(get(1)),
                     Min => $x.min(get(1)),
                     Max => $x.max(get(1)),
                     Clamp if get(1) <= get(2) => $x.clamp(get(1), get(2)),
@@ -251,11 +283,34 @@ impl Heap<'_> {
             )?;
         }
         match op {
+            LessEqual => Ok(Value::Bool(match (v, args[1]) {
+                (Value::F32(a), Value::F32(b)) => a <= b,
+                (Value::F64(a), Value::F64(b)) => a <= b,
+                (a, b) => {
+                    a.as_integer().ok_or(Trap::SignatureMismatch)?
+                        <= b.as_integer().ok_or(Trap::SignatureMismatch)?
+                }
+            })),
+            Rem | BitAnd | BitOr | BitXor | Shl | Shr | BitNot => integer_op(op, args),
+            End(_, last) => {
+                let item = if v.ty() == Type::Bytes {
+                    let bytes = self.as_bytes(v)?;
+                    if last { bytes.last() } else { bytes.first() }
+                        .copied()
+                        .map(Value::U8)
+                } else {
+                    let xs = self.values(v)?;
+                    if last { xs.last() } else { xs.first() }.copied()
+                };
+                self.pack(types, out, usize::from(item.is_none()), item.as_slice())
+            }
             Math(m) => m.apply(args),
             Format(f) => self.formatted(types, v, f, fuel),
             Pieces => self.copy_bytes(out, args),
             Split(_) => self.split_text(v, args[1], out),
-            Join | Upper | Lower | Trim | Replace => self.text_operation(op, args, fuel),
+            Join | Upper | Lower | Trim | TrimStart | TrimEnd | Replace => {
+                self.text_operation(op, args, fuel)
+            }
             Slice if matches!(v.ty(), Type::Str | Type::Bytes) => {
                 let r = index(args[1])?..index(args[2])?;
                 if v.ty() == Type::Str && self.as_str(v)?.get(r.clone()).is_none() {
@@ -446,10 +501,19 @@ impl Heap<'_> {
         let v = args[0];
         self.build_text(|h| {
             match op {
-                Trim => {
+                Trim | TrimStart | TrimEnd => {
                     let s = h.as_str(v)?;
-                    let start = s.len() - s.trim_start().len();
-                    h.append_range(v, start..start + s.trim().len())?;
+                    let start = if matches!(op, TrimEnd) {
+                        0
+                    } else {
+                        s.len() - s.trim_start().len()
+                    };
+                    let end = if matches!(op, TrimStart) {
+                        s.len()
+                    } else {
+                        s.trim_end().len()
+                    };
+                    h.append_range(v, start..end.max(start))?;
                 }
                 Join => {
                     for i in 0..h.values(v)?.len() {
@@ -638,4 +702,33 @@ impl Heap<'_> {
         }
         Ok(self.publish(out, Stored::Values(dest)))
     }
+}
+
+fn integer_op(op: Library, args: &[Value]) -> Result<Value, Trap> {
+    use Library::*;
+    let ty = args[0].ty();
+    let a = args[0].as_integer().ok_or(Trap::SignatureMismatch)?;
+    let b = args.get(1).and_then(|v| v.as_integer()).unwrap_or(0);
+    let (min, max) = ty.integer_bounds().ok_or(Trap::SignatureMismatch)?;
+    let mask = max - min;
+    let val = match op {
+        Rem if b == 0 => return Err(Trap::DivisionByZero),
+        Rem if a == min && b == -1 => return Err(Trap::Overflow),
+        Rem => a % b,
+        BitAnd => a & b,
+        BitOr => a | b,
+        BitXor => a ^ b,
+        BitNot => !a,
+        Shl | Shr => {
+            if !(0..i128::from(mask.count_ones())).contains(&b) {
+                return Err(Trap::Bounds);
+            }
+            if matches!(op, Shl) { a << b } else { a >> b }
+        }
+        _ => return Err(Trap::SignatureMismatch),
+    };
+    // Truncate to the declared width and restore the signed high bit.
+    let bits = val & mask;
+    ty.integer(if bits > max { bits - mask - 1 } else { bits })
+        .ok_or(Trap::Overflow)
 }

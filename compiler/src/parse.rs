@@ -123,9 +123,52 @@ pub enum Expression<'a> {
     Match(Box<Expr<'a>>, Vec<Arm<'a>>),
     Call(&'a str, Vec<Expr<'a>>),
     Neg(Box<Expr<'a>>),
-    Binary(Bin, Box<Expr<'a>>, Box<Expr<'a>>),
+    Not(bool, Box<Expr<'a>>),
+    Binary(Infix, Box<Expr<'a>>, Box<Expr<'a>>),
 }
 
+#[derive(Clone, Copy)]
+pub enum Infix {
+    Basic(Bin),
+    Gt,
+    Le,
+    Ge,
+    Logical { or: bool },
+    Integer(Library),
+}
+const PREFIX: u8 = 11;
+
+// Pairs are recognized in expression context only. Nested generic closers
+// and the two pipes of a zero-argument closure remain separate tokens.
+fn infix(tokens: &[Token]) -> Option<(u8, Infix, usize)> {
+    use Infix::*;
+    let t = tokens.first()?;
+    let next = tokens
+        .get(1)
+        .filter(|u| u.span.start == t.span.end)
+        .map(|u| u.text);
+    Some(match (t.text, next) {
+        ("|", Some("|")) => (1, Logical { or: true }, 2),
+        ("&", Some("&")) => (2, Logical { or: false }, 2),
+        ("==", _) => (3, Basic(Bin::Eq), 1),
+        ("!=", _) => (3, Basic(Bin::Ne), 1),
+        ("<", Some("<")) => (8, Integer(Library::Shl), 2),
+        (">", Some(">")) => (8, Integer(Library::Shr), 2),
+        ("<", Some("=")) => (4, Le, 2),
+        (">", Some("=")) => (4, Ge, 2),
+        ("<", _) => (4, Basic(Bin::Lt), 1),
+        (">", _) => (4, Gt, 1),
+        ("|", _) => (5, Integer(Library::BitOr), 1),
+        ("^", _) => (6, Integer(Library::BitXor), 1),
+        ("&", _) => (7, Integer(Library::BitAnd), 1),
+        ("+", _) => (9, Basic(Bin::Add), 1),
+        ("-", _) => (9, Basic(Bin::Sub), 1),
+        ("*", _) => (10, Basic(Bin::Mul), 1),
+        ("/", _) => (10, Basic(Bin::Div), 1),
+        ("%", _) => (10, Integer(Library::Rem), 1),
+        _ => return None,
+    })
+}
 fn syntax(s: Span) -> Diagnostic {
     diag("E100", "unexpected token", s)
 }
@@ -155,18 +198,7 @@ pub(super) fn builtin(s: &str) -> Option<Type> {
 pub(super) fn intrinsic(s: &str) -> bool {
     matches!(
         s,
-        "implements"
-            | "type_info"
-            | "type_of"
-            | "intern"
-            | "action"
-            | "json"
-            | "dep"
-            | "Type"
-            | "ptr"
-            | "Tuple"
-            | "Array"
-            | "Map"
+        "implements" | "type_info" | "type_of" | "Type" | "ptr" | "Tuple" | "Array" | "Map"
     )
 }
 fn keyword(s: &str) -> bool {
@@ -337,7 +369,7 @@ fn scan<'a>(
             Some(b"=>" | b"->" | b"==" | b"!=" | b"::")
         ) {
             pos += 1
-        } else if !b".(){},:;=+-*/<>?|#[]".contains(&c) {
+        } else if !b".(){},:;=+-*/<>?|#[]!~%&^".contains(&c) {
             return Err(diag(
                 "E101",
                 "invalid character",
@@ -601,7 +633,17 @@ impl<'a> Parser<'a> {
         if self.eat(s) {
             Ok(())
         } else {
-            Err(syntax(self.peek().span))
+            let t = self.peek();
+            let actual = if t.text.is_empty() {
+                "end of file".into()
+            } else {
+                format!("`{}`", t.text.chars().take(40).collect::<String>())
+            };
+            Err(Diagnostic {
+                code: "E100",
+                message: format!("expected `{s}`, found {actual}").into(),
+                span: t.span,
+            })
         }
     }
     fn name(&mut self) -> Result<Token<'a>> {
@@ -876,7 +918,7 @@ impl<'a> Parser<'a> {
                             | "break"
                             | "continue"
                     )
-                    && self.tokens.get(self.pos + 1).is_none_or(|n| n.text != "=") =>
+                    && self.assignment().is_none() =>
                 {
                     let expr = self.expr(0, 0)?;
                     if self.eat(";") {
@@ -926,6 +968,18 @@ impl<'a> Parser<'a> {
             Box::new(source),
             fallback,
         ))
+    }
+    fn assignment(&self) -> Option<(Option<Infix>, usize)> {
+        let rest = self.tokens.get(self.pos + 1..)?;
+        if rest.first()?.text == "=" {
+            return Some((None, 1));
+        }
+        let (prec, op, n) = infix(rest)?;
+        (prec >= 5
+            && rest
+                .get(n)
+                .is_some_and(|t| t.text == "=" && rest[n - 1].span.end == t.span.start))
+        .then_some((Some(op), n + 1))
     }
     fn simple_statement(&mut self, t: Token, depth: usize) -> Result<Statement<'a>> {
         use Statement::*;
@@ -1010,10 +1064,25 @@ impl<'a> Parser<'a> {
                     Return(self.expr(0, 0)?)
                 }
             }
-            _ if self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "=") => {
+            _ if self.assignment().is_some() => {
+                let (op, count) = self.assignment().unwrap();
                 let name = self.name()?;
-                self.expect("=")?;
-                Assign(name, self.expr(0, 0)?)
+                self.pos += count;
+                let mut value = self.expr(0, 0)?;
+                if let Some(op) = op {
+                    self.node(value.height)?;
+                    let left = Expr {
+                        span: name.span,
+                        height: 1,
+                        kind: Expression::Name(name.text),
+                    };
+                    value = Expr {
+                        span: self.range(name),
+                        height: value.height + 1,
+                        kind: Expression::Binary(op, Box::new(left), Box::new(value)),
+                    };
+                }
+                Assign(name, value)
             }
             _ => VoidCall(self.expr(0, 0)?),
         };
@@ -1171,6 +1240,26 @@ impl<'a> Parser<'a> {
     }
     // A top-level brace in a control header always starts its body. Parentheses
     // and argument lists delimit an ordinary expression again.
+    fn trailing_block(&self) -> bool {
+        if self.peek().text == "{" {
+            return true;
+        }
+        if self.peek().text != "|" {
+            return false;
+        }
+        let mut tokens = self.tokens[self.pos + 1..].iter();
+        while let Some(name) = tokens.next() {
+            if !name.text.as_bytes().first().is_some_and(|&b| ident(b)) {
+                return false;
+            }
+            match tokens.next().map(|t| t.text) {
+                Some("|") => return tokens.next().is_some_and(|t| t.text == "{"),
+                Some(",") => {}
+                _ => return false,
+            }
+        }
+        false
+    }
     fn expression(&mut self, min: u8, depth: usize, blocks: bool) -> Result<Expr<'a>> {
         self.node(depth)?;
         let label = self.loop_label()?;
@@ -1199,7 +1288,7 @@ impl<'a> Parser<'a> {
                 self.nested -= depth + 2;
                 Loop(label, body)
             }
-            "." if self.in_pattern => {
+            "." => {
                 let variant = self.name()?;
                 self.construct(None, variant, depth, &mut height, blocks)?
             }
@@ -1245,13 +1334,18 @@ impl<'a> Parser<'a> {
                     return self.tail(e, min, depth, blocks);
                 }
             }
+            "!" | "~" => {
+                let e = self.expression(PREFIX, depth + 1, blocks)?;
+                height += e.height;
+                Not(t.text == "!", Box::new(e))
+            }
             "-" => {
                 let next = self.peek();
                 if next.text.as_bytes().first().is_some_and(u8::is_ascii_digit) {
                     self.take()?;
                     Number(number::Number::parse(next, true)?)
                 } else {
-                    let e = self.expression(5, depth + 1, blocks)?;
+                    let e = self.expression(PREFIX, depth + 1, blocks)?;
                     height += e.height;
                     Neg(Box::new(e))
                 }
@@ -1304,11 +1398,11 @@ impl<'a> Parser<'a> {
                 } else if self.eat("(") {
                     let mut args = self.arguments(depth, &mut height)?;
                     if blocks && self.peek().text == "[" {
-                        let arg = self.expression(6, depth + 1, true)?;
+                        let arg = self.expression(PREFIX, depth + 1, true)?;
                         height = height.max(1 + arg.height);
                         args.push(arg);
                         EscapingTrailing(s, args)
-                    } else if blocks && matches!(self.peek().text, "{" | "|") {
+                    } else if blocks && self.trailing_block() {
                         let mut params = vec![];
                         if self.eat("|") {
                             loop {
@@ -1480,21 +1574,14 @@ impl<'a> Parser<'a> {
                     kind: Expression::Range(Box::new(left), Box::new(right), op.text == "..="),
                 });
             }
-            let (prec, op) = match self.peek().text {
-                "==" => (1, Bin::Eq),
-                "!=" => (1, Bin::Ne),
-                "<" => (2, Bin::Lt),
-                "+" => (3, Bin::Add),
-                "-" => (3, Bin::Sub),
-                "*" => (4, Bin::Mul),
-                "/" => (4, Bin::Div),
-                _ => break,
+            let Some((prec, op, count)) = infix(&self.tokens[self.pos..]) else {
+                break;
             };
             if prec < min {
                 break;
             }
             self.node(depth)?;
-            self.take()?;
+            self.pos += count;
             let right = self.expression(prec + 1, depth + 1, blocks)?;
             let height = 1 + left.height.max(right.height);
             let span = Span {

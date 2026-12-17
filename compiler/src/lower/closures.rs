@@ -209,7 +209,7 @@ impl<'a> Builder<'a> {
             let r = nested.reg(self.regs[value], name.span)?;
             nested.bind(*name, r, false)?;
         }
-        let mut params = vec![];
+        let mut signature = Vec::with_capacity(expr.params.len() + 1);
         for (i, (name, annotation)) in expr.params.iter().enumerate() {
             let t = match (annotation, hint) {
                 (Some(a), _) if a.exact.is_some() => return Err(mismatch(name.span)),
@@ -227,7 +227,7 @@ impl<'a> Builder<'a> {
                     ));
                 }
             };
-            params.push(t);
+            signature.push(t);
             let r = nested.reg(t, name.span)?;
             if name.text != "_" {
                 nested.bind(*name, r, false)?;
@@ -240,25 +240,13 @@ impl<'a> Builder<'a> {
             nested.return_void(span)?;
         }
         let result = nested.result;
-        let names = params
-            .iter()
-            .chain([&result])
-            .map(|&t| self.types.name(t))
-            .collect::<Vec<_>>();
-        let key = generic::canonical("fn", &names);
-        let Some(ty) = self.types.lookup(&key) else {
-            self.generics.pending.set(Some(generic::Request {
-                name: "fn".into(),
-                args: names.into_iter().map(str::to_owned).collect(),
-                span,
-            }));
-            return Err(mismatch(span));
-        };
+        signature.push(result);
+        let ty = nested.specialization("fn", &signature, span)?;
         let body = nested.closures.reserve(span)?;
         let captures = nested.regs[..values.len()].to_vec();
         let f = Function {
             name: format!("$closure{body}").into(),
-            params: values.len() + params.len(),
+            params: values.len() + expr.params.len(),
             result,
             regs: nested.regs.into(),
             code: nested.code.into(),

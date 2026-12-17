@@ -55,8 +55,12 @@ struct Builder<'a> {
 fn duplicate(t: Token) -> Diagnostic {
     diag("E200", "duplicate declaration", t.span)
 }
-fn unknown(span: Span) -> Diagnostic {
-    diag("E201", "unknown name", span)
+fn unknown(name: &str, span: Span) -> Diagnostic {
+    Diagnostic {
+        code: "E201",
+        message: format!("unknown name `{name}`").into(),
+        span,
+    }
 }
 fn mismatch(span: Span) -> Diagnostic {
     diag("E202", "type mismatch", span)
@@ -477,6 +481,26 @@ impl<'a> Builder<'a> {
             Construct(Some(ty), v, shape, fields, false) => {
                 return self.pack(*ty, *v, *shape, fields, s);
             }
+            Construct(None, v, shape, fields, false) => {
+                let ty = expected
+                    .map(|a| a.ty)
+                    .filter(|&ty| {
+                        matches!(
+                            self.types.descriptor(ty).map(|d| &d.kind),
+                            Some(Kind::Enum(_))
+                        )
+                    })
+                    .ok_or_else(|| Diagnostic {
+                        code: "E258",
+                        span: v.span,
+                        message: format!(
+                            "cannot infer enum for .{}; provide an enum annotation or use Enum::{}",
+                            v.text, v.text
+                        )
+                        .into(),
+                    })?;
+                return self.pack(ty, *v, *shape, fields, s);
+            }
             Construct(..) => return Err(diag("E215", "pattern outside match", s)),
             Match(subject, arms) => return self.match_expr(subject, arms, expected, s),
             Name(n) => {
@@ -497,7 +521,7 @@ impl<'a> Builder<'a> {
                             s,
                         )
                     } else {
-                        unknown(s)
+                        unknown(n, s)
                     }
                 })?;
                 // Later operands may execute a block that mutates this capture.
@@ -530,19 +554,76 @@ impl<'a> Builder<'a> {
                 let r = self.reg(self.regs[a], s)?;
                 (r, Op::Neg(r, a))
             }
-            Binary(b, l, h) => {
-                let comparison = matches!(b, Bin::Lt | Bin::Ne | Bin::Eq);
-                let (a, c) = self.operands(l, h, expected.filter(|_| !comparison))?;
+            Not(logical, x) => {
+                if !logical {
+                    let value = self.contextual(x, expected.filter(|t| t.ty.is_integer()))?;
+                    return self.native(Native::Library(Library::BitNot), vec![value], s);
+                }
+                let value = self.check(x, Type::Bool)?;
+                let no = self.literal(Value::Bool(false), s)?;
+                let r = self.reg(Type::Bool, s)?;
+                (r, Op::Binary(r, Bin::Eq, value, no))
+            }
+            Binary(Infix::Logical { or }, l, h) => {
+                let left = self.check(l, Type::Bool)?;
+                let out = self.reg(Type::Bool, s)?;
+                self.emit(Op::Move(out, left), s);
+                let branch = self.emit(Op::JumpIfFalse(left, 0), s);
+                let skip = if *or {
+                    let done = self.emit(Op::Jump(0), s);
+                    self.patch(branch);
+                    done
+                } else {
+                    branch
+                };
+                let right = self.check(h, Type::Bool)?;
+                self.emit(Op::Move(out, right), h.span);
+                self.patch(skip);
+                return Ok(out);
+            }
+            Binary(op, l, h) => {
+                use Infix::*;
+                let comparison = matches!(op, Gt | Le | Ge | Basic(Bin::Lt | Bin::Eq | Bin::Ne));
+                let (mut a, mut c) = self.operands(l, h, expected.filter(|_| !comparison))?;
                 let ty = self.regs[a];
-                if matches!(ty, Type::Str | Type::Bytes) && matches!(b, Bin::Add) {
+                if matches!(ty, Type::Str | Type::Bytes) && matches!(op, Basic(Bin::Add)) {
                     return self.native(Native::Concat, vec![a, c], s);
                 }
-                if self.types.inline(ty) || (!matches!(b, Bin::Eq | Bin::Ne) && !ty.is_numeric()) {
-                    return Err(mismatch(l.span));
+                if self.types.inline(ty)
+                    || (!matches!(op, Basic(Bin::Eq | Bin::Ne)) && !ty.is_numeric())
+                    || matches!(op, Integer(_)) && !ty.is_integer()
+                {
+                    return Err(Diagnostic {
+                        code: "E202",
+                        span: s,
+                        message: format!(
+                            "operator requires {}, found {}",
+                            if matches!(op, Integer(_)) {
+                                "integer operands"
+                            } else if matches!(op, Basic(Bin::Eq | Bin::Ne)) {
+                                "comparable operands"
+                            } else {
+                                "numeric operands"
+                            },
+                            self.types.name(ty)
+                        )
+                        .into(),
+                    });
                 }
-                let result = if comparison { Type::Bool } else { ty };
-                let r = self.reg(result, s)?;
-                (r, Op::Binary(r, *b, a, c))
+                if matches!(op, Gt | Ge) {
+                    std::mem::swap(&mut a, &mut c);
+                }
+                let b = match op {
+                    Basic(bin) => *bin,
+                    Gt => Bin::Lt,
+                    Le | Ge => {
+                        return self.native(Native::Library(Library::LessEqual), vec![a, c], s);
+                    }
+                    Integer(n) => return self.native(Native::Library(*n), vec![a, c], s),
+                    Logical { .. } => unreachable!(),
+                };
+                let r = self.reg(if comparison { Type::Bool } else { ty }, s)?;
+                (r, Op::Binary(r, b, a, c))
             }
             Call(name, args) if builtin(name).is_some_and(Type::is_numeric) => {
                 let [arg] = args.as_slice() else {
@@ -627,7 +708,7 @@ impl<'a> Builder<'a> {
         Ok(r)
     }
     fn refinement(&self, cond: &Expr) -> Option<(Reg, Option<Type>, Type)> {
-        if let Expression::Binary(Bin::Eq, l, r) = &cond.kind {
+        if let Expression::Binary(Infix::Basic(Bin::Eq), l, r) = &cond.kind {
             match (&l.kind, &r.kind) {
                 (Expression::Name(n), Expression::Literal(Value::Type(t)))
                 | (Expression::Literal(Value::Type(t)), Expression::Name(n)) => self
@@ -801,7 +882,7 @@ impl<'a> Builder<'a> {
                     false
                 }
                 Assign(t, e) => {
-                    let binding = self.lookup(t.text).ok_or_else(|| unknown(t.span))?;
+                    let binding = self.lookup(t.text).ok_or_else(|| unknown(t.text, t.span))?;
                     if !binding.mutable {
                         return Err(diag("E206", "immutable binding", t.span));
                     }
@@ -854,7 +935,7 @@ impl<'a> Builder<'a> {
                     let &(id, f) = self
                         .signatures
                         .get(name)
-                        .ok_or_else(|| unknown(expr.span))?;
+                        .ok_or_else(|| unknown(name, expr.span))?;
                     if f.callback.is_some()
                         || self.types.name(f.result.ty) != "void"
                         || self.lookup(name).is_some()

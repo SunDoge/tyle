@@ -13,7 +13,7 @@ target/release/tyle test examples/quickstart.tyl   # 2 passed, 0 failed
 
 Rust 嵌入可直接使用 [tyle 强类型绑定](BINDINGS.md)，支持 `pub fn` 入口、Rust 函数和 trait 的自动绑定、结构体与枚举派生、具名事件回调和 Future。
 
-[Plico 桌面示例](gui/README.md)由 Tyle 定义设置面板与点击回调。运行 `cargo run --locked --manifest-path gui/Cargo.toml`。
+[Plico 桌面示例](gui/README.md)由 Tyle 定义设置面板与点击回调。运行 `cargo run --locked --manifest-path gui/Cargo.toml`。追加 `-- --permissions` 可打开[权限计算器](gui/README.md#unix-权限计算器)。
 
 [C 与 C++ 嵌入](ffi/README.md)提供头文件、静态库和动态库。用 `./scripts/test-ffi.sh` 验证两个宿主。
 
@@ -83,10 +83,10 @@ check 和 run 将诊断写入 stderr，遇第一个错误即停。文本行列�
 
 - **函数与绑定**　[类型值](examples/types.tyl) 与 [循环](examples/sum.tyl)。函数支持前向引用和互递归。`let` 和参数不可重新赋值，`let mut` 允许同型赋值。内层块可遮蔽外层局部绑定，禁止隐藏类型、函数和模块。非 void 函数不能沿可达路径落出函数体。type_of 先执行一次实参。默认整数为受检 i64，除法向零截断。运行时 type 值不能用于静态标注。
 - **[数值](examples/numbers.tyl)**　支持 [i8/i16/i32/i64、u8/u16/u32/u64、f32/f64](LANGUAGE.md#定宽数值)。整数按声明宽度检查溢出，浮点按声明精度逐步舍入。`i64` 独立保存全部 64 位，范围为 −2⁶³ 到 2⁶³−1。`f64` 使用 IEEE 754 双精度，支持 `1.5`、`2e-3`、负号、四则运算和比较。浮点字面量必须有限。浮点除零按 IEEE 754 产生无穷或 NaN。混合运算须显式转换，`f64(i)` 对不能精确表示的整数舍入，`i64(x)` 向零截断，对非有限值或越界值触发 Overflow。无 NaN 装箱。
-- **模式匹配**　[枚举与 match](examples/build.tyl)。支持单元、位置和具名载荷。具名参数按源码顺序求值、按声明顺序存储。模式可写 `.Ok(.Some(n))` 或 `.Done { code, .. }`，支持完整路径、通配符 `_`、整数和布尔字面量。见[模式简写](LANGUAGE.md#match-模式简写)。守卫不参与穷尽证明。E212 表示被遮蔽的模式，E213 附遗漏样例，E214 表示模式矩阵超出预算。禁止递归内联布局和枚举隐式相等。
+- **模式匹配**　[枚举与 match](examples/build.tyl)。支持单元、位置和具名载荷。具名参数按源码顺序求值、按声明顺序存储。已知目标枚举时可直接构造 `.Ok(user)`，见 [JSON 校验示例](examples/validation.tyl)。模式可写 `.Ok(.Some(n))` 或 `.Done { code, .. }`，支持完整路径、通配符 `_`、整数和布尔字面量。见[模式简写](LANGUAGE.md#match-模式简写)。守卫不参与穷尽证明。E212 表示被遮蔽的模式，E213 附遗漏样例，E214 表示模式矩阵超出预算。禁止递归内联布局和枚举隐式相等。
 - **数据类型**　不可变 UTF-8 文本 str 与二进制 bytes。`text.bytes()` 提供零拷贝视图，`str.from_utf8(data)` 检查编码，`text.chars()` 按 Unicode 标量遍历。见[示例](examples/utf8.tyl)和 [Rust 互操作](RUNTIME.md#rust-字符串互操作)。`struct` 按名义区分，`type A = B;` 声明透明别名。用 `module geometry { struct Point { x:i64 } }` 定义同一源码内的命名空间，通过 `geometry::Point` 引用。通过 `type_info(t).name`、`type_info(t).fields`、`type_info(t).variants` 读取反射信息，后两者返回 JSON 描述字符串。宿主可直接读取 Registry 的结构化描述。opaque 声明的对象只能由宿主提供。用 [ptr<T> 和 HostPtr](RUNTIME.md#rust-对象与动态分发) 可从脚本调用 Rust trait 对象。
 - **精确类型**　类型字面量、不可变别名和 type_of 可保留精确类型，`Type<User>` 限定特定类型值，允许拓宽为 type。在 `if t == User { ... }` 内可收窄不可变的动态类型。见[解码示例](examples/json.tyl)和[测试](compiler/tests/runtime.rs)。[JSON 解码](LANGUAGE.md#json-解码) 支持数值、布尔、字符串、嵌套结构体、数组、Option、字符串键 Map 和枚举。null 或缺失字段仅对 Option 合法。解码错误以 str 返回。
-- **泛型**　[泛型与容器](examples/containers.tyl)。按需单态化函数、枚举和结构体。可以显式写出 `identity::<i64>(42)`，也可以让编译器从调用位置推导。Option 和 Result 使用普通泛型枚举定义。[try 块](examples/try.tyl) 用末尾表达式构造 Ok，`?` 把 Err 传播到最近的 try 或兼容的返回边界。Option 返回函数也支持传播 None。Trap 始终终止调用。[容器方法](LANGUAGE.md#容器操作) `xs.push(v)` 和 `m.put(k, v)` 返回新容器，`m.get(k)` 读取值，`m.keys()` 按首次插入顺序返回键。`s.len()` 对字符串计 UTF-8 字节。intern 将 str 规范化为受限 atom。浮点数可作容器元素和 Map 的值，暂不支持浮点键。
+- **泛型**　[泛型与容器](examples/containers.tyl)。按需单态化函数、枚举和结构体。可以显式写出 `identity::<i64>(42)`，也可以让编译器从调用位置推导。Option 和 Result 使用普通泛型枚举定义。[try 块](examples/try.tyl) 用末尾表达式构造 Ok，`?` 把 Err 传播到最近的 try 或兼容的返回边界。Option 返回函数也支持传播 None。Trap 始终终止调用。[容器方法](LANGUAGE.md#容器操作) `xs.push(v)` 和 `m.put(k, v)` 返回新容器，`m.get(k)` 读取值，`m.keys()` 按首次插入顺序返回键。`s.len()` 对字符串计 UTF-8 字节。`s.intern()` 将 str 规范化为受限 atom。浮点数可作容器元素和 Map 的值，暂不支持浮点键。
 - **编译期计算**　[编译期求值与类型派生](examples/pure.tyl) 在独立的验证后 VM 中执行。后端选择、两套执行器的测量与限制见[测量记录](MEASUREMENTS.md)。
 
 ## 结构化接口
@@ -160,7 +160,7 @@ fn main() -> i64 {
 
 这个程序返回 36。范围端点从左到右各计算一次。`..` 不含终点，`..=` 包含终点，降序使用 `(1..=3).rev()`。范围端点须为同一种整数类型。循环变量不可变，`_` 忽略绑定，无标签的 `break` 和 `continue` 作用于最内层循环。`loop`、`while` 和 `for` 都支持[循环标签](LANGUAGE.md#循环与标签)，例如 `'outer: loop { ... }` 内可用 `continue 'outer;` 或 `break 'outer;`。`loop` 可以返回值，例如 `let x = loop { break 42; };`。见[从嵌套循环返回 Option](examples/search.tyl)。不支持三段式 for。
 
-- 数组和 bytes 直接遍历或调用 `.iter()`。bytes 每项为 i64。Map 用 `for (key, value) in m`，保持首次插入顺序。循环内给原容器变量重新赋值不会改变本轮遍历的来源。
+- 数组和 bytes 直接遍历或调用 `.iter()`。bytes 每项为 u8，长度与下标为 i64。Map 用 `for (key, value) in m`，保持首次插入顺序。循环内给原容器变量重新赋值不会改变本轮遍历的来源。
 - 单值流支持 `.map`、`.filter` 和末尾的 `.enumerate()`。反转放在这些适配器之前。可用 `for (i, x) in xs.iter().enumerate()` 取得从 0 开始的序号。数值流可用 `.sum()`，空流返回对应类型的零。`.fold(seed, reducer)` 的回调结果须与初值同型。
 - 迭代链使用 `.map(|x| x*x)` 或 `.map(square)`，也可以把表达式 lambda 传给 filter 和 fold。lambda 可以读取外层绑定。适配器链在消费处展开。见[迭代示例](examples/iterators.tyl)。
 
@@ -313,7 +313,7 @@ cargo test --locked -p tyle-compiler --test host_allocator --test allocator_edge
 
 重复调用时，宿主可在每次调用后执行 `vm.runtime.collect_if_needed(&roots)`，将仍需持有的值列为根。若要立即回收，使用 `collect(&roots)`。具体阈值与句柄寿命见[运行时文档](RUNTIME.md)。
 
-宿主通过 `Runtime::grant` 为 `import fn inc(x:i64)->i64;` 这样的声明提供签名、预扣成本和 Rust 函数。通过 provide 绑定类型化 Provider，allow_missing 授权查询不存在的 Provider，allow_actions 开启声明权限。link 和调用入口检查整个模块，执行操作时再次检查。错误终止会回滚本次动作声明。宿主回调自身的外部副作用不能回滚。enable_recording 记录成功的宿主调用和 Provider 查询，记录使用外部类型标识、内容及宿主键。确定性执行要求宿主提供稳定的输入和对象键。
+宿主通过 `Runtime::grant` 为 `import fn inc(x:i64)->i64;` 这样的声明提供签名、预扣成本和 Rust 函数。通过 `provide` 绑定供 `dep::get(T)` 查询的 Provider，`allow_missing` 授权查询不存在的 Provider，`allow_actions` 授权脚本通过 `build::action(name, input)` 声明动作。link 和调用入口检查整个模块，执行操作时再次检查。错误终止会回滚本次动作声明。宿主回调自身的外部副作用不能回滚。enable_recording 记录成功的宿主调用和 Provider 查询，记录使用外部类型标识、内容及宿主键。确定性执行要求宿主提供稳定的输入和对象键。
 
 ## 验收
 

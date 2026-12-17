@@ -157,6 +157,21 @@ pub(super) enum Arguments<'b, 'a> {
     Registers(&'b [Reg]),
 }
 impl<'a> Builder<'a> {
+    pub(super) fn specialization(&self, name: &str, types: &[Type], span: Span) -> Result<Type> {
+        let args = types
+            .iter()
+            .map(|&t| self.types.name(t))
+            .collect::<Vec<_>>();
+        if let Some(ty) = self.types.lookup(&canonical(name, &args)) {
+            return Ok(ty);
+        }
+        self.generics.pending.set(Some(Request {
+            name: name.into(),
+            args: args.into_iter().map(str::to_owned).collect(),
+            span,
+        }));
+        Err(diag("E230", "cannot specialize type", span))
+    }
     pub(super) fn generic_call(
         &mut self,
         name: &str,

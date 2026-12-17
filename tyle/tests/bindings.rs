@@ -269,7 +269,7 @@ fn cancellation_drops_all_parked_futures_and_rolls_back_actions() {
         block::declaration()
             + r#"
         fn child()->void{block();}
-        pub fn wait()->void{let _=action("begin",""); task child();task child();}
+        pub fn wait()->void{let _=build::action("begin",""); task child();task child();}
         pub fn reuse()->void{return;}
     "#,
     )

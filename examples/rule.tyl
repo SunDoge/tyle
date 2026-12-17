@@ -1,7 +1,7 @@
 struct CppInfo { include: str }
 fn build() -> Result<bool, str> {
     let info = dep::get(CppInfo)?;
-    return Result<bool, str>::Ok(action("compile", info.include + "/input.cpp"));
+    return Result<bool, str>::Ok(build::action("compile", info.include + "/input.cpp"));
 }
 fn main() -> bool {
     return match build() {

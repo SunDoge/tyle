@@ -99,7 +99,7 @@ fn host_buffers_survive_gc_and_work_with_json_logs_and_concat() {
         br#"
         fn view(s:str)->bytes{return s.bytes();}
         fn read(s:str)->str{
-            let ok = action(s,s);
+            let ok = build::action(s,s);
             return match json::decode(str,s) { .Ok(t) => s + t, .Err(e) => e, };
         }
     "#,
@@ -178,5 +178,30 @@ fn reject_ambiguous_indexing_and_wrong_receivers() {
         assert!(
             compile(format!("fn main()->bool{{let x={expr};return true;}}").as_bytes()).is_err()
         );
+    }
+}
+
+#[test]
+fn raw_octets_keep_their_width_through_iteration() {
+    let m = compile(
+        br#"
+        fn first(b:bytes)->u8{b.get(0)}
+        fn last(b:bytes)->u8{for x in b.iter().rev(){return x;} 0}
+        fn total(b:bytes)->i64{b.iter().fold(0, |n,x| n+i64(x))}
+        fn zip(b:bytes)->u8{for (x,y) in b.iter().zip(b){return x+y;} 0}
+    "#,
+    )
+    .unwrap();
+    let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    let data = vm.runtime.heap.bytes(&[0, 128, 255]).unwrap();
+    for (name, expected) in [
+        ("first", Value::U8(0)),
+        ("last", Value::U8(255)),
+        ("total", Value::I64(383)),
+        ("zip", Value::U8(0)),
+    ] {
+        assert_eq!(vm.call(name, &[data], 10000), Ok(expected));
     }
 }

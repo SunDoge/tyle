@@ -100,7 +100,7 @@ impl<'a> Builder<'a> {
                         .generics
                         .signatures
                         .get(*name)
-                        .ok_or_else(|| unknown(span))?;
+                        .ok_or_else(|| unknown(name, span))?;
                     return self.generic_call(
                         name,
                         sig,
@@ -212,7 +212,8 @@ impl<'a> Builder<'a> {
             Some(_) if custom.is_some() => custom,
             Some(src) => match self.types.descriptor(self.regs[src]).map(|d| &d.kind) {
                 Some(Kind::Array(t)) => Some(*t),
-                _ => Some(Type::I64),
+                _ if self.regs[src] == Type::Bytes => Some(Type::U8),
+                _ => None,
             },
         };
         let mut fold_callback = None;

@@ -1,0 +1,52 @@
+struct Action {
+    title: str,
+    click: fn() -> Result<str, str>,
+}
+
+struct Panel {
+    heading: str,
+    readout: str,
+    actions: Array<Action>,
+}
+
+#[pure]
+fn symbols(bits: i64) -> str {
+    let r = if bits & 4 != 0 { "r" } else { "-" };
+    let w = if bits & 2 != 0 { "w" } else { "-" };
+    let x = if bits & 1 != 0 { "x" } else { "-" };
+    r + w + x
+}
+
+fn choice(title: str, next: i64) -> Action {
+    Action { title: title, click: [next] || json::encode(next) }
+}
+
+fn toggle(mode: i64, bit: i64, label: str) -> Action {
+    let mark = if mode & bit != 0 { "On" } else { "Off" };
+    choice("${label}   ${mark}", mode ^ bit)
+}
+
+pub fn settings(config: str) -> Result<Panel, str> {
+    let mode = json::decode(i64, config)?;
+    if mode < 0 || mode > 511 {
+        return .Err("Expected a nine-bit permission mask");
+    }
+    let user = mode >> 6;
+    let group = mode >> 3 & 7;
+    let other = mode & 7;
+    let pattern = symbols(user) + symbols(group) + symbols(other);
+    let mut actions = Array<Action>();
+    for row in 0..3 {
+        let shift = (2 - row) * 3;
+        actions = actions.push(toggle(mode, 4 << shift, "Read"));
+        actions = actions.push(toggle(mode, 2 << shift, "Write"));
+        actions = actions.push(toggle(mode, 1 << shift, "Execute"));
+    }
+    .Ok(Panel {
+        heading: pattern,
+        readout: "${user}${group}${other}",
+        actions: actions.push(choice("Private 600", 384))
+            .push(choice("File 644", 420))
+            .push(choice("Directory 755", 493)),
+    })
+}

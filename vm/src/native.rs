@@ -100,7 +100,7 @@ impl Native {
             (Get, [t, k]) => match container(types, *t) {
                 Some(Kind::Array(e)) if *k == I64 => Some(*e),
                 Some(Kind::Map(key, v)) if key == k => Some(*v),
-                _ if *t == Bytes && *k == I64 => Some(I64),
+                _ if *t == Bytes && *k == I64 => Some(Type::U8),
                 _ => None,
             },
             (Keys(out), [t]) if matches!((container(types,*t),container(types,*out)),(Some(Kind::Map(k,_)),Some(Kind::Array(e)))if e==k) => {
@@ -813,7 +813,7 @@ impl<'a> Runtime<'a> {
                     };
                     let index = usize::try_from(i).map_err(|_| Trap::Bounds)?;
                     if args[0].ty() == Type::Bytes {
-                        Value::I64(*h.as_bytes(args[0])?.get(index).ok_or(Trap::Bounds)? as i64)
+                        h.byte_at(args[0], index)?
                     } else {
                         *h.values(args[0])?.get(index).ok_or(Trap::Bounds)?
                     }

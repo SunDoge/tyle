@@ -20,9 +20,9 @@ fn adjust(value: Score, bonus: Score) -> Score {
 pub fn evaluate(item: Scored) -> Result<Score, str> {
     let points = item.score();
     if points < 0 {
-        return Result<Score, str>::Err("negative score");
+        return .Err("negative score");
     }
-    Result<Score, str>::Ok(adjust(points, bonus: 2))
+    .Ok(adjust(points, bonus: 2))
 }
 
 fn main() -> Score {

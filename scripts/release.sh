@@ -49,6 +49,8 @@ tar -xzf "$stage/$src.tar.gz" -C "$stage/check"
     ./tyle fmt --check examples/constants.tyl
     ./tyle test examples/quickstart.tyl
     ./tyle test examples/schema.tyl
+    test "$(./tyle run examples/validation.tyl)" = Ada
+    ./tyle test examples/validation.tyl
     status=0
     ./tyle run --fuel 1 examples/sum.tyl >"$stage/out" 2>"$stage/err" || status=$?
     test "$status" = 2 && test ! -s "$stage/out" || exit 1

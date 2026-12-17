@@ -69,7 +69,7 @@ fn out_of_order_and_cancel() {
 fn checked_completion_and_rollback() {
     let m = compile(
         br#"#[suspend] import fn read()->str;
-        fn main()->str{let _=action("request","input");return read()+"!";}"#,
+        fn main()->str{let _=build::action("request","input");return read()+"!";}"#,
     )
     .unwrap();
     let mut slots = [Slot::default(); 32];

@@ -1,0 +1,40 @@
+struct User {
+    name: str,
+    age: u8,
+}
+
+#[pure]
+fn adult(user: User) -> bool {
+    user.age >= 18
+}
+
+fn load(data: str) -> Result<User, str> {
+    let user = json::decode(User, data)?;
+    if user.name.trim().is_empty() {
+        return .Err("missing name");
+    }
+    if !adult(user) {
+        return .Err("underage");
+    }
+    .Ok(user)
+}
+
+fn main() -> str {
+    match load("{\"name\":\"Ada\",\"age\":18}") {
+        .Ok(user) => user.name,
+        .Err(message) => message,
+    }
+}
+
+#[test]
+fn underage() -> bool {
+    match load("{\"name\":\"Ada\",\"age\":17}") {
+        .Err(reason) => reason == "underage",
+        .Ok(_) => false,
+    }
+}
+
+#[test]
+fn invalid_age() -> bool {
+    load("{\"name\":\"Ada\",\"age\":256}").is_err()
+}

@@ -13,16 +13,7 @@ pub(super) struct Boundary {
 
 impl<'a> Builder<'a> {
     pub(super) fn result_type(&self, ok: Type, err: Type, s: Span) -> Result<Type> {
-        let (a, b) = (self.types.name(ok), self.types.name(err));
-        if let Some(t) = self.types.lookup(&format!("Result<{a},{b}>")) {
-            return Ok(t);
-        }
-        self.generics.pending.set(Some(generic::Request {
-            name: "Result".into(),
-            args: vec![a.into(), b.into()],
-            span: s,
-        }));
-        Err(diag("E230", "cannot specialize Result", s))
+        self.specialization("Result", &[ok, err], s)
     }
     pub(super) fn result_parts(&self, t: Type) -> Option<(Type, Type)> {
         if !self.types.name(t).starts_with("Result<") {

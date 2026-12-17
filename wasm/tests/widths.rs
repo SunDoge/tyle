@@ -393,3 +393,57 @@ fn fused_calls_and_dynamic_indices_replay_traps() {
         }
     }
 }
+
+#[test]
+fn byte_elements_are_unsigned_octets() {
+    check(r#"fn main()->u8{"🦀".bytes().get(0)}"#, Ok(Value::U8(240)));
+    check(r#"fn main()->u8{b"ab".get(-1)}"#, Err(Trap::Bounds));
+    check(r#"fn main()->u8{b"ab".get(2)}"#, Err(Trap::Bounds));
+    check(r#"fn main()->u8{b"abc".iter().sum()}"#, Err(Trap::Overflow));
+    check(
+        r#"fn main()->i64{b"abc".iter().map(|x|i64(x)).sum()}"#,
+        Ok(Value::I64(294)),
+    );
+    check(
+        r#"fn main()->u8{const FIRST=b"A".get(0); FIRST}"#,
+        Ok(Value::U8(65)),
+    );
+    for source in [
+        r#"fn f(b:bytes)->i64{b.get(0)}"#,
+        r#"fn f(b:bytes)->u8{b.get(0u8)}"#,
+    ] {
+        assert!(compile(source.as_bytes()).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn arithmetic_and_short_circuit_across_backends() {
+    check(
+        "fn main()->bool{1 >= 1 && 3 > 2 && 1 <= 2 || 1/0==1}",
+        Ok(Value::Bool(true)),
+    );
+    check(
+        "fn main()->bool{let n=0.0/0.0; n<=0.0 || n>=0.0}",
+        Ok(Value::Bool(false)),
+    );
+    check(
+        "fn main()->i8{let mut n=-128i8; n>>=2; n|=3; n}",
+        Ok(Value::I8(-29)),
+    );
+    check("fn main()->u8{let mut n=128u8;n<<=1;n}", Ok(Value::U8(0)));
+    check(
+        "fn main()->u64{~0u64 ^ (1u64 << 63)}",
+        Ok(Value::U64(i64::MAX as u64)),
+    );
+    check("fn main()->i64{-1 >> -1}", Err(Trap::Bounds));
+    check("fn main()->i8{-128i8 % -1i8}", Err(Trap::Overflow));
+    check("fn main()->u32{7u32%0}", Err(Trap::DivisionByZero));
+    check(
+        r#"fn main()->i64{let a=Array<i64>(42);a.first().unwrap_or(0)}"#,
+        Ok(Value::I64(42)),
+    );
+    check(
+        r#"fn main()->bool{b"".last().is_none() && "  ".trim_end().is_empty()}"#,
+        Ok(Value::Bool(true)),
+    );
+}

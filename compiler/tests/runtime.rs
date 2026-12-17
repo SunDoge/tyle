@@ -127,7 +127,7 @@ fn heap_limits_handles_and_roots() {
 fn collections_and_tracing() {
     with_vm(
         r#"fn main()->Array<str>{let m=Map<str,i64>().put("z",1).put("a",2).put("z",3);return m.keys();}
- fn byte()->i64{return "中文".bytes().get(0);}
+ fn byte()->u8{return "中文".bytes().get(0);}
  fn check_bytes()->bool{return b"abc"=="abc".bytes();}"#,
         |_, vm| {
             let v = vm.call("main", &[], 10000).unwrap();
@@ -141,7 +141,7 @@ fn collections_and_tracing() {
                     .collect::<Vec<_>>(),
                 ["z", "a"]
             );
-            assert_eq!(vm.call("byte", &[], 10000), Ok(Value::I64(228)));
+            assert_eq!(vm.call("byte", &[], 10000), Ok(Value::U8(228)));
             assert_eq!(vm.call("check_bytes", &[], 10000), Ok(Value::Bool(true)));
             vm.runtime.collect(&[]);
             assert_eq!(vm.runtime.heap.live(), 0);
@@ -172,7 +172,7 @@ fn capabilities_and_rollback() {
         assert_eq!(vm.runtime.records().len(), 1);
     });
     with_vm(
-        "fn main()->i64{let x=action(\"write\",\"file\");return 1/0;}",
+        "fn main()->i64{let x=build::action(\"write\",\"file\");return 1/0;}",
         |_, vm| {
             vm.runtime.allow_actions();
             assert_eq!(

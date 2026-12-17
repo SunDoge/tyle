@@ -104,7 +104,7 @@ fn async_driver_yields_to_executor_even_without_script_yield() {
 
 #[test]
 fn dropping_an_expired_slice_rolls_back_actions() {
-    let m = compile(br#"fn main()->i64{let _=action("build","file");loop{}}"#).unwrap();
+    let m = compile(br#"fn main()->i64{let _=build::action("build","file");loop{}}"#).unwrap();
     let mut slots = [Slot::default(); 64];
     let mut frames = [Frame::default(); 4];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);

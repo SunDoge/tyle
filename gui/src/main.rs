@@ -5,6 +5,7 @@ use tyle::{
 };
 
 const PLUGIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin/settings.tyl");
+const PERMISSIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin/permissions.tyl");
 const INITIAL: &str = r#"{"volume":45,"muted":false}"#;
 const FUEL: u64 = 50_000;
 type Handler = Closure<(), Result<String, String>>;
@@ -49,6 +50,7 @@ impl Mounted {
 }
 
 struct Application {
+    permissions: bool,
     module: Module,
     slots: Vec<Slot>,
     frames: [Frame; 32],
@@ -68,6 +70,7 @@ impl Application {
         let panel = Mounted::render(&module, &mut vm, config)?;
         let runtime = vm.runtime;
         Ok(Self {
+            permissions: false,
             module,
             slots,
             frames,
@@ -77,8 +80,17 @@ impl Application {
             status: String::new(),
         })
     }
+    fn permission_tool(source: &str, config: &str) -> Result<Self, String> {
+        let mut app = Self::load(source, config)?;
+        app.permissions = true;
+        Ok(app)
+    }
     fn reload(&mut self, source: &str) -> Result<(), String> {
-        *self = Self::load(source, &self.config)?;
+        *self = if self.permissions {
+            Self::permission_tool(source, &self.config)?
+        } else {
+            Self::load(source, &self.config)?
+        };
         Ok(())
     }
     fn click(&mut self, index: usize) -> Result<(), String> {
@@ -118,11 +130,22 @@ impl TreeView for Application {
                     .align(Align::Center)
                     .justify(Justify::SpaceBetween)
                     .show(ui, |ui| {
-                        text("Sound settings").weight(650).font_size(22.).show(ui);
+                        text(if self.permissions {
+                            "Unix permissions"
+                        } else {
+                            "Sound settings"
+                        })
+                        .weight(650)
+                        .font_size(22.)
+                        .show(ui);
                         if button("Reload script").ghost().show(ui).clicked() {
-                            self.status = match std::fs::read_to_string(PLUGIN)
-                                .map_err(|e| e.to_string())
-                                .and_then(|s| self.reload(&s))
+                            self.status = match std::fs::read_to_string(if self.permissions {
+                                PERMISSIONS
+                            } else {
+                                PLUGIN
+                            })
+                            .map_err(|e| e.to_string())
+                            .and_then(|s| self.reload(&s))
                             {
                                 Ok(()) => "Script reloaded".into(),
                                 Err(e) => e,
@@ -137,29 +160,57 @@ impl TreeView for Application {
                     .background(Color::Panel)
                     .border(1., Color::Border)
                     .show(ui, |ui| {
-                        text(self.panel.heading.as_str()).weight(550).show(ui);
+                        text(self.panel.heading.as_str())
+                            .font_size(if self.permissions { 22. } else { 16. })
+                            .weight(550)
+                            .show(ui);
                         text(self.panel.readout.as_str())
                             .font_size(42.)
                             .weight(650)
                             .color(Color::Literal(0x354fc9))
                             .show(ui);
                         let mut selected = None;
-                        row().gap(10.).wrap(true).show(ui, |ui| {
-                            for (i, (label, _)) in self.panel.buttons.iter().enumerate() {
-                                if button(label.as_str())
-                                    .key(i)
-                                    .size(100., 36.)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    selected = Some(i);
-                                }
-                            }
-                        });
+                        let labels = ["Owner", "Group", "Others", "Presets"];
+                        for (group, buttons) in self.panel.buttons.chunks(3).enumerate() {
+                            row()
+                                .key(group)
+                                .gap(10.)
+                                .align(Align::Center)
+                                .show(ui, |ui| {
+                                    if self.permissions {
+                                        row().width(78.).show(ui, |ui| {
+                                            text(labels.get(group).copied().unwrap_or(""))
+                                                .weight(550)
+                                                .show(ui);
+                                        });
+                                    }
+                                    for (column, (label, _)) in buttons.iter().enumerate() {
+                                        let index = group * 3 + column;
+                                        let control = button(label.as_str())
+                                            .key(index)
+                                            .size(if self.permissions { 130. } else { 100. }, 36.);
+                                        let control = if self.permissions
+                                            && (group >= 3 || label.ends_with("Off"))
+                                        {
+                                            control.ghost()
+                                        } else {
+                                            control
+                                        };
+                                        if control.show(ui).clicked() {
+                                            selected = Some(index);
+                                        }
+                                    }
+                                });
+                        }
                         if let Some(i) = selected {
                             self.status = self.click(i).err().unwrap_or_default();
                         }
                     });
+                if self.permissions {
+                    text("Preview only. No files are changed.")
+                        .font_size(14.)
+                        .show(ui);
+                }
                 if !self.status.is_empty() {
                     text(self.status.as_str()).show(ui);
                 }
@@ -167,12 +218,24 @@ impl TreeView for Application {
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = Application::load(&std::fs::read_to_string(PLUGIN)?, INITIAL)?;
+    let permissions = match std::env::args().nth(1).as_deref() {
+        None => false,
+        Some("--permissions") => true,
+        _ => return Err("usage: tyle-gui [--permissions]".into()),
+    };
+    let app = if permissions {
+        Application::permission_tool(&std::fs::read_to_string(PERMISSIONS)?, "420")?
+    } else {
+        Application::load(&std::fs::read_to_string(PLUGIN)?, INITIAL)?
+    };
     plico_desktop::run_source(
         TreeSource::new(app),
         plico_desktop::WindowOptions::new()
             .title("Tyle · Plico")
-            .initial_inner_size(520, 350),
+            .initial_inner_size(
+                if permissions { 630 } else { 520 },
+                if permissions { 510 } else { 350 },
+            ),
     )?;
     Ok(())
 }
@@ -228,5 +291,48 @@ mod tests {
         t.click_button("Raise");
         t.frame();
         assert!(t.has_text("50%"));
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use plico_tree::TreeTester;
+    const SOURCE: &str = include_str!("../plugin/permissions.tyl");
+    #[test]
+    fn presets_and_bits() {
+        let mut ui = TreeTester::new(Application::permission_tool(SOURCE, "420").unwrap());
+        assert!(ui.has_text("644") && ui.has_text("rw-r--r--"));
+        ui.click_button("Directory 755");
+        ui.frame();
+        assert!(ui.has_text("755") && ui.has_text("rwxr-xr-x"));
+        ui.click_button("Private 600");
+        ui.frame();
+        assert!(ui.has_text("600"));
+        ui.click_button("Write   On");
+        ui.frame();
+        assert!(ui.has_text("400") && ui.has_text("r--------"));
+        ui.view_mut().reload(SOURCE).unwrap();
+        ui.frame();
+        assert_eq!(ui.view().panel.readout, "400");
+        assert!(Application::permission_tool(SOURCE, "512").is_err());
+    }
+    #[test]
+    fn every_mask_matches_octal() {
+        let mut app = Application::permission_tool(SOURCE, "0").unwrap();
+        for n in 0..512 {
+            // Gray code visits each mask through a single toggle.
+            if n > 0 {
+                app.click(8 - (n as u32).trailing_zeros() as usize).unwrap();
+            }
+            let mask = n ^ (n >> 1);
+            assert_eq!(app.panel.readout, format!("{mask:03o}"));
+            let symbolic: String = "rwxrwxrwx"
+                .chars()
+                .enumerate()
+                .map(|(i, c)| if mask & (256 >> i) == 0 { '-' } else { c })
+                .collect();
+            assert_eq!(app.panel.heading, symbolic);
+        }
     }
 }

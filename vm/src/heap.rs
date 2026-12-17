@@ -554,6 +554,13 @@ impl<'a> Heap<'a> {
         handle.ty = ty;
         Ok(Value::Ref(handle))
     }
+    pub(crate) fn byte_at(&self, v: Value, index: usize) -> Result<Value, Trap> {
+        self.as_bytes(v)?
+            .get(index)
+            .copied()
+            .map(Value::U8)
+            .ok_or(Trap::Bounds)
+    }
     pub fn as_bytes(&self, v: Value) -> Result<&[u8], Trap> {
         match self.get(v)? {
             View::Bytes(b) => Ok(b),

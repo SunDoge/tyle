@@ -7,7 +7,11 @@ pub(super) fn plan<'e, 'a, 'n>(
     s: Span,
 ) -> Result<Vec<(usize, &'e Expr<'a>)>> {
     if args.len() != names.len() {
-        return Err(arity(s));
+        return Err(Diagnostic {
+            code: "E203",
+            span: s,
+            message: format!("expected {} arguments, found {}", names.len(), args.len()).into(),
+        });
     }
     if !args
         .iter()
@@ -25,9 +29,11 @@ pub(super) fn plan<'e, 'a, 'n>(
     let mut order = Vec::with_capacity(args.len());
     for (i, arg) in args.iter().enumerate() {
         if let Expression::NamedArg(label, value) = &arg.kind {
-            let index = remaining
-                .remove(label.text)
-                .ok_or_else(|| diag("E246", "unknown or repeated argument label", label.span))?;
+            let index = remaining.remove(label.text).ok_or_else(|| Diagnostic {
+                code: "E246",
+                span: label.span,
+                message: format!("unknown or repeated argument label `{}`", label.text).into(),
+            })?;
             order.push((index, value.as_ref()));
         } else {
             order.push((i, arg));

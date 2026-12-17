@@ -170,7 +170,7 @@ fn json_rules_are_checked_even_on_defaults_and_nested_items() {
         assert_eq!(run(&invalid, 20000).unwrap(), "");
     }
     assert_eq!(
-        run(&example.replace("port < 65536", "port / 0 < 1"), 20000),
+        run(&example.replace("port <= 65535", "port / 0 < 1"), 20000),
         Err(Trap::DivisionByZero)
     );
     for invalid in [

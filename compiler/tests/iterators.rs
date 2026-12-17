@@ -50,7 +50,10 @@ fn containers_and_chains() {
         run("let mut xs=Array<i64>(1,2,3);let mut s=0;for x in xs{xs=xs.push(4);s=s+x;}return s;"),
         6
     );
-    assert_eq!(run("let mut s=0;for x in b\"abc\"{s=s+x;}return s;"), 294);
+    assert_eq!(
+        run("let mut s=0;for x in b\"abc\"{s=s+i64(x);}return s;"),
+        294
+    );
     assert_eq!(
         run(
             "let m=Map<i64,i64>().put(3,4).put(1,2);let mut s=0;for (k,v) in m.iter(){s=s*100+k*10+v;}return s;"

@@ -270,7 +270,8 @@ pub(super) fn modules<'a>(
         while i < g.len() {
             let mut t = g[i];
             if (modules.contains(t.text)
-                || matches!(t.text, "math" | "fmt" | "schema") && !shadowed(t.text))
+                || matches!(t.text, "math" | "fmt" | "schema" | "build" | "json" | "dep")
+                    && !shadowed(t.text))
                 && i + 2 < g.len()
                 && g[i + 1].text == "::"
                 && ident(g[i + 2].text.as_bytes()[0])
@@ -902,28 +903,20 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
         let mut v = vec![];
         let mut i = 0;
         while i < g.len() {
-            let mut t = state.specialize(&g, &mut i, 0)?;
-            if matches!(t.text, "json" | "dep")
-                && g.get(i).is_some_and(|x| x.text == "::")
-                && g.get(i + 1)
-                    .is_some_and(|x| matches!(x.text, "decode" | "get" | "encode"))
+            let t = state.specialize(&g, &mut i, 0)?;
+            if matches!(t.text, "json::decode" | "dep::get")
+                && let Some(schema) = g.get(i + 1)
+                && (declarations.contains(schema.text)
+                    || types.lookup(schema.text).is_some()
+                    || builtin(schema.text).is_some()
+                    || state.aliases.contains_key(schema.text))
             {
-                t.text = arena.alloc_str(&format!("{}::{}", t.text, g[i + 1].text));
-                i += 2;
-                if t.text != "json::encode"
-                    && let Some(schema) = g.get(i + 1)
-                    && (declarations.contains(schema.text)
-                        || types.lookup(schema.text).is_some()
-                        || builtin(schema.text).is_some()
-                        || state.aliases.contains_key(schema.text))
-                {
-                    let mut extra = lex("Result<X,str>")?;
-                    for tok in &mut extra {
-                        tok.span = t.span;
-                    }
-                    extra[2] = *schema;
-                    state.specialize(&extra, &mut 0, 0)?;
+                let mut extra = lex("Result<X,str>")?;
+                for tok in &mut extra {
+                    tok.span = t.span;
                 }
+                extra[2] = *schema;
+                state.specialize(&extra, &mut 0, 0)?;
             }
             v.push(t)
         }

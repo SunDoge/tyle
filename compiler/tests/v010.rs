@@ -169,3 +169,27 @@ fn constant_boundaries() {
         .collect::<String>();
     assert_eq!(compile(huge.as_bytes()).err().unwrap().code, "E002");
 }
+
+#[test]
+fn action_and_intern_are_ordinary_names() {
+    assert_eq!(
+        run("fn action(x:i64)->i64{x} fn intern()->i64{42} fn main()->i64{action(intern())}"),
+        Value::I64(42)
+    );
+    for src in [
+        r#"fn f()->atom{intern("x")}"#,
+        r#"fn f()->bool{action("x","y")}"#,
+    ] {
+        assert!(compile(src.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn namespace_names_are_available_to_values() {
+    assert_eq!(
+        run(r#"fn read(json:str)->i64{
+        match json::decode(i64,json){.Ok(dep)=>dep,.Err(_)=>0}
+    } fn main()->i64{read("42")}"#),
+        Value::I64(42)
+    );
+}

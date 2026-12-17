@@ -39,7 +39,7 @@ fn reject() {
 fn cancel_or_trap_rolls_back_actions() {
     let m = compile(
         br#"fn run(fail:bool)->i64{
-        let _=action("build","src");
+        let _=build::action("build","src");
         yield "waiting";
         if fail{return 1/0;}
         return 7;

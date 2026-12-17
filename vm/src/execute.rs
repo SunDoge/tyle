@@ -881,13 +881,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         } else {
                             fuel = fuel.checked_sub(1).ok_or_else(|| fail(OutOfFuel))?;
                             let index = usize::try_from(slots[r].0).map_err(|_| fail(Bounds))?;
-                            Value::I64(
-                                *h.as_bytes(left)
-                                    .map_err(fail)?
-                                    .get(index)
-                                    .ok_or_else(|| fail(Bounds))?
-                                    as i64,
-                            )
+                            h.byte_at(left, index).map_err(fail)?
                         };
                         slots[d] = Slot::encode(result);
                     }

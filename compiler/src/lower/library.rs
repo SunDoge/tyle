@@ -5,6 +5,8 @@ pub(super) fn function(name: &str, span: Span) -> Result<Option<Library>> {
         "fmt#pieces" => Library::Pieces,
         "fmt#display" | "fmt::display" => Library::Format(Format::Display),
         "fmt::debug" => Library::Format(Format::Debug),
+        "math::pow" => Library::Math(Math::Pow),
+        "math::trunc" => Library::Math(Math::Trunc),
         "math::abs" => Library::Math(Math::Abs),
         "math::min" => Library::Math(Math::Min),
         "math::max" => Library::Math(Math::Max),
@@ -56,21 +58,6 @@ fn endian(name: &str) -> Option<Library> {
 }
 
 impl<'a> Builder<'a> {
-    pub(super) fn specialization(&self, name: &str, types: &[Type], span: Span) -> Result<Type> {
-        let args = types
-            .iter()
-            .map(|&t| self.types.name(t))
-            .collect::<Vec<_>>();
-        if let Some(ty) = self.types.lookup(&generic::canonical(name, &args)) {
-            return Ok(ty);
-        }
-        self.generics.pending.set(Some(generic::Request {
-            name: name.into(),
-            args: args.into_iter().map(str::to_owned).collect(),
-            span,
-        }));
-        Err(diag("E230", "cannot specialize library type", span))
-    }
     pub(super) fn library_function(
         &mut self,
         op: Library,
@@ -104,7 +91,15 @@ impl<'a> Builder<'a> {
         {
             return Ok(None);
         }
+        if name.text == "is_empty" && args.is_empty() {
+            let len = self.native(Native::Length, vec![r], s)?;
+            let zero = self.literal(Value::I64(0), s)?;
+            let out = self.reg(Type::Bool, s)?;
+            self.emit(Op::Binary(out, Bin::Eq, len, zero), s);
+            return Ok(Some(out));
+        }
         let op = match name.text {
+            "intern" if t == Type::Str => Native::Intern,
             "bytes" if t == Type::Str => Native::Utf8,
             "get" => Native::Get,
             "len" => Native::Length,
@@ -117,6 +112,16 @@ impl<'a> Builder<'a> {
                 Native::Keys(self.specialization("Array", &[*k], s)?)
             }
             key => Native::Library(match key {
+                "first" | "last" => {
+                    let elem = match kind {
+                        Some(Kind::Array(t)) => *t,
+                        _ if t == Type::Bytes => Type::U8,
+                        _ => return Err(mismatch(s)),
+                    };
+                    End(self.specialization("Option", &[elem], s)?, key == "last")
+                }
+                "trim_start" => TrimStart,
+                "trim_end" => TrimEnd,
                 "trim" => Trim,
                 "to_lowercase" => Lower,
                 "to_uppercase" => Upper,

@@ -24,7 +24,7 @@ fn generic_pairs(t: &[&str]) -> Vec<bool> {
                     pairs[j] = true;
                 }
             }
-            ";" | "{" | "}" | "=" | "==" | "!=" | "=>" => stack.clear(),
+            ";" | "{" | "}" | "=" | "==" | "!=" | "=>" | "&" | "|" => stack.clear(),
             _ => {}
         }
     }
@@ -108,6 +108,30 @@ pub fn format(s: &str) -> Result<String, String> {
                     )
                     || matches!(prev, ")" | ">" | "?")))
             && !(generic[i] || cur == "|" && pipe);
+        // Operator pairs are separate tokens so nested generic types and
+        // zero-parameter lambdas can still consume single angle/pipe tokens.
+        let joined = i > 0
+            && last == p.start
+            && matches!(
+                (prev, cur),
+                ("<" | ">", "=")
+                    | ("<", "<")
+                    | (">", ">")
+                    | ("&", "&")
+                    | ("|", "|")
+                    | ("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^", "=")
+            );
+        if joined {
+            space = false;
+        }
+        if cur == "."
+            && matches!(
+                prev,
+                "return" | "break" | "=" | "=>" | "," | ":" | "{" | "else"
+            )
+        {
+            space = true;
+        }
         if matches!(cur, "}" | ")" | "]") {
             let Some((open, multi, attr)) = stack.pop() else {
                 return Err("unbalanced delimiter".into());
@@ -123,6 +147,10 @@ pub fn format(s: &str) -> Result<String, String> {
                 space = false;
             }
             attribute = attr;
+        }
+        // A variant expression may start a new statement immediately after a block.
+        if prev == "}" && cur == "." && s[last..p.start].contains('\n') {
+            w.newline = true;
         }
         if prev == "}"
             && !matches!(
@@ -157,14 +185,19 @@ pub fn format(s: &str) -> Result<String, String> {
             return Err("formatted file too large".into());
         }
         w.put(cur, space, blank);
-        tight = generic[i] && cur == "<"
+        tight = matches!(cur, "!" | "~")
+            || generic[i] && cur == "<"
             || cur == "-"
                 && !(word(prev) && !matches!(prev, "return" | "break" | "in")
                     || matches!(prev, ")" | "}" | "]" | "?"));
         if generic[i] {
             if cur == "<" { angles += 1 } else { angles -= 1 }
         }
-        if cur == "|" {
+        if cur == "|"
+            && (pipe
+                || matches!(prev, "[" | "]" | "(" | "," | "=" | "return" | "=>" | "{")
+                || prev == ")" && next != "|")
+        {
             pipe = !pipe;
             tight = pipe
         }
@@ -299,5 +332,20 @@ pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn operators_remain_adjacent() {
+        let src = "fn main()->i64{let mut n=1;n<<=2;n|=3;if !false&&n>=2||n<=1{n+=1;}n>>1}";
+        let out = format(src).unwrap();
+        for op in ["<<=", "|=", "&&", ">=", "||", "<=", "+=", ">>", "!false"] {
+            assert!(out.contains(op), "{out}");
+        }
+        assert_eq!(format(&out).unwrap(), out);
+        tyle_compiler::compile(out.as_bytes()).unwrap();
     }
 }

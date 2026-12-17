@@ -38,8 +38,7 @@ impl<'a> Builder<'a> {
             .map(|arg| self.contextual(arg, expected))
             .collect::<Result<Vec<_>>>()?;
         let n = match name {
-            "intern" => Native::Intern,
-            "action" => Native::Action,
+            "build::action" => Native::Action,
             "schema::validate" => {
                 let [value] = regs.as_slice() else {
                     return Err(arity(s));
@@ -70,7 +69,7 @@ impl<'a> Builder<'a> {
                 }
             }
             _ => {
-                let ty = self.types.lookup(name).ok_or_else(|| unknown(s))?;
+                let ty = self.types.lookup(name).ok_or_else(|| unknown(name, s))?;
                 match self.types.descriptor(ty).map(|d| &d.kind) {
                     Some(Kind::Array(_)) => Native::Array(ty),
                     Some(Kind::Map(..)) => Native::Map(ty),
@@ -99,7 +98,7 @@ impl<'a> Builder<'a> {
                 "fields" => Native::Fields,
                 "variants" => Native::Variants,
                 "name" => Native::Name,
-                _ => return Err(unknown(name.span)),
+                _ => return Err(unknown(name.text, name.span)),
             };
             return self.native(n, vec![source], s);
         }
@@ -113,7 +112,7 @@ impl<'a> Builder<'a> {
             .iter()
             .enumerate()
             .find(|(_, f)| f.0 == name.text)
-            .ok_or_else(|| unknown(name.span))?;
+            .ok_or_else(|| unknown(name.text, name.span))?;
         let r = self.reg(*ty, s)?;
         self.emit(Op::Read(r, source, 0, index), s);
         Ok(r)

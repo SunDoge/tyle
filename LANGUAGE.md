@@ -10,7 +10,7 @@
 | 函数 | `fn inc(n: i64) -> i64 { n + 1 }`。无结果时省略 `-> void`。提前返回写 `return value;` |
 | 调用 | `adjust(40, bonus: 2)`。位置在前，命名在后，按书写顺序求值。参数名属于命名调用的源码契约 |
 | 路径与类型实参 | `pkg::f(x)`、`obj.field`、`obj.method()`、`id::<i64>(x)`。推导唯一时优先 `id(x)` |
-| 数据 | `struct` 和封闭 `enum`。构造写全字段和变体路径，匹配时允许 `.Some(x)`。无隐式 null |
+| 数据 | `struct` 和封闭 `enum`。构造写全字段。预期枚举已知时，构造和匹配都可写 `.Some(x)`。无隐式 null |
 | 组合 | `interface` 以方法集匹配，`impl` 提供方法。无需声明继承关系或选择分发方式 |
 | 错误 | 缺失用 `Option<T>`，可恢复错误用 `Result<T,E>`。用 `?` 传播、`try` 建立局部 Result 边界、`match` 消费。Trap 交给宿主 |
 | 迭代 | `for x in source`、`while`、`loop`。标签和 `break value;` 用于明确退出路径 |
@@ -169,6 +169,19 @@ fn offset(index: Scalar) -> Scalar {
 
 见[完整示例](examples/interface.tyl)与[正反例测试](compiler/tests/interface.rs)。
 
+## 枚举构造
+
+```tyl
+fn select(valid: bool) -> Result<Option<i64>, str> {
+    if !valid {
+        return .Err("invalid");
+    }
+    .Ok(.Some(42))
+}
+```
+
+编译器从已知返回类型、绑定标注、赋值目标、函数参数或字段类型确定枚举。嵌套载荷逐层检查。具名载荷要写全字段，例如 `let event: Event = .Data { value: 42 };`。没有预期枚举时，`let x = .Some(42);` 报 E258，改为 `let x: Option<i64> = .Some(42);` 或写完整路径。编译器不会按变体名搜索所有枚举。
+
 ## match 模式简写
 
 ```tyle
@@ -181,7 +194,7 @@ fn extract_value(x: Result<Option<i64>, str>) -> i64 {
 }
 ```
 
-- 每层的 `.变体` 只在当前被匹配的枚举类型中查找。上例的 `.Ok` 来自 Result，`.Some` 来自 Ok 的载荷 Option。也可保留完整的 `Option<i64>::Some(n)`。构造值时仍须写完整路径。
+- 每层的 `.变体` 只在当前被匹配的枚举类型中查找。上例的 `.Ok` 来自 Result，`.Some` 来自 Ok 的载荷 Option。也可保留完整的 `Option<i64>::Some(n)`。构造规则见[枚举构造](#枚举构造)。
 - 枚举具名载荷和结构体模式都允许同名绑定。`.Done { code, .. }` 在 [Build 示例](examples/build.tyl) 中等价于 `Build::Done { code: code, rebuilt: _ }`。重命名写 `.Done { code: n, .. }`。绑定只在该分支的守卫和结果中可见。
 - `..` 只能出现在具名模式末尾，忽略的字段按通配符参与穷尽检查。未写 `..` 时必须列出全部字段。重复字段、未知字段、`.Done { .., code }` 和 `.Some(..)` 均报错。
 
@@ -321,7 +334,7 @@ fn paint(widget: ptr<RustWidget>) -> i64 {
 `str` 是合法 UTF-8，`bytes` 可包含任意字节，两者不可变，允许内嵌零字节。两种类型都与 `Array<u8>` 静态区分。文本相等按字节比较，不做 Unicode 规范化。
 
 - `s.len()` 对 str 和 bytes 都返回 i64 字节数。str 不支持下标或 `s.get(0)`。
-- `s.bytes()` 返回共享载荷的 bytes。遍历 bytes 和 `data.get(i)` 返回 0 到 255 的 i64。
+- `s.bytes()` 返回共享载荷的 bytes。遍历 bytes 和 `data.get(i)` 得到 u8，下标为 i64。按字节求和会检查 u8 溢出。需要更宽的累加器时写 `data.iter().map(|x| i64(x)).sum()`。
 - `str.from_utf8(data)` 接收 bytes，返回 `Result<str, str>`。成功时共享载荷，非法输入返回 `.Err("invalid UTF-8")`。可以用 `?` 传播。验证按输入字节数预扣 fuel，资源耗尽仍为 Trap。
 - `s.chars()` 是迭代器源，在 for、sum 或 fold 中消费。每项为 u32 Unicode 标量，支持 rev、filter、map 和 enumerate。枚举下标按迭代顺序从零计数。组合字符可能包含多个标量。正反向遍历均为线性时间，无中间数组。
 
@@ -487,10 +500,18 @@ cargo run -q -p tyle-cli -- run examples/clarity.tyl
 
 ### 运算和显式转换
 
+从高到低依次为调用与成员访问及 `?`、前缀 `!` `~` `-`、乘除和整数余数 `* / %`、加减、移位 `<< >>`、按位与 `&`、按位异或 `^`、按位或 `|`、数值比较 `< <= > >=`、相等比较 `== !=`、逻辑与 `&&`、逻辑或 `||`、范围。二元运算左结合，实参和操作数按源码顺序求值。
+
+- `!`、`&&` 和 `||` 只接受 bool。`false && rhs` 和 `true || rhs` 跳过右侧求值，但仍对其做类型与效果检查。
+- `%` 取向零截断后的余数。除数为零触发 DivisionByZero，最小有符号整数对 −1 取余触发 Overflow。
+- `~` 和二元位运算只接受整数，二元操作数必须同型。左移丢弃宽度外的位，右移按有符号性补符号位或零。移位数为负或大于等于位宽时触发 Bounds。
+- 可变局部变量可写 `+= -= *= /= %= &= |= ^= <<= >>=`，先读取原值再求右侧，成功后写回。复合赋值是语句。例见[权限计算器](gui/plugin/permissions.tyl)。
+
+
 - 二元数值运算要求操作数同型。整数按本类型检查加减乘除，除法向零截断。除零触发 DivisionByZero，越界触发 Overflow，包括最小有符号整数除以 −1。无符号类型不支持一元负号。
 - 浮点每步按声明精度舍入。浮点除零遵循 IEEE 754。NaN 不等于自身，正负零相等。传参、存取、返回保留位模式，取负翻转符号位，算术或跨精度转换产生的 NaN 使用规范位模式。
 - `目标类型(表达式)` 在不同数值类型间转换。整数转整数检查范围。浮点转整数先向零截断再检查范围，非有限或越界触发 Overflow。整数转浮点及 f64 转 f32 允许舍入，后者可产生无穷。要传入超过 i64 上限的整数，可写 `f64(18446744073709551615u64)`。
-- 整数可作匹配模式、Map 键和同型范围端点。范围到达包含的终点即停止。`.sum()` 保留元素类型及其溢出规则。容器位置索引、枚举序号和 bytes 元素仍为 i64。
+- 整数可作匹配模式、Map 键和同型范围端点。范围到达包含的终点即停止。`.sum()` 保留元素类型及其溢出规则。容器位置索引和枚举序号为 i64。
 
 验证后的寄存器每槽 8 字节。窄类型不承诺容器紧凑布局或宿主 ABI。尚无 f16、平台宽度 int/uint 或隐式回绕。
 
@@ -554,13 +575,17 @@ fn main() -> bool {
 
 | 类型 | 操作 |
 | --- | --- |
-| str | trim、split、replace、to_lowercase、to_uppercase、starts_with、ends_with、contains、find、slice |
-| bytes | find、contains、slice、按整数宽度和字节序读写，例如 read_u32_be、write_i64_le |
-| Array | sort、reverse、insert、remove、slice、contains，字符串数组可 join |
-| Map | remove、contains_key、values、entry，entry 返回 Option |
+| str | is_empty、bytes、chars、intern、trim、trim_start、trim_end、split、replace、to_lowercase、to_uppercase、starts_with、ends_with、contains、find、slice |
+| bytes | is_empty、first、last、get、len、find、contains、slice、按整数宽度和字节序读写，例如 read_u32_be、write_i64_le |
+| Array | is_empty、first、last、sort、reverse、insert、remove、slice、contains，字符串数组可 join |
+| Map | is_empty、remove、contains_key、values、entry，entry 返回 Option |
 | 迭代器 | take、skip、zip、find、any、all、collect。zip 右侧用数组或 bytes，按较短一侧停止。collect 逐项复制不可变数组，长序列可能有二次开销 |
 | Option 与 Result | map、and_then、unwrap_or、状态查询，Result 还可 map_err |
-| math | abs、min、max、clamp、sqrt、sin、cos、floor、ceil、round |
+| math | abs、min、max、clamp、sqrt、sin、cos、floor、ceil、round、trunc、pow |
+
+`first()` 和 `last()` 返回 Option，空输入得到 `.None`。`math::trunc(x)` 向零截断并保留浮点类型。`math::pow(x, y)` 计算浮点幂，两个参数须为同型浮点数。
+
+`s.intern()` 将字符串驻留为 atom，受宿主堆预算限制。`dep::get(T)` 按类型查询宿主提供的数据。`build::action(name, input)` 接受两个 str，登记动作并返回 bool，执行由宿主决定。两种宿主操作分别授权，Trap 会回滚本次登记。驻留和宿主操作均不能用于纯函数或常量初始化。
 
 容器变换返回新值。slice 区间左闭右开，字符串下标按 UTF-8 字节，截断码点会触发 Bounds。字符串和 bytes 的 find 未命中返回 -1。普通字符串可写 `${name}`、`${fps:.2}`、`${color:08x}`、`${value:?}`，对应默认显示、定点小数、补零十六进制和调试显示。也可调用 fmt::display、fmt::debug。格式在编译期检查，输出消耗 fuel 和堆空间。字面量美元符号可写成 `\u0024`。bytes 字面量不插值。
 
