@@ -1,0 +1,62 @@
+name: Release-plz
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-plz-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: release-plz@0.4.3
+      - name: Test the workspace
+        run: cargo test --workspace --all-features --locked
+      - name: Tag a merged release PR
+        env:
+          GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release-plz release --forge github
+          # The forge API creates the tag remotely. Update needs it locally too.
+          gh auth setup-git
+          git fetch origin --tags
+      # Prepare the PR locally so all independent lockfiles land in the same commit.
+      - name: Prepare the next release
+        run: |
+          release-plz update
+          if ! git diff --quiet -- Cargo.toml; then
+            for project in web gui fuzz; do
+              cargo update --workspace --manifest-path "$project/Cargo.toml"
+            done
+            cargo test --workspace --all-features --locked
+          fi
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
+        with:
+          branch: release-plz-tyle
+          title: "chore: release Tyle"
+          commit-message: "chore: release Tyle"
+          body: |
+            Review CHANGELOG.md and the workspace versions before merging.
+            Merging creates one Git tag. No GitHub Release or packages are published.
+          add-paths: |
+            Cargo.toml
+            Cargo.lock
+            CHANGELOG.md
+            web/Cargo.lock
+            gui/Cargo.lock
+            fuzz/Cargo.lock
