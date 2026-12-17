@@ -19,6 +19,24 @@ pub struct Project {
     tests: Vec<(String, Span)>,
     end: usize,
     syntax_cache: Option<syntax::Cache>,
+    index: Option<ProjectIndex>,
+}
+
+/// Public names and file-local module bindings from the most recent analysis.
+#[derive(Default)]
+pub struct ProjectIndex {
+    exports: BTreeMap<String, Vec<(String, Span)>>,
+    aliases: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl ProjectIndex {
+    pub fn exports(&self, file: &str, alias: &str) -> &[(String, Span)] {
+        self.aliases
+            .get(file)
+            .and_then(|scope| scope.get(alias))
+            .and_then(|package| self.exports.get(package))
+            .map_or(&[], Vec::as_slice)
+    }
 }
 struct File {
     path: String,
@@ -28,6 +46,7 @@ struct File {
 }
 struct Unit<'a> {
     package: String,
+    file_index: usize,
     aliases: BTreeMap<&'a str, (String, Span)>,
     groups: Vec<Vec<Token<'a>>>,
 }
@@ -101,6 +120,14 @@ fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &
     Ok((specifier, alias))
 }
 impl Project {
+    pub fn enable_index(&mut self) {
+        self.index = Some(ProjectIndex::default());
+    }
+
+    pub fn index(&self) -> Option<&ProjectIndex> {
+        self.index.as_ref()
+    }
+
     /// Keep a bounded, in-memory cache of the syntax of imported source files.
     /// Every compilation still resolves imports and checks their types.
     pub fn with_syntax_cache() -> Self {
@@ -119,6 +146,9 @@ impl Project {
         self.files.clear();
         self.tests.clear();
         self.end = 0;
+        if let Some(index) = &mut self.index {
+            *index = ProjectIndex::default();
+        }
         if let Some(cache) = &mut self.syntax_cache {
             cache.hits = 0;
         }
@@ -272,6 +302,7 @@ impl<'a> Graph<'a> {
             if project.files.len() >= 1024 {
                 return Err(limit(at));
             }
+            let file_index = project.files.len();
             project.files.push(File {
                 path,
                 bytes,
@@ -301,6 +332,7 @@ impl<'a> Graph<'a> {
             }
             self.units.push(Unit {
                 package: id.to_owned(),
+                file_index,
                 aliases,
                 groups,
             });
@@ -495,7 +527,7 @@ impl<'a> Access<'a> {
 impl<'a> Graph<'a> {
     fn link(
         mut self,
-        project: &Project,
+        project: &mut Project,
         entry: &str,
         prelude: Option<&str>,
     ) -> Result<Checked<'a>> {
@@ -503,6 +535,16 @@ impl<'a> Graph<'a> {
         let mut reserved = BTreeSet::new();
         let mut imports = BTreeSet::new();
         for u in &mut self.units {
+            if let Some(index) = &mut project.index {
+                let path = project.files[u.file_index].path.clone();
+                index.aliases.insert(
+                    path,
+                    u.aliases
+                        .iter()
+                        .map(|(&name, (id, _))| (name.to_owned(), id.clone()))
+                        .collect(),
+                );
+            }
             let table = tables.entry(u.package.clone()).or_default();
             let mut modules = BTreeSet::new();
             u.groups = expand::modules(
@@ -549,6 +591,15 @@ impl<'a> Graph<'a> {
                         "enum" | "struct" | "interface" | "opaque" | "type"
                     ),
                 };
+                if symbol.public
+                    && let Some(index) = &mut project.index
+                {
+                    index
+                        .exports
+                        .entry(u.package.clone())
+                        .or_default()
+                        .push((t.text.to_owned(), t.span));
+                }
                 if table.insert(t.text, symbol).is_some() {
                     return Err(diag("E200", "duplicate declaration", t.span));
                 }
