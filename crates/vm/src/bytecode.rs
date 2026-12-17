@@ -64,6 +64,7 @@ pub(crate) enum Code {
     Indexed,
     ArrayGet,
     ScalarArray,
+    SmallArray,
     IntegerSlice,
     Native,
 }
@@ -322,6 +323,9 @@ impl Stream {
                     } else {
                         Word(ScalarArray, at(d), 0, 0)
                     }
+                }
+                Op::Native(d, crate::Native::Array(_), ref args) if args.len() <= 4 => {
+                    Word(SmallArray, at(d), 0, 0)
                 }
                 Op::Native(d, crate::Native::Get, ref args)
                     if !types.inline(f.regs[d])

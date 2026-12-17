@@ -245,3 +245,37 @@ fn jump_into_fused_move_and_charge_at_original_pc() {
         assert_eq!(vm.call("f", &args, budget), Ok(Value::I64(answer)));
     }
 }
+
+#[test]
+fn small_arrays_charge_for_referenced_payloads() {
+    let mut types = Registry::default();
+    let array = types.declare("Array<str>").unwrap();
+    types.define(array, Kind::Array(Type::Str)).unwrap();
+    let payload = "hello";
+    let functions = [0usize, 1, 4, 5].map(|count| {
+        let mut f = function(vec![
+            Native(1, tyle_vm::Native::Array(array), vec![0; count].into()),
+            Return(1),
+        ]);
+        f.name = format!("array{count}").into();
+        f.regs = Box::new([Type::Str, array]);
+        f.result = array;
+        f
+    });
+    let module = verify_with(types, Box::new(functions)).unwrap();
+    let mut slots = [Slot::default(); 8];
+    let mut frames = [Frame::default()];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    let value = vm.runtime.heap.text(payload).unwrap();
+
+    for count in [0, 1, 4, 5] {
+        let name = format!("array{count}");
+        let fuel = 3 + (count * payload.len()) as u64;
+        assert_eq!(
+            vm.call(&name, &[value], fuel - 1).unwrap_err().trap,
+            Trap::OutOfFuel
+        );
+        let result = vm.call(&name, &[value], fuel).unwrap();
+        assert_eq!(vm.runtime.heap.values(result).unwrap(), vec![value; count]);
+    }
+}

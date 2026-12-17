@@ -699,6 +699,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             | Indexed
                             | IntegerSlice
                             | ScalarArray
+                            | SmallArray
                             | Native
                             | Yield
                             | Return
@@ -1026,6 +1027,39 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         });
                         slots[d] =
                             Slot::encode(self.runtime.heap.scalar_array(ty, items).map_err(fail)?);
+                    }
+                    SmallArray => {
+                        let Op::Native(_, crate::Native::Array(ty), ref regs) = f.code[here].op
+                        else {
+                            unreachable!()
+                        };
+                        for &reg in regs {
+                            charge(&mut fuel, width(reg))?;
+                        }
+                        let mut items = arrayvec::ArrayVec::<_, 4>::new();
+                        for &reg in regs {
+                            items.push(
+                                load_value(&mut self.runtime, types, slots, at(reg), f.regs[reg])
+                                    .map_err(fail)?,
+                            );
+                        }
+                        // Word selection already checked the array's signature.
+                        // Charge the same argument payloads as generic dispatch.
+                        let cost = items
+                            .iter()
+                            .try_fold(1u64, |total, &item| {
+                                total
+                                    .checked_add(native::argument_cost(&self.runtime.heap, item)?)
+                                    .ok_or(OutOfFuel)
+                            })
+                            .map_err(fail)?;
+                        fuel = fuel.checked_sub(cost).ok_or_else(|| fail(OutOfFuel))?;
+                        let array = self
+                            .runtime
+                            .heap
+                            .insert(ty, View::Values(&items))
+                            .map_err(fail)?;
+                        slots[d] = Slot::encode(array);
                     }
                     Native => {
                         let Op::Native(target, ref n, ref regs) = f.code[here].op else {
