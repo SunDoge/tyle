@@ -268,6 +268,13 @@ impl<'mem> Task<'_, '_, 'mem> {
         if self.used.group.waiting {
             return Some(Ok(Step::Waiting));
         }
+        let started = self
+            .vm
+            .runtime
+            .heap
+            .profile
+            .as_ref()
+            .map(|_| std::time::Instant::now());
         // Grants cannot change while the task borrows the VM.
         let links = if self.used.paused.is_none() {
             self.vm.runtime.check_links(self.vm.module)
@@ -285,6 +292,11 @@ impl<'mem> Task<'_, '_, 'mem> {
             self.vm
                 .finish(&mut self.used, self.checkpoint, result.is_err());
             self.done = true;
+        }
+        if let (Some(started), Some(profile)) = (started, &mut self.vm.runtime.heap.profile) {
+            profile.execution_time += started.elapsed();
+            profile.calls += u64::from(self.done);
+            profile.failed_calls += u64::from(result.is_err());
         }
         Some(result)
     }
@@ -395,8 +407,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
         self.runtime.heap.profile = enabled.then(Profile::default);
     }
 
-    /// Snapshot counters without resetting them. Call timings cover the
-    /// synchronous `call` and `call_index` entry points.
+    /// Snapshot counters without resetting them. Execution time includes
+    /// synchronous calls and active task slices. Task calls count on completion.
     pub fn profile(&self) -> Option<Profile> {
         self.runtime.heap.profile
     }

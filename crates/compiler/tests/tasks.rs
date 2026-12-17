@@ -21,6 +21,29 @@ fn fifo() {
 }
 
 #[test]
+fn profiling_counts_a_task_once_across_resumes() {
+    let module = compile(br#"fn main()->i64 { yield 1; yield 2; return 3; }"#).unwrap();
+    let mut slots = [Slot::default(); 128];
+    let mut frames = [Frame::default(); 16];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    vm.set_profiling(true);
+    {
+        let mut task = vm.task("main", &[], 500);
+        assert_eq!(task.next(), Some(Ok(Step::Yielded(Some(Value::I64(1))))));
+        assert_eq!(task.next(), Some(Ok(Step::Yielded(Some(Value::I64(2))))));
+        assert_eq!(task.next(), Some(Ok(Step::Returned(Value::I64(3)))));
+        assert_eq!(task.next(), None);
+    }
+    let stats = vm.profile().unwrap();
+    assert_eq!(stats.calls, 1);
+    assert_eq!(stats.failed_calls, 0);
+    assert!(vm.task("main", &[], 0).next().unwrap().is_err());
+    let stats = vm.profile().unwrap();
+    assert_eq!(stats.calls, 2);
+    assert_eq!(stats.failed_calls, 1);
+}
+
+#[test]
 fn shared_fuel_and_reuse() {
     let m = compile(SRC.as_bytes()).unwrap();
     let mut slots = [Slot::default(); 128];
