@@ -21,6 +21,19 @@ impl Module {
     pub fn compile(src: impl AsRef<[u8]>) -> Result<Self, Diagnostic> {
         tyle_compiler::compile(src.as_ref()).map(|m| Self(Arc::new(m)))
     }
+    /// Compile a single module and discover its checked #[test] functions.
+    /// Discovery does not run the tests. Hosts supply a VM and fuel per case.
+    pub fn compile_with_tests(src: impl AsRef<[u8]>) -> Result<(Self, Vec<String>), Diagnostic> {
+        let mut project = tyle_compiler::Project::default();
+        let module = project.compile_file(src.as_ref(), false)?;
+        let tests = project
+            .tests()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        Ok((Self(Arc::new(module)), tests))
+    }
+
     pub fn function<A: Arguments, R: Tyle>(&self, name: &str) -> Result<Callback<A, R>, Trap> {
         let id = self
             .functions()

@@ -381,3 +381,23 @@ fn gui_closure_survives_return_and_collection() {
         Trap::InvalidHandle
     );
 }
+
+#[test]
+fn embedded_tests_are_discovered_without_execution() {
+    let (module, names) = Module::compile_with_tests(
+        r#"
+        fn helper() -> bool { true }
+        #[test] fn passes() -> bool { helper() }
+        #[test] fn traps() -> bool { 1 / 0 == 0 }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(names, ["passes", "traps"]);
+    machine!(module, vm);
+    assert!(matches!(
+        vm.call(&names[0], &[], 1000),
+        Ok(Value::Bool(true))
+    ));
+    assert!(vm.call(&names[1], &[], 1000).is_err());
+    assert!(Module::compile_with_tests("#[test] fn wrong() -> i64 { 1 }").is_err());
+}
