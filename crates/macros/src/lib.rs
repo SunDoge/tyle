@@ -150,7 +150,10 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
         }
         impl<#read_lifetime> ::tyle::Read<#read_lifetime> for #name #type_generics{
             fn read(input: ::tyle::Input<#read_lifetime>)->::std::result::Result<Self,::tyle::Trap>{
-                input.expect::<Self>()?;
+                <Self as ::tyle::Read<#read_lifetime>>::read_checked(input.check::<Self>()?)
+            }
+            fn read_checked(input: ::tyle::CheckedInput<#read_lifetime, Self>)->::std::result::Result<Self,::tyle::Trap>{
+                let input = input.into_input();
                 match input.tag()? {#(#reads,)*_=>Err(::tyle::Trap::InvalidVariant)}
             }
         }

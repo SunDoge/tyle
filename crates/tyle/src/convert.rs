@@ -14,6 +14,23 @@ pub trait Tyle: Sized {
 }
 pub trait Read<'a>: Tyle {
     fn read(input: Input<'a>) -> Result<Self, Trap>;
+
+    /// Decode input whose Rust schema was already matched to the VM type.
+    /// The default keeps custom readers on their existing validation path.
+    fn read_checked(input: CheckedInput<'a, Self>) -> Result<Self, Trap> {
+        Self::read(input.into_input())
+    }
+}
+
+/// A value whose VM type has been matched to the schema of `T`.
+pub struct CheckedInput<'a, T> {
+    input: Input<'a>,
+    schema: std::marker::PhantomData<fn() -> T>,
+}
+impl<'a, T> CheckedInput<'a, T> {
+    pub fn into_input(self) -> Input<'a> {
+        self.input
+    }
 }
 
 /// Inline fields live in their parent's flattened payload. References and
@@ -42,6 +59,14 @@ impl<'a> Input<'a> {
         }
         Ok(())
     }
+    pub fn check<T: Tyle>(self) -> Result<CheckedInput<'a, T>, Trap> {
+        self.expect::<T>()?;
+        Ok(CheckedInput {
+            input: self,
+            schema: std::marker::PhantomData,
+        })
+    }
+
     fn scalar(self) -> Result<Value, Trap> {
         self.value.ok_or(Bad)
     }
@@ -52,11 +77,25 @@ impl<'a> Input<'a> {
             Ok(self.inline)
         }
     }
-    pub(crate) fn array_inputs(self) -> Result<impl ExactSizeIterator<Item = Self>, Trap> {
-        Ok(self
-            .slots()?
-            .iter()
-            .map(move |&v| Self::new(self.module, self.heap, v)))
+    pub(crate) fn array_inputs<T: Tyle>(
+        self,
+    ) -> Result<impl ExactSizeIterator<Item = Result<CheckedInput<'a, T>, Trap>>, Trap> {
+        self.expect::<Vec<T>>()?;
+        let Some(Kind::Array(element)) =
+            self.module.registry().descriptor(self.ty).map(|d| &d.kind)
+        else {
+            return Err(Bad);
+        };
+        let element = *element;
+        Ok(self.slots()?.iter().map(move |&value| {
+            if value.ty() != element {
+                return Err(Bad);
+            }
+            Ok(CheckedInput {
+                input: Self::new(self.module, self.heap, value),
+                schema: std::marker::PhantomData,
+            })
+        }))
     }
     pub fn tag(self) -> Result<usize, Trap> {
         let Some(Value::I64(tag)) = self.slots()?.first() else {
@@ -169,8 +208,7 @@ impl<T: Tyle> Tyle for Vec<T> {
 }
 impl<'a, T: Read<'a>> Read<'a> for Vec<T> {
     fn read(i: Input<'a>) -> Result<Self, Trap> {
-        i.expect::<Self>()?;
-        let slots = i.slots()?;
+        let slots = i.array_inputs::<T>()?;
         let bytes = slots
             .len()
             .checked_mul(size_of::<T>().max(1))
@@ -179,8 +217,8 @@ impl<'a, T: Read<'a>> Read<'a> for Vec<T> {
         let mut out = Vec::new();
         out.try_reserve_exact(slots.len())
             .map_err(|_| Trap::OutOfMemory)?;
-        for &v in slots {
-            out.push(T::read(Input::new(i.module, i.heap, v))?);
+        for value in slots {
+            out.push(T::read_checked(value?)?);
         }
         Ok(out)
     }

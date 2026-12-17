@@ -454,3 +454,44 @@ fn native_profile_is_opt_in_and_reports_heap_growth_and_calls() {
     vm.set_profiling(false);
     assert!(vm.profile().is_none());
 }
+
+#[test]
+fn mapped_array_checks_element_schema_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tyle::{CheckedInput, Input, Read, Registry, Type};
+
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    struct Counted(i64);
+    impl Tyle for Counted {
+        fn name() -> String {
+            "i64".into()
+        }
+        fn ty(_: &Registry) -> Result<Type, Trap> {
+            CHECKS.fetch_add(1, Ordering::Relaxed);
+            Ok(Type::I64)
+        }
+        fn write(self, module: &Module, heap: &mut tyle::Heap) -> Result<Value, Trap> {
+            self.0.write(module, heap)
+        }
+    }
+    impl<'a> Read<'a> for Counted {
+        fn read(input: Input<'a>) -> Result<Self, Trap> {
+            Self::read_checked(input.check()?)
+        }
+        fn read_checked(input: CheckedInput<'a, Self>) -> Result<Self, Trap> {
+            Ok(Self(i64::read(input.into_input())?))
+        }
+    }
+
+    let module = Module::compile("pub fn numbers() -> Array<i64> { (0..100).collect() }").unwrap();
+    let numbers = module.function::<(), Vec<Counted>>("numbers").unwrap();
+    machine!(module, vm);
+    CHECKS.store(0, Ordering::Relaxed);
+    let values = numbers
+        .map_array(&mut vm, (), 20_000, |number| {
+            Ok::<_, tyle::Failure>(number.0)
+        })
+        .unwrap();
+    assert_eq!(values, (0..100).collect::<Vec<_>>());
+    assert_eq!(CHECKS.load(Ordering::Relaxed), 1);
+}

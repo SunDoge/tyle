@@ -144,8 +144,7 @@ impl<A: Arguments, T: Tyle> Callback<A, Vec<T>> {
         let values = self.prepare(vm, args)?;
         let value = vm.call_index(self.id, values.as_ref(), fuel)?;
         let input = Input::new(&self.module, &vm.runtime.heap, value);
-        input.expect::<Vec<T>>().map_err(failure)?;
-        let inputs = input.array_inputs().map_err(failure)?;
+        let inputs = input.array_inputs::<T>().map_err(failure)?;
         let bytes = inputs
             .len()
             .checked_mul(size_of::<U>().max(1))
@@ -157,7 +156,7 @@ impl<A: Arguments, T: Tyle> Callback<A, Vec<T>> {
         for child in inputs {
             let item = {
                 let _borrowed = convert::BorrowedOutput::charge_borrowed_buffers();
-                T::read(child).map_err(failure)?
+                T::read_checked(child.map_err(failure)?).map_err(failure)?
             };
             out.push(map(item)?);
         }
