@@ -3,8 +3,8 @@ use std::{marker::PhantomData, sync::Arc};
 pub use tyle_compiler::Diagnostic;
 pub use tyle_macros::{Tyle, export};
 pub use tyle_vm::{
-    self as vm, Failure, Heap, HostPtr, Kind, Persistent, Registry, Runtime, Trap, Type, Value, Vm,
-    WeakValue,
+    self as vm, Failure, Heap, HostPtr, Kind, Persistent, Profile, Registry, Runtime, Trap, Type,
+    Value, Vm, WeakValue,
 };
 mod convert;
 pub use convert::*;

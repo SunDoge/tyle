@@ -390,7 +390,13 @@ impl Heap<'_> {
             return Err(Trap::Bounds);
         }
         let room = self.limits.bytes.saturating_sub(self.reserved());
-        reserve_tail(&mut self.bytes, r.len(), self.limits.storage, room)?;
+        reserve_tail(
+            &mut self.bytes,
+            r.len(),
+            self.limits.storage,
+            room,
+            &mut self.profile,
+        )?;
         let Value::Ref(h) = v else {
             return Err(Trap::InvalidHandle);
         };
@@ -472,7 +478,13 @@ impl Heap<'_> {
             let end = next.unwrap_or(self.as_bytes(v)?.len());
             let part = self.copy_range(v, at..end)?;
             let room = self.limits.bytes.saturating_sub(self.reserved());
-            reserve_tail(&mut self.values, 1, self.limits.storage, room)?;
+            reserve_tail(
+                &mut self.values,
+                1,
+                self.limits.storage,
+                room,
+                &mut self.profile,
+            )?;
             self.values.push(part);
             if next.is_none() {
                 break;
@@ -666,7 +678,13 @@ impl Heap<'_> {
         let count = src.len().div_ceil(stride) - skip.as_ref().map_or(0, Range::len)
             + usize::from(insert.is_some());
         let room = self.prepare()?;
-        let dest = reserve_tail(&mut self.values, count, self.limits.storage, room)?;
+        let dest = reserve_tail(
+            &mut self.values,
+            count,
+            self.limits.storage,
+            room,
+            &mut self.profile,
+        )?;
         if let Some(at) = insert {
             self.values.extend_from_within(src.start..src.start + at);
             self.values.push(args[2]);

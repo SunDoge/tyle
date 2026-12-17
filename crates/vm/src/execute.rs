@@ -390,8 +390,40 @@ impl<'a, 'mem> Vm<'a, 'mem> {
             };
         }
     }
-    #[inline]
+    /// Start a fresh profile or disable collection. Profiling is off by default.
+    pub fn set_profiling(&mut self, enabled: bool) {
+        self.runtime.heap.profile = enabled.then(Profile::default);
+    }
+
+    /// Snapshot counters without resetting them. Call timings cover the
+    /// synchronous `call` and `call_index` entry points.
+    pub fn profile(&self) -> Option<Profile> {
+        self.runtime.heap.profile
+    }
+
     pub fn call(&mut self, name: &str, args: &[Value], fuel: u64) -> Result<Value, Failure> {
+        self.profile_call(|vm| vm.call_named(name, args, fuel))
+    }
+
+    fn profile_call(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<Value, Failure>,
+    ) -> Result<Value, Failure> {
+        if self.runtime.heap.profile.is_none() {
+            return run(self);
+        }
+        let start = std::time::Instant::now();
+        let result = run(self);
+        if let Some(profile) = &mut self.runtime.heap.profile {
+            profile.calls += 1;
+            profile.failed_calls += u64::from(result.is_err());
+            profile.execution_time += start.elapsed();
+        }
+        result
+    }
+
+    #[inline]
+    fn call_named(&mut self, name: &str, args: &[Value], fuel: u64) -> Result<Value, Failure> {
         self.clear_trace();
         if self.trace.is_empty()
             && let Some(plan) = &self.forward
@@ -492,9 +524,11 @@ impl<'a, 'mem> Vm<'a, 'mem> {
 
     /// Cached entry index. Signatures, capability checks and fuel still apply.
     pub fn call_index(&mut self, id: usize, args: &[Value], fuel: u64) -> Result<Value, Failure> {
-        self.clear_trace();
-        self.runtime.check_links(self.module)?;
-        self.run(Entry::Index(id), args, fuel)
+        self.profile_call(|vm| {
+            vm.clear_trace();
+            vm.runtime.check_links(vm.module)?;
+            vm.run(Entry::Index(id), args, fuel)
+        })
     }
     fn run(&mut self, entry: Entry<'_>, args: &[Value], fuel: u64) -> Result<Value, Failure> {
         let checkpoint = self.runtime.checkpoint();

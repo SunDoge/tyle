@@ -21,6 +21,12 @@ target/debug/tyle lsp
 
 项目测试只执行入口包的测试。每个测试使用新的 VM、独立堆和独立 fuel 预算，默认一百万，无宿主导入权限。返回 true 通过，false 报 E403。单个测试发生 Trap 不影响后续测试。全部通过退出 0，无测试、编译错误或返回 false 退出 1，出现 Trap 退出 2，参数错误退出 3。见[项目测试](crates/cli/)tests/packages.rs)。
 
+## 原生 VM 性能统计
+
+`tyle run --profile FILE_OR_PROJECT` 和 `tyle test --profile [PATH]` 在标准错误上输出每个入口的 JSON 统计，程序结果仍写到标准输出。Rust 宿主同样可用 `Vm::set_profiling(true)` 开始统计，并通过 `Vm::profile()` 读取快照。默认关闭。
+
+堆扩容次数按各存储池实际增加容量的次数统计，字节数为新增容量，耗时为分配器调用的累计墙钟时间。同步入口耗时与 GC 单独统计。`--profile` 支持原生后端。
+
 ## lsp
 
 编辑器应以 `tyle lsp` 启动进程，使用标准输入输出及 Content-Length 封装 JSON-RPC 消息，关联 .tyl 文件。支持 initialize、全文同步、打开和修改时发布首个编译错误、关闭时清除诊断、全文格式化、顶层符号列表与 shutdown / exit。坐标从零开始，列使用 UTF-16 单元。忽略过期版本，支持最多 256 个打开的文档，单文件上限 1 MiB，总缓存约 16 MiB，单条协议消息上限 8 MiB。

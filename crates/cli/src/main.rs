@@ -12,6 +12,7 @@ struct Options {
     wasm: bool,
     json: bool,
     fuel: u64,
+    profile: bool,
     path: PathBuf,
     project: tyle_compiler::Project,
 }
@@ -28,12 +29,14 @@ fn options() -> Option<Options> {
     let mut wasm = false;
     let mut json = false;
     let mut fuel = None;
+    let mut profile = false;
     let mut path = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             #[cfg(feature = "wasm")]
             Some("--wasm") if run && !wasm => wasm = true,
             Some("--json") if !run && !test && !json => json = true,
+            Some("--profile") if (run || test) && !profile => profile = true,
             Some("--fuel") if (run || test) && fuel.is_none() => {
                 fuel = Some(args.next()?.to_str()?.parse().ok()?)
             }
@@ -42,6 +45,10 @@ fn options() -> Option<Options> {
             _ => return None,
         }
     }
+    #[cfg(feature = "wasm")]
+    if profile && wasm {
+        return None;
+    }
     Some(Options {
         run,
         test,
@@ -49,6 +56,7 @@ fn options() -> Option<Options> {
         wasm,
         json,
         fuel: fuel.unwrap_or(1_000_000),
+        profile,
         path: if test {
             path.unwrap_or_else(|| ".".into())
         } else {
@@ -126,8 +134,8 @@ fn help() {
 
 Usage:
   tyle check [--json] FILE_OR_PROJECT
-  tyle run [--fuel N]{backend} FILE_OR_PROJECT
-  tyle test [--fuel N] [FILE_OR_PROJECT]
+  tyle run [--fuel N] [--profile]{backend} FILE_OR_PROJECT
+  tyle test [--fuel N] [--profile] [FILE_OR_PROJECT]
   tyle fmt [--check] [PATH ...]
   tyle lsp
   tyle init MODULE
@@ -137,6 +145,7 @@ Usage:
   tyle --help
 
 run requires main(). test runs #[test] functions. Default fuel: 1000000.
+--profile reports VM statistics as JSON on stderr on the native backend.
 fmt writes files unless --check is set. lsp uses stdin and stdout."
     );
 }
@@ -270,7 +279,9 @@ fn main() -> ExitCode {
     let mut trace = [TraceFrame::default(); 32];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
     vm.set_trace_buffer(&mut trace);
+    vm.set_profiling(opt.profile);
     let result = vm.call("main", &[], opt.fuel);
+    print_profile("main", &vm);
     let status = finish(&opt, &bytes, &module, &vm.runtime, result);
     for frame in vm.trace() {
         let name = &module.functions()[frame.function].name;
@@ -287,6 +298,26 @@ fn main() -> ExitCode {
     }
     status
 }
+fn print_profile(entry: &str, vm: &Vm<'_, '_>) {
+    if let Some(profile) = vm.profile() {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "type": "tyle_profile",
+                "entry": entry,
+                "calls": profile.calls,
+                "failed_calls": profile.failed_calls,
+                "execution_ns": profile.execution_time.as_nanos(),
+                "heap_growths": profile.heap_growths,
+                "heap_growth_bytes": profile.heap_growth_bytes,
+                "heap_growth_ns": profile.heap_growth_time.as_nanos(),
+                "collections": profile.collections,
+                "collection_ns": profile.collection_time.as_nanos(),
+            })
+        );
+    }
+}
+
 fn finish(
     opt: &Options,
     bytes: &[u8],
@@ -350,7 +381,10 @@ fn run_tests(opt: &Options, bytes: &[u8], module: &VerifiedModule) -> ExitCode {
     for (name, span) in cases {
         let mut vm = Vm::new(module, &mut slots, &mut frames);
         vm.set_auto_gc(true);
-        match vm.call(name, &[], opt.fuel) {
+        vm.set_profiling(opt.profile);
+        let result = vm.call(name, &[], opt.fuel);
+        print_profile(name, &vm);
+        match result {
             Ok(Value::Bool(true)) => {
                 println!("ok {name}");
                 continue;

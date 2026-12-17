@@ -54,7 +54,7 @@ impl Default for Limits {
     }
 }
 
-use std::ops::Range;
+use std::{ops::Range, time::Instant};
 #[derive(Debug)]
 pub(crate) enum Payload<B, V> {
     Bytes(B),
@@ -88,15 +88,34 @@ impl Stored<'_> {
 
 // Payloads never straddle an allocation. Grow the two typed arenas in page
 // increments, or reserve their full partitions once for a fixed pool.
-fn reserve<T>(pool: &mut Pool<'_, T>, target: usize) -> Result<(), Trap> {
-    pool.try_reserve_exact(target.saturating_sub(pool.len()))
-        .map_err(|_| Trap::OutOfMemory)
+fn reserve<T>(
+    pool: &mut Pool<'_, T>,
+    target: usize,
+    profile: &mut Option<Profile>,
+) -> Result<(), Trap> {
+    let additional = target.saturating_sub(pool.len());
+    match profile {
+        Some(profile) if target > pool.capacity() => {
+            let before = pool.capacity();
+            let start = Instant::now();
+            pool.try_reserve_exact(additional)
+                .map_err(|_| Trap::OutOfMemory)?;
+            profile.heap_growth_time += start.elapsed();
+            profile.heap_growths += 1;
+            profile.heap_growth_bytes += ((pool.capacity() - before) * size_of::<T>()) as u64;
+            Ok(())
+        }
+        _ => pool
+            .try_reserve_exact(additional)
+            .map_err(|_| Trap::OutOfMemory),
+    }
 }
 fn reserve_tail<T>(
     pool: &mut Pool<'_, T>,
     len: usize,
     storage: Storage,
     available: usize,
+    profile: &mut Option<Profile>,
 ) -> Result<Range<usize>, Trap> {
     let start = pool.len();
     let end = start.checked_add(len).ok_or(Trap::HeapLimit)?;
@@ -113,8 +132,7 @@ fn reserve_tail<T>(
         if extra < missing {
             return Err(Trap::HeapLimit);
         }
-        pool.try_reserve_exact(pool.capacity() - start + extra)
-            .map_err(|_| Trap::OutOfMemory)?;
+        reserve(pool, pool.capacity() + extra, profile)?;
     }
 
     Ok(start..end)
@@ -151,6 +169,7 @@ struct Cell<'a> {
 pub struct Heap<'a> {
     roots: Vec<std::sync::Weak<Value>>,
     collections: usize,
+    pub(crate) profile: Option<Profile>,
     owner: u32,
     limits: Limits,
     actions: Log<'a, Action>,
@@ -186,6 +205,7 @@ impl<'a> Heap<'a> {
             owner,
             roots: vec![],
             collections: 0,
+            profile: None,
             limits,
             actions: Log::new(alloc),
             records: Log::new(alloc),
@@ -286,18 +306,22 @@ impl<'a> Heap<'a> {
             .and_then(|b| b.checked_sub(self.bytes.capacity()))
             .and_then(|b| b.checked_sub(self.values.capacity() * size_of::<Value>()))
             .ok_or(Trap::HeapLimit)?;
-        reserve(&mut self.cells, total)?;
-        reserve(&mut self.work, total)?;
-        reserve(&mut self.free, total)?;
+        reserve(&mut self.cells, total, &mut self.profile)?;
+        reserve(&mut self.work, total, &mut self.profile)?;
+        reserve(&mut self.free, total, &mut self.profile)?;
         if fixed {
-            reserve(&mut self.atoms, atoms)?;
+            reserve(&mut self.atoms, atoms, &mut self.profile)?;
             let log = (self.limits.bytes - metadata) / 16;
             let payload = self.limits.bytes - metadata - 2 * log;
             let values = payload / 2 / size_of::<Value>();
-            reserve(&mut self.values, values)?;
-            reserve(&mut self.bytes, payload - values * size_of::<Value>())?;
-            reserve(&mut self.actions.data, log)?;
-            reserve(&mut self.records.data, log)?;
+            reserve(&mut self.values, values, &mut self.profile)?;
+            reserve(
+                &mut self.bytes,
+                payload - values * size_of::<Value>(),
+                &mut self.profile,
+            )?;
+            reserve(&mut self.actions.data, log, &mut self.profile)?;
+            reserve(&mut self.records.data, log, &mut self.profile)?;
         }
         self.room(0)?;
         // Do not touch unused pages or scan never-used cells during GC.
@@ -334,12 +358,24 @@ impl<'a> Heap<'a> {
         let remaining = self.prepare()?;
         let stored = match data {
             View::Bytes(b) => {
-                let r = reserve_tail(&mut self.bytes, b.len(), self.limits.storage, remaining)?;
+                let r = reserve_tail(
+                    &mut self.bytes,
+                    b.len(),
+                    self.limits.storage,
+                    remaining,
+                    &mut self.profile,
+                )?;
                 self.bytes.extend_from_slice(b);
                 Stored::Bytes(r)
             }
             View::Values(v) => {
-                let r = reserve_tail(&mut self.values, v.len(), self.limits.storage, remaining)?;
+                let r = reserve_tail(
+                    &mut self.values,
+                    v.len(),
+                    self.limits.storage,
+                    remaining,
+                    &mut self.profile,
+                )?;
                 self.values.extend_from_slice(v);
                 Stored::Values(r)
             }
@@ -360,7 +396,13 @@ impl<'a> Heap<'a> {
         let end = start + items.len();
         if end > self.values.capacity() {
             let room = self.limits.bytes.saturating_sub(self.reserved());
-            reserve_tail(&mut self.values, items.len(), self.limits.storage, room)?;
+            reserve_tail(
+                &mut self.values,
+                items.len(),
+                self.limits.storage,
+                room,
+                &mut self.profile,
+            )?;
         }
         let r = start..end;
         self.values.extend(items);
@@ -375,7 +417,13 @@ impl<'a> Heap<'a> {
                 .ok_or(Trap::HeapLimit)?;
         }
         let remaining = self.prepare()?;
-        let dest = reserve_tail(&mut self.bytes, n, self.limits.storage, remaining)?;
+        let dest = reserve_tail(
+            &mut self.bytes,
+            n,
+            self.limits.storage,
+            remaining,
+            &mut self.profile,
+        )?;
         for &v in inputs {
             // All handles were validated above. Only arena data can alias the destination.
             let Value::Ref(handle) = v else {
@@ -408,7 +456,13 @@ impl<'a> Heap<'a> {
             .checked_add(if replace.is_some() { 0 } else { tail.len() })
             .ok_or(Trap::HeapLimit)?;
         let remaining = self.prepare()?;
-        let dest = reserve_tail(&mut self.values, n, self.limits.storage, remaining)?;
+        let dest = reserve_tail(
+            &mut self.values,
+            n,
+            self.limits.storage,
+            remaining,
+            &mut self.profile,
+        )?;
         self.values.extend_from_within(r);
         if let Some(i) = replace {
             self.values[dest.start + i + 1] = tail[1];
@@ -438,7 +492,13 @@ impl<'a> Heap<'a> {
             .checked_add(1)
             .ok_or(Trap::HeapLimit)?;
         let remaining = self.prepare()?;
-        let range = reserve_tail(&mut self.values, 2, self.limits.storage, remaining)?;
+        let range = reserve_tail(
+            &mut self.values,
+            2,
+            self.limits.storage,
+            remaining,
+            &mut self.profile,
+        )?;
         self.values.extend([chain, item]);
         Ok(self.publish(ty, Stored::Collect(range, len)))
     }
@@ -449,7 +509,13 @@ impl<'a> Heap<'a> {
             return Ok(chain);
         }
         let remaining = self.prepare()?;
-        let dest = reserve_tail(&mut self.values, len, self.limits.storage, remaining)?;
+        let dest = reserve_tail(
+            &mut self.values,
+            len,
+            self.limits.storage,
+            remaining,
+            &mut self.profile,
+        )?;
         for _ in 0..len {
             let Stored::Collect(range, _) = self.stored(chain)? else {
                 return Err(Trap::InvalidHandle);
@@ -472,6 +538,7 @@ impl<'a> Heap<'a> {
             r.len() / 2,
             self.limits.storage,
             remaining,
+            &mut self.profile,
         )?;
         for i in r.step_by(2) {
             self.values.push(self.values[i]);
@@ -573,9 +640,8 @@ impl<'a> Heap<'a> {
                 return Err(Trap::HeapLimit);
             }
             self.room(size_of::<Value>())?;
-            self.atoms
-                .try_reserve_exact(1)
-                .map_err(|_| Trap::OutOfMemory)?;
+            let target = self.atoms.len() + 1;
+            reserve(&mut self.atoms, target, &mut self.profile)?;
         }
         let v = self.copy_bytes(Type::Atom, &[src])?;
         self.atoms.push(v);
@@ -718,6 +784,15 @@ impl<'a> Heap<'a> {
         (self.owner, self.collections)
     }
     pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>) {
+        let started = self.profile.as_ref().map(|_| Instant::now());
+        self.collect_inner(roots);
+        if let (Some(started), Some(profile)) = (started, &mut self.profile) {
+            profile.collections += 1;
+            profile.collection_time += started.elapsed();
+        }
+    }
+
+    fn collect_inner(&mut self, roots: impl Iterator<Item = Value>) {
         self.collections = self.collections.saturating_add(1);
         let owner = self.owner;
         let mark = |v: Value, cells: &mut [Cell<'a>], work: &mut Pool<'_, usize>| {
@@ -821,7 +896,13 @@ impl Heap<'_> {
             }));
         }
         let room = self.prepare()?;
-        let r = reserve_tail(&mut self.values, args.len() + 1, self.limits.storage, room)?;
+        let r = reserve_tail(
+            &mut self.values,
+            args.len() + 1,
+            self.limits.storage,
+            room,
+            &mut self.profile,
+        )?;
         self.values.push(Value::I64(site as i64));
         self.values.extend_from_slice(args);
         Ok(self.publish(ty, Stored::Values(r)))

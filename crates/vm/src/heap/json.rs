@@ -28,7 +28,13 @@ impl Heap<'_> {
     }
     pub(super) fn append(&mut self, b: &[u8]) -> Result<(), Trap> {
         let room = self.limits.bytes.saturating_sub(self.reserved());
-        reserve_tail(&mut self.bytes, b.len(), self.limits.storage, room)?;
+        reserve_tail(
+            &mut self.bytes,
+            b.len(),
+            self.limits.storage,
+            room,
+            &mut self.profile,
+        )?;
         self.bytes.extend_from_slice(b);
         Ok(())
     }
@@ -256,7 +262,13 @@ impl<'a> Parser<'_, 'a> {
     }
     fn block(&mut self, n: usize) -> Result<Range<usize>, Trap> {
         let room = self.h.prepare()?;
-        let r = reserve_tail(&mut self.h.values, n, self.h.limits.storage, room)?;
+        let r = reserve_tail(
+            &mut self.h.values,
+            n,
+            self.h.limits.storage,
+            room,
+            &mut self.h.profile,
+        )?;
         self.h.values.resize(r.end, Value::Bool(false));
         Ok(r)
     }

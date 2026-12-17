@@ -427,3 +427,30 @@ fn mapped_array_borrows_strings_from_the_vm() {
         .unwrap_err();
     assert_eq!(err.trap, Trap::HeapLimit);
 }
+
+#[test]
+fn native_profile_is_opt_in_and_reports_heap_growth_and_calls() {
+    let module = Module::compile(
+        r#"pub fn names() -> Array<str> {
+        (0..128).map(|i| "name${i}").collect()
+    }
+    pub fn fail() -> i64 { 1 / 0 }"#,
+    )
+    .unwrap();
+    let names = module.function::<(), Vec<String>>("names").unwrap();
+    machine!(module, vm);
+    assert!(vm.profile().is_none());
+    vm.set_profiling(true);
+    assert_eq!(vm.profile().unwrap(), tyle::Profile::default());
+    assert_eq!(names.call(&mut vm, (), 100_000).unwrap().len(), 128);
+    assert!(vm.call("fail", &[], 1000).is_err());
+    vm.runtime.collect(&[]);
+    let profile = vm.profile().unwrap();
+    assert_eq!(profile.calls, 2);
+    assert_eq!(profile.failed_calls, 1);
+    assert!(profile.heap_growths > 0 && profile.heap_growth_bytes > 0);
+    assert!(profile.heap_growth_time > std::time::Duration::ZERO);
+    assert_eq!(profile.collections, 1);
+    vm.set_profiling(false);
+    assert!(vm.profile().is_none());
+}

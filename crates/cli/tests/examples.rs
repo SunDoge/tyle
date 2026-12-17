@@ -149,3 +149,34 @@ fn release_identity_and_feature_aware_help() {
         }
     }
 }
+
+#[test]
+fn native_profile_keeps_program_output_and_reports_heap_growth() {
+    let path = std::env::temp_dir().join(format!("tyle-{}-profile.tyl", std::process::id()));
+    std::fs::write(
+        &path,
+        "fn main() -> i64 { (0..128).map(|i| i+1).collect().len() }",
+    )
+    .unwrap();
+    let command = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tyle"))
+            .args(args)
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let plain = command(&["run"]);
+    let profiled = command(&["run", "--profile"]);
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        plain.status.success() && profiled.status.success(),
+        "{profiled:?}"
+    );
+    assert_eq!(plain.stdout, b"128\n");
+    assert_eq!(plain.stdout, profiled.stdout);
+    assert!(plain.stderr.is_empty());
+    let profile: serde_json::Value = serde_json::from_slice(&profiled.stderr).unwrap();
+    assert_eq!(profile["type"], "tyle_profile");
+    assert!(profile["heap_growths"].as_u64().unwrap() > 0);
+    assert!(profile["heap_growth_ns"].as_u64().unwrap() > 0);
+}

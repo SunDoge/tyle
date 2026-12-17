@@ -52,7 +52,13 @@ impl Heap<'_> {
             return Err(Trap::HeapLimit);
         }
         let room = self.limits.bytes.saturating_sub(self.reserved());
-        reserve_tail(&mut self.actions.data, len + 4, self.limits.storage, room)?;
+        reserve_tail(
+            &mut self.actions.data,
+            len + 4,
+            self.limits.storage,
+            room,
+            &mut self.profile,
+        )?;
         let text = |v| {
             let Value::Ref(h) = v else {
                 return Err(Trap::InvalidHandle);
@@ -82,6 +88,7 @@ impl Heap<'_> {
             row.len() + 4,
             self.limits.storage,
             room,
+            &mut self.profile,
         )?;
         self.records.append(row, "");
         Ok(())

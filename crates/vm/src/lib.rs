@@ -7,6 +7,8 @@ mod forward;
 mod provider;
 pub use provider::ProviderSnapshot;
 mod heap;
+mod profile;
+pub use profile::Profile;
 mod reduction;
 pub use heap::*;
 mod native;
