@@ -112,8 +112,35 @@ fn symbols(src: &str) -> Json {
     Json::Array(result)
 }
 
+// Only accept inline declarations. Never resolve a client-provided path.
+fn preludes(value: &Json) -> Result<BTreeMap<String, String>, String> {
+    let mut entries = BTreeMap::new();
+    if value.is_null() {
+        return Ok(entries);
+    }
+    let values = value
+        .as_object()
+        .ok_or("preludes must map filenames to source text")?;
+    let mut size = 0;
+    for (name, src) in values {
+        if name.is_empty() || name.contains(['/', '\\']) || name.len() > 255 {
+            return Err("expected a prelude filename".into());
+        }
+        let text = src.as_str().ok_or("expected prelude source text")?;
+        size += name.len() + text.len() + 1;
+        if size > MAX_BYTES || values.len() > 64 {
+            return Err("language server prelude limit exceeded".into());
+        }
+        let prefix = format!("{text}\n");
+        compile(prefix.as_bytes()).map_err(|d| format!("invalid prelude for {name}: {d}"))?;
+        entries.insert(name.clone(), prefix);
+    }
+    Ok(entries)
+}
+
 #[derive(Default)]
 struct Server {
+    preludes: BTreeMap<String, String>,
     docs: BTreeMap<String, (i64, String)>,
     initialized: bool,
     shutdown: bool,
@@ -131,6 +158,10 @@ impl Server {
         }
         let result = match method {
             "initialize" if !self.initialized && request => {
+                self.preludes = match preludes(&p["initializationOptions"]["preludes"]) {
+                    Ok(map) => map,
+                    Err(message) => return Some(error(id, -32602, &message)),
+                };
                 self.initialized = true;
                 json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"documentFormattingProvider":true,"documentSymbolProvider":true},"serverInfo":{"name":"tyle"}})
             }
@@ -168,7 +199,10 @@ impl Server {
                 if uri.is_empty() || uri.len() > 8192 {
                     return None;
                 }
-                if text.len() > MAX_BYTES
+                let path = uri.split(['?', '#']).next().unwrap_or_default();
+                let name = path.rsplit('/').next().unwrap_or_default();
+                let prefix = self.preludes.get(name).map_or("", String::as_str);
+                if prefix.len() + text.len() > MAX_BYTES
                     || total + uri.len() + text.len() > 16 * MAX_BYTES
                     || self.docs.len() >= 256 && !self.docs.contains_key(uri)
                 {
@@ -176,8 +210,17 @@ impl Server {
                     diagnostics.push(json!({"range":range("",0,0),"severity":1,"source":"tyle","code":"E002","message":"language server document limit exceeded"}))
                 } else {
                     self.docs.insert(uri.into(), (version, text.into()));
-                    if let Err(d) = compile(text.as_bytes()) {
-                        diagnostics.push(json!({"range":range(text,d.span.start,d.span.end),"severity":1,"source":"tyle","code":d.code,"message":d.message}))
+                    let source;
+                    let input = if prefix.is_empty() {
+                        text
+                    } else {
+                        source = format!("{prefix}{text}");
+                        &source
+                    };
+                    if let Err(d) = compile(input.as_bytes()) {
+                        let start = d.span.start.saturating_sub(prefix.len());
+                        let end = d.span.end.saturating_sub(prefix.len());
+                        diagnostics.push(json!({"range":range(text,start,end),"severity":1,"source":"tyle","code":d.code,"message":d.message}))
                     }
                 }
                 return Some(

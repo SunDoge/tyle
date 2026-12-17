@@ -68,3 +68,36 @@ fn diagnostics_use_utf16_and_changes_clear_errors() {
     assert_eq!(replies[5]["params"]["diagnostics"], json!([]));
     assert_eq!(replies[6]["id"], 5);
 }
+
+#[test]
+fn inline_preludes_are_scoped_and_preserve_buffer_coordinates() {
+    let uri = "file:///app/BUILD.tyl";
+    let src = "pub fn build(c: Context) -> str { c.name }";
+    let line = "fn bad(){let _=\"🙂\";";
+    let replies = session(&[
+        json!({"id":0,"method":"initialize","params":{"initializationOptions":{"preludes":{"../bad.tyl":"@"}}}}),
+        json!({"id":1,"method":"initialize","params":{"initializationOptions":{"preludes":{"BUILD.tyl":"struct Context { name:str }"}}}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":src}}}),
+        json!({"id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":uri}}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///app/other.tyl","version":1,"text":src}}}),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":format!("{line}@}}")}]}}),
+        json!({"id":3,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ]);
+    assert_eq!(replies[0]["error"]["code"], -32602);
+    assert_eq!(replies[2]["params"]["diagnostics"], json!([]));
+    assert_eq!(replies[3]["result"].as_array().unwrap().len(), 1);
+    assert_eq!(replies[3]["result"][0]["name"], "build");
+    assert_eq!(
+        replies[4]["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let pos = &replies[5]["params"]["diagnostics"][0]["range"]["start"];
+    assert_eq!(
+        pos,
+        &json!({"line":0,"character":line.encode_utf16().count()})
+    );
+}
