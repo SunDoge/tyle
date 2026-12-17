@@ -315,27 +315,7 @@ fn finish(
         Ok(Value::I64(v)) => println!("{v}"),
         Ok(Value::Type(v)) => println!("{}", module.registry().name(v)),
         Err(e) => {
-            let code = match e.trap {
-                Trap::OutOfFuel => "T001",
-                Trap::StackLimit => "T002",
-                Trap::SlotLimit => "T003",
-                Trap::SignatureMismatch => "T004",
-                Trap::UnknownFunction => "T005",
-                Trap::DivisionByZero => "T006",
-                Trap::InvalidVariant => "T008",
-                Trap::HeapLimit => "T009",
-                Trap::AtomLimit => "T010",
-                Trap::InvalidHandle => "T011",
-                Trap::Bounds => "T012",
-                Trap::PermissionDenied => "T013",
-                Trap::Decode => "T014",
-                Trap::WouldBlock => "T018",
-                Trap::TaskLimit => "T017",
-                Trap::DeferLimit => "T019",
-                Trap::OutOfMemory => "T016",
-                Trap::HostError => "T015",
-                Trap::Overflow => "T007",
-            };
+            let code = e.trap.code();
             let _ = report(
                 opt,
                 bytes,
