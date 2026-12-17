@@ -110,6 +110,44 @@ impl<A: Arguments, R: Tyle> Callback<A, R> {
         R::read(Input::new(&self.module, &vm.runtime.heap, v)).map_err(failure)
     }
 }
+impl<A: Arguments, T: Tyle> Callback<A, Vec<T>> {
+    /// Convert array elements one at a time while the VM heap is borrowed.
+    /// Reads share one copy budget, including borrowed buffers that the mapper may retain.
+    pub fn map_array<'h, U, E>(
+        &'h self,
+        vm: &'h mut Vm,
+        args: A,
+        fuel: u64,
+        mut map: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Vec<U>, E>
+    where
+        T: Read<'h>,
+        E: From<Failure>,
+    {
+        let values = self.prepare(vm, args)?;
+        let value = vm.call_index(self.id, values.as_ref(), fuel)?;
+        let input = Input::new(&self.module, &vm.runtime.heap, value);
+        input.expect::<Vec<T>>().map_err(failure)?;
+        let inputs = input.array_inputs().map_err(failure)?;
+        let bytes = inputs
+            .len()
+            .checked_mul(size_of::<U>().max(1))
+            .ok_or_else(|| failure(Trap::HeapLimit))?;
+        let _budget = convert::CopyBudget::charge(bytes).map_err(failure)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(inputs.len())
+            .map_err(|_| failure(Trap::OutOfMemory))?;
+        for child in inputs {
+            let item = {
+                let _borrowed = convert::BorrowedOutput::charge_borrowed_buffers();
+                T::read(child).map_err(failure)?
+            };
+            out.push(map(item)?);
+        }
+        Ok(out)
+    }
+}
+
 pub trait Arguments: Sized {
     type Values: AsRef<[Value]>;
     fn names() -> Vec<String>;

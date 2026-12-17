@@ -52,6 +52,12 @@ impl<'a> Input<'a> {
             Ok(self.inline)
         }
     }
+    pub(crate) fn array_inputs(self) -> Result<impl ExactSizeIterator<Item = Self>, Trap> {
+        Ok(self
+            .slots()?
+            .iter()
+            .map(move |&v| Self::new(self.module, self.heap, v)))
+    }
     pub fn tag(self) -> Result<usize, Trap> {
         let Some(Value::I64(tag)) = self.slots()?.first() else {
             return Err(Bad);
@@ -106,7 +112,11 @@ macro_rules! buffer {
         impl<'a> Read<'a> for &'a $t {
             fn read(i: Input<'a>) -> Result<Self, Trap> {
                 i.expect::<Self>()?;
-                i.heap.$read(i.scalar()?)
+                let buffer = i.heap.$read(i.scalar()?)?;
+                if BORROWED_OUTPUT.get() {
+                    CopyBudget::charge(buffer.len())?;
+                }
+                Ok(buffer)
             }
         }
     };
@@ -126,7 +136,8 @@ impl Tyle for String {
 }
 impl Read<'_> for String {
     fn read(i: Input) -> Result<Self, Trap> {
-        let text = <&str>::read(i)?;
+        i.expect::<&str>()?;
+        let text = i.heap.as_str(i.scalar()?)?;
         let _copy = CopyBudget::charge(text.len())?;
         let mut out = String::new();
         out.try_reserve_exact(text.len())
@@ -334,9 +345,23 @@ pub const MAX_COPY_BYTES: usize = 16 << 20;
 thread_local! {
     static COPY_LEFT: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)};
 }
-struct CopyBudget(bool);
+thread_local! {
+    static BORROWED_OUTPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub(crate) struct BorrowedOutput(bool);
+impl BorrowedOutput {
+    pub(crate) fn charge_borrowed_buffers() -> Self {
+        Self(BORROWED_OUTPUT.replace(true))
+    }
+}
+impl Drop for BorrowedOutput {
+    fn drop(&mut self) {
+        BORROWED_OUTPUT.set(self.0);
+    }
+}
+pub(crate) struct CopyBudget(bool);
 impl CopyBudget {
-    fn charge(bytes: usize) -> Result<Self, Trap> {
+    pub(crate) fn charge(bytes: usize) -> Result<Self, Trap> {
         let left = COPY_LEFT.get();
         let remaining = left
             .unwrap_or(MAX_COPY_BYTES)

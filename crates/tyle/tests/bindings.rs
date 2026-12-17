@@ -401,3 +401,23 @@ fn embedded_tests_are_discovered_without_execution() {
     assert!(vm.call(&names[1], &[], 1000).is_err());
     assert!(Module::compile_with_tests("#[test] fn wrong() -> i64 { 1 }").is_err());
 }
+
+#[test]
+fn mapped_array_borrows_strings_from_the_vm() {
+    #[derive(Tyle)]
+    struct Row<'a> {
+        text: &'a str,
+    }
+    let module = Module::compile(format!(
+        "{}\npub fn rows() -> Array<Row> {{ let text = \"é 中文\"; Array<Row>(Row {{text: text}}, Row {{text: text}}) }}",
+        Row::declaration()
+    ))
+    .unwrap();
+    let rows = module.function::<(), Vec<Row<'_>>>("rows").unwrap();
+    machine!(module, vm);
+    let text = rows
+        .map_array(&mut vm, (), 10_000, |row| Ok::<_, tyle::Failure>(row.text))
+        .unwrap();
+    assert_eq!(text, ["é 中文", "é 中文"]);
+    assert!(std::ptr::eq(text[0], text[1]));
+}

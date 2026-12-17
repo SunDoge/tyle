@@ -15,12 +15,25 @@ pub fn derive(input: TokenStream) -> TokenStream {
 }
 fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     let name = &item.ident;
-    if !item.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            item.generics,
-            "derive requires a concrete Rust type",
-        ));
-    }
+    let lifetime = match item.generics.params.iter().collect::<Vec<_>>().as_slice() {
+        [] => None,
+        [syn::GenericParam::Lifetime(p)] if p.bounds.is_empty() => Some(&p.lifetime),
+        _ => {
+            return Err(syn::Error::new_spanned(
+                item.generics,
+                "derive supports concrete types and types with one unbounded lifetime",
+            ));
+        }
+    };
+    let (impl_generics, type_generics, _) = item.generics.split_for_impl();
+    let read_lifetime: syn::Lifetime = lifetime
+        .cloned()
+        .unwrap_or_else(|| syn::parse_quote!('__tyle_read));
+    let schema_type = if lifetime.is_some() {
+        quote!(#name<'static>)
+    } else {
+        quote!(Self)
+    };
     let is_enum = matches!(item.data, Data::Enum(_));
     let cases = match item.data {
         Data::Struct(s) if matches!(s.fields, Fields::Named(_)) => vec![(name.clone(), s.fields)],
@@ -118,11 +131,11 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
         quote!(Struct)
     };
     Ok(quote! {
-        impl ::tyle::Tyle for #name {
+        impl #impl_generics ::tyle::Tyle for #name #type_generics {
             fn name()->String{stringify!(#name).into()}
             fn declaration()->String{let cases:[String;#count]=[#(#declarations),*]; #declaration}
             fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
-                let _guard=::tyle::SchemaGuard::enter::<Self>()?;
+                let _guard=::tyle::SchemaGuard::enter::<#schema_type>()?;
                 let ty=types.lookup(stringify!(#name)).ok_or(::tyle::Trap::SignatureMismatch)?;
                 let desc=types.descriptor(ty).ok_or(::tyle::Trap::SignatureMismatch)?;
                 let cases=desc.variants();
@@ -135,8 +148,8 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
                 match self {#(#writes),*}
             }
         }
-        impl<'h> ::tyle::Read<'h> for #name{
-            fn read(input: ::tyle::Input<'h>)->::std::result::Result<Self,::tyle::Trap>{
+        impl<#read_lifetime> ::tyle::Read<#read_lifetime> for #name #type_generics{
+            fn read(input: ::tyle::Input<#read_lifetime>)->::std::result::Result<Self,::tyle::Trap>{
                 input.expect::<Self>()?;
                 match input.tag()? {#(#reads,)*_=>Err(::tyle::Trap::InvalidVariant)}
             }
