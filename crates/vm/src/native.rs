@@ -506,19 +506,26 @@ impl<'a> Runtime<'a> {
         t: Type,
         mut read: impl FnMut(usize, Type) -> Result<Value, Trap>,
     ) -> Result<Value, Trap> {
-        if !types.inline(t) || !(1..=MAX_WIDTH).contains(&types.width(t)) {
+        let width = types.width(t);
+        if !types.inline(t) || !(1..=MAX_WIDTH).contains(&width) {
             return Err(Trap::SignatureMismatch);
         }
-        let mut data = [Value::Bool(false); MAX_WIDTH];
+        // Inactive fields still occupy slots, but the unused capacity of the
+        // scratch buffer never leaves this function.
+        const PADDING: [Value; MAX_WIDTH] = [Value::Bool(false); MAX_WIDTH];
+        let mut data = arrayvec::ArrayVec::<_, MAX_WIDTH>::new();
+        data.try_extend_from_slice(&PADDING[..width])
+            .map_err(|_| Trap::SignatureMismatch)?;
         let mut pending = arrayvec::ArrayVec::<_, MAX_WIDTH>::new();
         pending.push((0, t));
         while let Some((at, ty)) = pending.pop() {
-            if types.inline(ty) {
+            if let Some(d) = types.descriptor(ty).filter(|d| d.inline()) {
                 let Value::I64(tag) = read(at, Type::I64)? else {
                     return Err(Trap::InvalidVariant);
                 };
-                let v = types
-                    .variant(ty, usize::try_from(tag).map_err(|_| Trap::InvalidVariant)?)
+                let v = d
+                    .variants()
+                    .get(usize::try_from(tag).map_err(|_| Trap::InvalidVariant)?)
                     .ok_or(Trap::InvalidVariant)?;
                 data[at] = Value::I64(tag);
                 let mut off = at + 1;
@@ -535,7 +542,7 @@ impl<'a> Runtime<'a> {
                 data[at] = value;
             }
         }
-        self.heap.insert(t, View::Values(&data[..types.width(t)]))
+        self.heap.insert(t, View::Values(&data))
     }
     pub fn pack(
         &mut self,
