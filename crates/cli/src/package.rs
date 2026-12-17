@@ -378,15 +378,22 @@ impl Packages {
     }
 }
 impl Loader for Packages {
-    fn resolve(&mut self, from: &str, path: &[&str]) -> Result<String> {
+    fn resolve(&mut self, from: &str, specifier: &str) -> Result<String> {
         let (owner, _) = from.split_once("//").ok_or("invalid package identity")?;
-        let (alias, tail) = path.split_first().ok_or("empty use")?;
-        let (module, base) = if *alias == "local" {
+        let mut segments = specifier.split('/');
+        let alias = segments
+            .next()
+            .filter(|name| ident(name))
+            .ok_or("invalid module specifier")?;
+        if !segments.clone().all(ident) {
+            return Err("invalid module specifier".into());
+        }
+        let (module, base) = if alias == "local" {
             (owner, "")
         } else {
             let edge = self
                 .edges
-                .get(&(owner.into(), (*alias).into()))
+                .get(&(owner.into(), alias.into()))
                 .ok_or_else(|| format!("undeclared dependency {alias}"))?;
             (
                 edge.module.as_str(),
@@ -394,7 +401,7 @@ impl Loader for Packages {
             )
         };
         let dir = std::iter::once(base)
-            .chain(tail.iter().copied())
+            .chain(segments)
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("/");

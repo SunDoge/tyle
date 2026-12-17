@@ -5,10 +5,11 @@ use bumpalo::Bump;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Sources = Vec<(String, Vec<u8>)>;
-/// Resolve a file-local import to a canonical package identity. A loader
-/// decides which packages are accessible. The compiler performs no I/O.
+/// Resolve a file-local specifier to a canonical package identity. The loader
+/// defines the specifier syntax and decides which packages are accessible.
+/// The compiler performs no I/O.
 pub trait Loader {
-    fn resolve(&mut self, from: &str, path: &[&str]) -> std::result::Result<String, String>;
+    fn resolve(&mut self, from: &str, specifier: &str) -> std::result::Result<String, String>;
     fn load(&mut self, id: &str) -> std::result::Result<Sources, String>;
 }
 #[derive(Default)]
@@ -244,33 +245,28 @@ impl<'a> Graph<'a> {
             let mut i = 0;
             while tokens.get(i).is_some_and(|t| t.text == "use") {
                 let span = tokens[i].span;
-                let invalid = || error(span, "expected use path [as alias];");
-                i += 1;
-                let mut path = vec![];
-                loop {
-                    let t = tokens.get(i).ok_or_else(invalid)?;
-                    if !valid(t.text) || path.len() >= 32 {
-                        return Err(invalid());
-                    }
-                    path.push(t.text);
-                    i += 1;
-                    if tokens.get(i).is_none_or(|t| t.text != "::") {
-                        break;
-                    }
-                    i += 1;
-                }
-                let alias = if tokens.get(i).is_some_and(|t| t.text == "as") {
-                    i += 2;
-                    tokens.get(i - 1).ok_or_else(invalid)?.text
-                } else {
-                    *path.last().unwrap()
+                let invalid = || error(span, r#"expected use "specifier" as alias;"#);
+                let Some([_, literal, binding, alias, end]) = tokens.get(i..i + 5) else {
+                    return Err(invalid());
                 };
-                if !valid(alias) || tokens.get(i).is_none_or(|t| t.text != ";") {
+                if !literal.text.starts_with('"')
+                    || binding.text != "as"
+                    || !valid(alias.text)
+                    || end.text != ";"
+                {
                     return Err(invalid());
                 }
-                i += 1;
-                let target = loader.resolve(id, &path).map_err(|m| error(span, m))?;
-                if aliases.insert(alias, (target.clone(), span)).is_some() {
+                let specifier: String = serde_json::from_str(literal.text)
+                    .map_err(|_| error(literal.span, "invalid module specifier string"))?;
+                if specifier.is_empty() || specifier.chars().any(char::is_control) {
+                    return Err(error(
+                        literal.span,
+                        "expected a nonempty module specifier without control characters",
+                    ));
+                }
+                i += 5;
+                let target = loader.resolve(id, &specifier).map_err(|m| error(span, m))?;
+                if aliases.insert(alias.text, (target.clone(), span)).is_some() {
                     return Err(error(span, "duplicate package binding"));
                 }
                 self.load(project, loader, &target, span)?;

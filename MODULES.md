@@ -32,9 +32,9 @@ math = { git = "https://git.example.com/team/toolkit.git", tag = "v1.2.0", packa
 
 | 源码 | 仓库中的包目录 |
 | --- | --- |
-| `use ui;` | `packages/ui` |
-| `use ui::widgets as controls;` | `packages/ui/widgets` |
-| `use math;` | `packages/math` |
+| `use "ui" as ui;` | `packages/ui` |
+| `use "ui/widgets" as controls;` | `packages/ui/widgets` |
+| `use "math" as math;` | `packages/math` |
 
 - 路径用 `/` 分隔，每段是一个合法的 Tyle 标识符。拒绝绝对路径、空段、`.`、`..` 和符号链接。所选目录必须存在且直接包含至少一个 `.tyl` 文件。选择失败时报告依赖别名、提交和目录，不回退到根包。
 - 同一仓库同一提交共用缓存。锁文件分别记录每条依赖的别名和所选目录。仅修改 `package` 时沿用已锁定的提交并重新校验目录。类型身份按仓库内的完整包路径计算，同一包换别名不会产生新类型。
@@ -51,8 +51,8 @@ pub fn width() -> i64 { return 320; }
 `main.tyl` 中的 use 在所在文件生效。
 
 ```tyle
-use local::layout;
-use ui::widgets as controls;
+use "local/layout" as layout;
+use "ui/widgets" as controls;
 
 fn main() -> i64 {
     return controls::fit(layout::width());
@@ -62,7 +62,8 @@ fn main() -> i64 {
 ## 名称与边界
 
 - 一个 Git 仓库根对应一个模块，一个目录内的直接子文件 `*.tyl` 组成一个包，共享声明空间。按相对路径排序读取，按包收集签名，拒绝包间循环依赖。根包可以是库，run 要求入口包有零参数 main。
-- `local` 指当前模块根，其他路径首段是当前清单中的直接依赖别名。`use ui;` 引入清单选定的包，`use ui::widgets;` 引入该目录下的子包。默认绑定末段，可用 as 改名。禁止通配导入、越过模块根、未声明的传递依赖和重名绑定。
+- 导入使用 `use "specifier" as alias;`，必须显式指定文件内别名。模块标识是非空字符串字面量，支持普通字符串转义，禁止插值和控制字符。用 `alias::name` 访问公开声明。
+- CLI 的 Loader 按 `/` 分割模块标识。`local` 指当前模块根，其他首段是当前清单中的直接依赖别名。`use "ui" as ui;` 引入清单选定的包，`use "ui/widgets" as widgets;` 引入该目录下的子包。禁止通配导入、越过模块根、未声明的传递依赖和重名绑定。
 - 声明默认包内可见，`pub` 显式导出。公开签名不得泄露私有类型。既有内联 module 保持原样。包别名、内联模块和顶层声明发生冲突时给出诊断。类型身份取决于模块路径、包路径和声明名，局部别名不产生新类型。
 - `import fn` 继续只声明宿主能力。引入代码不会自动授予权限，链接时仍由宿主逐项授权。
 
@@ -81,7 +82,7 @@ tyle run .
 2. 工具生成的 `tyle.lock` 也采用 TOML，记录直接和传递依赖的模块路径、仓库地址、请求版本、完整提交 ID 和源码内容摘要，随项目提交。手动编辑清单后运行 `tyle fetch`，为新增或修改的依赖生成锁定记录，复用其他已锁定的提交，填充本地缓存并校验内容。标签发生移动时不静默换版本。摘要用于复现和发现变更，首次信任由宿主决定。
 3. 同一模块路径在一张依赖图中只允许一个来源和一个提交。不同标签指向同一提交可以合并。冲突时报告两条依赖路径，由开发者显式对齐版本。依赖模块声明自己的直接依赖，最终解析结果以根项目锁文件为准。
 4. check 和 run 只读清单、锁文件与缓存。缺项或不一致时给出修复命令。限制依赖数、深度、总源码大小与编译工作量。禁止依赖安装脚本和自动递归拉取 Git 子模块。
-5. Git 获取属于宿主工具。嵌入方可以直接提供已解析的源码集合，编译器不主动访问文件系统或网络，VM 继续只接收 VerifiedModule。以后增加镜像或中心服务时保持 use 路径与模块身份不变。
+5. 宿主的 `Loader::resolve` 接收解码后的字符串与导入方的包身份，并返回规范包身份。嵌入方可将字符串映射到本地文件、已锁定的 Git 快照或虚拟文件系统。源码由 Loader 提供，VM 继续只接收 VerifiedModule。
 
 设计参考 [Go Modules 官方文档](https://go.dev/ref/mod)。借鉴模块路径、包目录和直接访问版本库的方式。Tyle 首版采用精确提交锁定，暂缓自动版本选择、公共代理和中心索引。
 
