@@ -134,3 +134,54 @@ fn tiny_or_overflowing_pools_fail_cleanly() {
         assert_eq!(h.text("x"), Err(Trap::HeapLimit));
     }
 }
+
+#[test]
+fn geometric_growth_respects_byte_and_object_limits() {
+    let mut runtime = Runtime::new(Limits {
+        bytes: 4096,
+        objects: 256,
+        storage: Storage::Pages(2),
+        ..Limits::default()
+    });
+    let first = runtime.heap.text("original").unwrap();
+    let mut accepted = 1;
+    let payload = "x".repeat(127);
+    while let Ok(value) = runtime.heap.text(&payload) {
+        accepted += 1;
+        assert!(runtime.heap.reserved() <= 4096);
+        assert_eq!(runtime.heap.as_str(value), Ok(payload.as_str()));
+    }
+    assert!((4..256).contains(&accepted));
+    assert_eq!(runtime.heap.text(&payload), Err(Trap::HeapLimit));
+    assert!(runtime.heap.reserved() <= 4096);
+    runtime.collect(&[first]);
+    assert_eq!(runtime.heap.as_str(first), Ok("original"));
+    assert!(runtime.heap.text("reuse").is_ok());
+    assert!(runtime.heap.reserved() <= 4096);
+
+    let mut objects = Heap::new(Limits {
+        objects: 11,
+        storage: Storage::Pages(2),
+        ..Limits::default()
+    });
+    for _ in 0..11 {
+        objects.text("").unwrap();
+    }
+    assert_eq!(objects.text(""), Err(Trap::HeapLimit));
+}
+
+#[test]
+fn small_pages_do_not_require_one_reservation_per_page() {
+    let module = compile(b"fn main() -> i64 { (0..1024).map(|i| i+1).collect().len() }").unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let runtime = Runtime::new(Limits {
+        storage: Storage::Pages(2),
+        ..Limits::default()
+    });
+    let mut vm = Vm::with_runtime(&module, &mut slots, &mut frames, runtime);
+    vm.set_profiling(true);
+    assert_eq!(vm.call("main", &[], 100_000), Ok(Value::I64(1024)));
+    assert!(vm.profile().unwrap().heap_growths < 100);
+    assert!(vm.runtime.heap.reserved() <= Limits::default().bytes);
+}

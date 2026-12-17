@@ -32,6 +32,7 @@ impl Handle {
 #[derive(Debug, Clone, Copy)]
 pub enum Storage {
     Fixed,
+    /// Grow from this page quantum, subject to the heap limits.
     Pages(usize),
 }
 #[derive(Debug, Clone, Copy)]
@@ -86,8 +87,16 @@ impl Stored<'_> {
     }
 }
 
-// Payloads never straddle an allocation. Grow the two typed arenas in page
-// increments, or reserve their full partitions once for a fixed pool.
+// Amortize reallocation without letting one arena monopolize the shared budget.
+// Large required allocations and explicitly configured page quanta can exceed
+// this cap. It only limits speculative growth.
+const MAX_GROWTH_SLACK_BYTES: usize = 256 << 10;
+
+fn geometric_step(capacity: usize, baseline: usize, element_bytes: usize) -> usize {
+    baseline.max((capacity / 2).min(MAX_GROWTH_SLACK_BYTES / element_bytes))
+}
+
+// Fixed pools still reserve their full partitions up front.
 fn reserve<T>(
     pool: &mut Pool<'_, T>,
     target: usize,
@@ -125,14 +134,20 @@ fn reserve_tail<T>(
         };
         let chunk = page.checked_mul(64).ok_or(Trap::HeapLimit)? / size_of::<T>();
         let missing = end - pool.capacity();
-        let extra = missing
+        let room = (available / size_of::<T>()).min(usize::MAX - pool.capacity());
+        let linear = missing
             .checked_next_multiple_of(chunk)
             .ok_or(Trap::HeapLimit)?
-            .min(available / size_of::<T>());
-        if extra < missing {
+            .min(room);
+        if linear < missing {
             return Err(Trap::HeapLimit);
         }
-        reserve(pool, pool.capacity() + extra, profile)?;
+        let extra = geometric_step(pool.capacity(), linear, size_of::<T>()).min(room);
+        let capacity = pool.capacity();
+        match reserve(pool, capacity + extra, profile) {
+            Err(Trap::OutOfMemory) if extra > linear => reserve(pool, capacity + linear, profile)?,
+            result => result?,
+        }
     }
 
     Ok(start..end)
@@ -268,31 +283,84 @@ impl<'a> Heap<'a> {
             Ok(())
         }
     }
-    #[cold]
-    fn grow(&mut self) -> Result<(), Trap> {
-        let page = match self.limits.storage {
-            Storage::Fixed => self.limits.objects,
-            Storage::Pages(n) if n.checked_mul(64).is_some() => n,
-            Storage::Pages(_) => return Err(Trap::HeapLimit),
-        };
-        let n = page.min(
-            self.limits
-                .objects
-                .min(u32::MAX as usize)
-                .saturating_sub(self.cells.len()),
-        );
-        if n == 0 {
+    fn reserve_cells(&mut self, total: usize) -> Result<(), Trap> {
+        reserve(&mut self.cells, total, &mut self.profile)?;
+        reserve(&mut self.work, total, &mut self.profile)?;
+        reserve(&mut self.free, total, &mut self.profile)
+    }
+
+    fn paged_cell_targets(&self, page: usize) -> Result<(usize, usize), Trap> {
+        const CELL_BYTES: usize = size_of::<Cell<'static>>();
+        const INDEX_BYTES: usize = size_of::<usize>();
+        const BYTES_PER_CELL: usize = CELL_BYTES + 2 * INDEX_BYTES;
+        let current = self.cells.len();
+        if page == 0 || page.checked_mul(64).is_none() {
             return Err(Trap::HeapLimit);
         }
-        let total = self.cells.len() + n;
-        let fixed = matches!(self.limits.storage, Storage::Fixed);
-        let atoms = if fixed {
-            total.min(self.limits.atoms)
-        } else {
-            self.atoms.capacity()
+        let object_limit = self.limits.objects.min(u32::MAX as usize);
+        let capacities = [
+            self.cells.capacity(),
+            self.work.capacity(),
+            self.free.capacity(),
+        ];
+        let widths = [CELL_BYTES, INDEX_BYTES, INDEX_BYTES];
+        let used: usize = capacities.into_iter().zip(widths).map(|(n, w)| n * w).sum();
+        let budget = self
+            .limits
+            .bytes
+            .checked_sub(self.reserved() - used)
+            .ok_or(Trap::HeapLimit)?;
+        let uniform_limit = object_limit.min(budget / BYTES_PER_CELL);
+        let mut linear = current.saturating_add(page).min(uniform_limit);
+        let mut target = current
+            .saturating_add(geometric_step(current, page, BYTES_PER_CELL))
+            .min(uniform_limit);
+
+        // A denied reservation may have grown some pools. Before trying again,
+        // account for those capacities. Fall back to just the required slot
+        // if the conservative uniform target no longer fits.
+        let fits = |target: usize| {
+            capacities
+                .into_iter()
+                .zip(widths)
+                .map(|(n, w)| n.max(target).saturating_mul(w))
+                .fold(0usize, usize::saturating_add)
+                <= budget
         };
-        // Compute target capacities, not deltas: a previous failed grow may
-        // already have enlarged one of the pools. Publish cells only last.
+        if target <= current || !fits(target) {
+            let required = current.checked_add(1).ok_or(Trap::HeapLimit)?;
+            if required > object_limit || !fits(required) {
+                return Err(Trap::HeapLimit);
+            }
+            target = required;
+            linear = required;
+        }
+        Ok((target, linear))
+    }
+
+    #[cold]
+    fn grow(&mut self) -> Result<(), Trap> {
+        if let Storage::Pages(page) = self.limits.storage {
+            let (target, linear) = self.paged_cell_targets(page)?;
+            let total = match self.reserve_cells(target) {
+                Err(Trap::OutOfMemory) if target > linear => {
+                    self.reserve_cells(linear)?;
+                    linear
+                }
+                result => {
+                    result?;
+                    target
+                }
+            };
+            self.room(0)?;
+            self.ready = total;
+            return Ok(());
+        }
+        let total = self.limits.objects.min(u32::MAX as usize);
+        if total <= self.cells.len() {
+            return Err(Trap::HeapLimit);
+        }
+        let atoms = total.min(self.limits.atoms);
         let metadata = total
             .checked_mul(size_of::<Cell>() + 2 * size_of::<usize>())
             .and_then(|b| b.checked_add(atoms.checked_mul(size_of::<Value>())?))
@@ -306,23 +374,19 @@ impl<'a> Heap<'a> {
             .and_then(|b| b.checked_sub(self.bytes.capacity()))
             .and_then(|b| b.checked_sub(self.values.capacity() * size_of::<Value>()))
             .ok_or(Trap::HeapLimit)?;
-        reserve(&mut self.cells, total, &mut self.profile)?;
-        reserve(&mut self.work, total, &mut self.profile)?;
-        reserve(&mut self.free, total, &mut self.profile)?;
-        if fixed {
-            reserve(&mut self.atoms, atoms, &mut self.profile)?;
-            let log = (self.limits.bytes - metadata) / 16;
-            let payload = self.limits.bytes - metadata - 2 * log;
-            let values = payload / 2 / size_of::<Value>();
-            reserve(&mut self.values, values, &mut self.profile)?;
-            reserve(
-                &mut self.bytes,
-                payload - values * size_of::<Value>(),
-                &mut self.profile,
-            )?;
-            reserve(&mut self.actions.data, log, &mut self.profile)?;
-            reserve(&mut self.records.data, log, &mut self.profile)?;
-        }
+        self.reserve_cells(total)?;
+        reserve(&mut self.atoms, atoms, &mut self.profile)?;
+        let log = (self.limits.bytes - metadata) / 16;
+        let payload = self.limits.bytes - metadata - 2 * log;
+        let values = payload / 2 / size_of::<Value>();
+        reserve(&mut self.values, values, &mut self.profile)?;
+        reserve(
+            &mut self.bytes,
+            payload - values * size_of::<Value>(),
+            &mut self.profile,
+        )?;
+        reserve(&mut self.actions.data, log, &mut self.profile)?;
+        reserve(&mut self.records.data, log, &mut self.profile)?;
         self.room(0)?;
         // Do not touch unused pages or scan never-used cells during GC.
         // All three metadata pools have room for this many descriptors.
