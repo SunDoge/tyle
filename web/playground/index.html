@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tyle Playground</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./style.css">
+<header>
+  <svg viewBox="0 0 36 36" aria-hidden="true"><path fill="#4054ef" d="M6 3h30l-3 8H3zm7 11h10l-7 19H6z"/></svg>
+  <strong>Tyle</strong><span>/</span> Playground
+  <a href="https://github.com/SunDoge/tyle/blob/main/LANGUAGE.md">Language ↗</a>
+</header>
+<main>
+  <nav>
+    <select id="sample" aria-label="Example">
+      <option>sum.tyl</option><option>types.tyl</option><option>build.tyl</option>
+      <option>validation.tyl</option><option>constants.tyl</option>
+    </select>
+    <button id="reset" title="Restore example">↺ Reset</button>
+    <label>Fuel <input id="fuel" inputmode="numeric" value="1000000" maxlength="20"></label>
+    <button id="check">✓ Check</button>
+    <button id="run" aria-keyshortcuts="Control+Enter Meta+Enter">▶ Run</button>
+  </nav>
+  <section>
+    <article>
+      <h2><span>&lt;/&gt;</span> Source <small id="position"></small></h2>
+      <div class="editor">
+        <pre id="lines"></pre><pre id="paint" aria-hidden="true"></pre>
+        <textarea id="source" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" aria-label="Tyle source"></textarea>
+      </div>
+    </article>
+    <aside aria-live="polite">
+      <h2><span>›_</span> Output <small id="time"></small></h2>
+      <div class="output">
+        <div id="status">Loading…</div>
+        <pre id="value"></pre>
+        <button hidden id="jump"></button>
+      </div>
+    </aside>
+  </section>
+  <footer><span id="state">Starting WebAssembly</span><span>Ctrl / ⌘ + Enter to run</span></footer>
+</main>
+<script type="module" src="./app.js"></script>
+</html>

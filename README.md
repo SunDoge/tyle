@@ -11,6 +11,8 @@ target/release/tyle run examples/quickstart.tyl    # 42
 target/release/tyle test examples/quickstart.tyl   # 2 passed, 0 failed
 ```
 
+[浏览器 Playground 和 Node.js SDK](web/README.md) 将编译器和寄存器 VM 一起编译到 WebAssembly。运行 `./web/build.sh` 生成静态站点和本地 npm 包目录。
+
 Rust 嵌入可直接使用 [tyle 强类型绑定](BINDINGS.md)，支持 `pub fn` 入口、Rust 函数和 trait 的自动绑定、结构体与枚举派生、具名事件回调和 Future。
 
 [Plico 桌面示例](gui/README.md)由 Tyle 定义设置面板与点击回调。运行 `cargo run --locked --manifest-path gui/Cargo.toml`。追加 `-- --permissions` 可打开[权限计算器](gui/README.md#unix-权限计算器)。

@@ -1,0 +1,8 @@
+{
+  "name": "@tyle/runtime",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Tyle compiler and register VM for browsers and Node.js",
+  "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
+  "files": ["index.js", "index.d.ts", "core.js", "core_bg.wasm"]
+}

@@ -18,11 +18,12 @@ archive() {
 }
 mkdir "$stage/$src"
 # Only include project sources. Omit generated targets, local caches and fuzz runs.
-find Cargo.toml Cargo.lock .gitignore ./*.md cli compiler vm wasm macros tyle ffi gui scripts examples \
+find Cargo.toml Cargo.lock .gitignore ./*.md cli compiler vm wasm macros tyle ffi gui web scripts examples \
     fuzz/Cargo.toml fuzz/Cargo.lock fuzz/.gitignore fuzz/fuzz_targets fuzz/seeds \
-    \( -name target -o -name .tyle-cache -o -name .git \) -prune -o \
+    \( -name target -o -name node_modules -o -path web/dist -o -name .tyle-cache -o -name .git \) -prune -o \
     -type f \( -name '*.rs' -o -name '*.tyl' -o -name '*.toml' -o -name '*.lock' -o -name '*.md' \
     -o -name '*.png' -o -name '*.sh' -o -name '*.py' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' \
+    -o -path 'web/playground/*' -o -path 'web/sdk/*' -o -path 'web/tests/*' \
     -o -name .gitignore -o -path 'fuzz/seeds/*' \) -print0 | xargs -0 cp --parents -t "$stage/$src"
 archive "$src"
 mkdir "$stage/check"
