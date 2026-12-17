@@ -208,12 +208,12 @@ impl Server {
         vec![]
     }
 
-    fn qualified_symbol(&self, uri: &str, position: &Json, complete: bool) -> Json {
+    fn symbol(&self, uri: &str, position: &Json, complete: bool) -> Json {
         let empty = if complete { json!([]) } else { Json::Null };
         let Some((_, text)) = self.docs.get(uri) else {
             return empty;
         };
-        let Some((alias, prefix, member)) = project::qualified(text, position) else {
+        let Some((scope, prefix, member)) = project::context(text, position) else {
             return empty;
         };
         let Some((root, host)) = self.entrypoint(uri) else {
@@ -229,7 +229,27 @@ impl Server {
             return empty;
         };
         let file = file.to_string_lossy();
-        let exports = index.exports(&file, alias);
+        let (exports, kind) = match scope {
+            project::Scope::Prelude => (index.prelude_exports(&file), None),
+            project::Scope::Namespace(qualifier) => {
+                let exports = index.exports(&file, qualifier);
+                if exports.is_empty() {
+                    (index.variants(&file, qualifier), Some(20))
+                } else {
+                    (exports, None)
+                }
+            }
+            project::Scope::Constructor { name, chain } => {
+                let methods = index.constructor_methods(&file, &name);
+                if chain
+                    .iter()
+                    .any(|step| !methods.iter().any(|(name, _)| name == step))
+                {
+                    return empty;
+                }
+                (methods, Some(2))
+            }
+        };
         if complete {
             let mut names: Vec<_> = exports
                 .iter()
@@ -241,7 +261,12 @@ impl Server {
                 names
                     .into_iter()
                     .take(2048)
-                    .map(|name| json!({"label":name}))
+                    .map(|name| {
+                        kind.map_or_else(
+                            || json!({"label":name}),
+                            |kind| json!({"label":name,"kind":kind}),
+                        )
+                    })
                     .collect(),
             );
         }
@@ -275,7 +300,7 @@ impl Server {
                         Err(message) => return Some(error(id, -32602, &message)),
                     };
                 self.initialized = true;
-                json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"documentFormattingProvider":true,"documentSymbolProvider":true,"completionProvider":{"triggerCharacters":[":"]},"definitionProvider":true},"serverInfo":{"name":"tyle"}})
+                json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"documentFormattingProvider":true,"documentSymbolProvider":true,"completionProvider":{"triggerCharacters":[":","."]},"definitionProvider":true},"serverInfo":{"name":"tyle"}})
             }
             "shutdown" if request => {
                 self.shutdown = true;
@@ -346,7 +371,7 @@ impl Server {
                 );
             }
             "textDocument/completion" | "textDocument/definition" if request => {
-                self.qualified_symbol(uri, &p["position"], method == "textDocument/completion")
+                self.symbol(uri, &p["position"], method == "textDocument/completion")
             }
             "textDocument/formatting" | "textDocument/documentSymbol" if request => {
                 let Some((_, src)) = self.docs.get(uri) else {

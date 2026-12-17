@@ -191,24 +191,90 @@ fn offset(text: &str, position: &Json) -> Option<usize> {
     (units == column).then_some(base + line.len())
 }
 
-pub(super) fn qualified<'a>(text: &'a str, position: &Json) -> Option<(&'a str, &'a str, &'a str)> {
+pub(super) enum Scope<'a> {
+    Prelude,
+    Namespace(&'a str),
+    Constructor { name: String, chain: Vec<String> },
+}
+
+fn identifier(ch: char) -> bool {
+    ch == '_' || ch.is_ascii_alphanumeric()
+}
+
+pub(super) fn context<'a>(text: &'a str, position: &Json) -> Option<(Scope<'a>, &'a str, &'a str)> {
     let offset = offset(text, position)?;
-    let ident = |c: char| c == '_' || c.is_ascii_alphanumeric();
     let head = &text[..offset];
-    let member_start = head.trim_end_matches(ident).len();
-    let before = head[..member_start].strip_suffix("::")?;
-    let alias = before
-        .rsplit(|c: char| !ident(c))
-        .next()
-        .filter(|s| !s.is_empty())?;
+    let start = head.trim_end_matches(identifier).len();
+    let before = head[..start].trim_end();
+    let scope = if let Some(namespace) = before.strip_suffix("::") {
+        let start = namespace
+            .trim_end_matches(|ch| ch == ':' || identifier(ch))
+            .len();
+        Scope::Namespace(&namespace[start..])
+    } else if let Some(receiver) = before.strip_suffix('.') {
+        constructor(receiver)?
+    } else {
+        Scope::Prelude
+    };
     let width = text[offset..]
-        .find(|c: char| !ident(c))
+        .find(|ch| !identifier(ch))
         .unwrap_or(text.len() - offset);
-    Some((
-        alias,
-        &text[member_start..offset],
-        &text[member_start..offset + width],
-    ))
+    Some((scope, &text[start..offset], &text[start..offset + width]))
+}
+
+fn constructor(receiver: &str) -> Option<Scope<'_>> {
+    let spans = source_spans(receiver).ok()?;
+    let tokens: Vec<_> = spans
+        .iter()
+        .map(|span| &receiver[span.start..span.end])
+        .collect();
+    let mut end = tokens.len();
+    let mut chain = Vec::new();
+    loop {
+        if tokens.get(end.checked_sub(1)?)? != &")" {
+            return None;
+        }
+        let mut depth = 0;
+        let open = (0..end).rev().find(|&i| {
+            match tokens[i] {
+                ")" => depth += 1,
+                "(" => {
+                    depth -= 1;
+                    return depth == 0;
+                }
+                _ => {}
+            }
+            false
+        })?;
+        let name_index = open.checked_sub(1)?;
+        let name = tokens[name_index];
+        if !name.chars().all(identifier) {
+            return None;
+        }
+        match name_index
+            .checked_sub(1)
+            .and_then(|i| tokens.get(i))
+            .copied()
+        {
+            Some(".") => {
+                chain.push(name.to_owned());
+                end = name_index - 1;
+            }
+            Some("::") => {
+                let package = *tokens.get(name_index.checked_sub(2)?)?;
+                return Some(Scope::Constructor {
+                    name: format!("{package}::{name}"),
+                    chain,
+                });
+            }
+            _ => {
+                return Some(Scope::Constructor {
+                    name: name.into(),
+                    chain,
+                });
+            }
+        }
+    }
 }
 
 pub(super) fn location(project: &Project, span: Span) -> Option<Json> {

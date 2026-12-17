@@ -151,3 +151,56 @@ fn project_diagnostics_completion_and_definition_follow_unsaved_modules() {
     );
     assert_eq!(replies[5]["params"]["diagnostics"], json!([]));
 }
+
+#[test]
+fn sdk_completion_includes_prelude_names_enum_variants_and_constructor_methods() {
+    let dir = std::env::temp_dir().join(format!("tyle lsp sdk {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("BUILD.tyl");
+    let uri = url::Url::from_file_path(&entry).unwrap().to_string();
+    let sdk = r#"
+pub enum Arg { Literal(str), Input(str), Output }
+pub struct Inputs { pub deps: Array<str> }
+pub fn inputs() -> Inputs { Inputs { deps: Array<str>() } }
+impl Inputs {
+    pub fn with_deps(self, deps: Array<str>) -> Inputs { Inputs { deps: deps } }
+    pub fn with_env(self) -> Inputs { self }
+}
+"#;
+    let source = r#"import "anvix";"#;
+    std::fs::write(&entry, source).unwrap();
+    let mut messages = vec![
+        json!({"id":1,"method":"initialize","params":{"initializationOptions":{"projectPrelude":{"entry":"BUILD.tyl","specifier":"anvix","source":sdk}}}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":source}}}),
+    ];
+    let cases = [
+        ("inpu", json!([{"label":"inputs"}])),
+        ("Arg::In", json!([{"label":"Input","kind":20}])),
+        ("anvix::Arg::O", json!([{"label":"Output","kind":20}])),
+        ("inputs().with_d", json!([{"label":"with_deps","kind":2}])),
+        (
+            "anvix::inputs().with_env().with_e",
+            json!([{"label":"with_env","kind":2}]),
+        ),
+    ];
+    for (i, (fragment, _)) in cases.iter().enumerate() {
+        let line = format!("pub fn build() {{ let _ = {fragment}");
+        messages.push(json!({"method":"textDocument/didChange","params":{
+            "textDocument":{"uri":uri,"version":i+2},
+            "contentChanges":[{"text":format!("{source}\n{line};}}")}]
+        }}));
+        messages.push(
+            json!({"id":i+2,"method":"textDocument/completion","params":{
+                "textDocument":{"uri":uri},"position":{"line":1,"character":line.len()}
+            }}),
+        );
+    }
+    messages.push(json!({"id":100,"method":"shutdown"}));
+    messages.push(json!({"method":"exit"}));
+    let replies = session_in(&dir, &messages);
+    std::fs::remove_dir_all(&dir).unwrap();
+    for (i, (fragment, expected)) in cases.iter().enumerate() {
+        let reply = replies.iter().find(|reply| reply["id"] == i + 2).unwrap();
+        assert_eq!(&reply["result"], expected, "{fragment}");
+    }
+}

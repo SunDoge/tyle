@@ -27,6 +27,11 @@ pub struct Project {
 pub struct ProjectIndex {
     exports: BTreeMap<String, Vec<(String, Span)>>,
     aliases: BTreeMap<String, BTreeMap<String, String>>,
+    prelude: Option<String>,
+    entry_files: BTreeSet<String>,
+    variants: BTreeMap<String, BTreeMap<String, Vec<(String, Span)>>>,
+    methods: BTreeMap<String, BTreeMap<String, Vec<(String, Span)>>>,
+    returns: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl ProjectIndex {
@@ -36,6 +41,110 @@ impl ProjectIndex {
             .and_then(|scope| scope.get(alias))
             .and_then(|package| self.exports.get(package))
             .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn prelude_exports(&self, file: &str) -> &[(String, Span)] {
+        self.package(file, "")
+            .and_then(|id| self.exports.get(id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn variants(&self, file: &str, qualifier: &str) -> &[(String, Span)] {
+        let (alias, name) = qualifier.rsplit_once("::").unwrap_or(("", qualifier));
+        self.package(file, alias)
+            .and_then(|id| self.variants.get(id))
+            .and_then(|types| types.get(name))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Complete methods on a known package constructor's return type.
+    pub fn constructor_methods(&self, file: &str, constructor: &str) -> &[(String, Span)] {
+        let (alias, name) = constructor.rsplit_once("::").unwrap_or(("", constructor));
+        let Some(id) = self.package(file, alias) else {
+            return &[];
+        };
+        self.returns
+            .get(id)
+            .and_then(|functions| functions.get(name))
+            .and_then(|ty| self.methods.get(id)?.get(ty))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn package<'a>(&'a self, file: &str, alias: &str) -> Option<&'a str> {
+        if alias.is_empty() {
+            return self
+                .prelude
+                .as_deref()
+                .filter(|_| self.entry_files.contains(file));
+        }
+        self.aliases.get(file)?.get(alias).map(String::as_str)
+    }
+
+    fn declaration(&mut self, package: &str, group: &[Token<'_>]) {
+        let head = group[0];
+        let name = group[1];
+        if head.text == "impl" {
+            let mut depth = 0;
+            for (i, token) in group.iter().enumerate().skip(2) {
+                match token.text {
+                    "{" => depth += 1,
+                    "}" => depth -= 1,
+                    "fn" if depth == 1 && token.public => {
+                        let method = group[i + 1];
+                        self.methods
+                            .entry(package.into())
+                            .or_default()
+                            .entry(name.text.into())
+                            .or_default()
+                            .push((method.text.into(), method.span));
+                    }
+                    _ => {}
+                }
+            }
+        } else if head.text == "enum" && head.public {
+            let Some(start) = group.iter().position(|token| token.text == "{") else {
+                return;
+            };
+            let mut depth = 0;
+            let mut next = true;
+            for token in &group[start + 1..] {
+                match token.text {
+                    "}" if depth == 0 => break,
+                    "{" | "(" | "[" => depth += 1,
+                    "}" | ")" | "]" => depth -= 1,
+                    "," if depth == 0 => next = true,
+                    spelling if next && depth == 0 && valid(spelling) => {
+                        self.variants
+                            .entry(package.into())
+                            .or_default()
+                            .entry(name.text.into())
+                            .or_default()
+                            .push((spelling.into(), token.span));
+                        next = false;
+                    }
+                    _ => {}
+                }
+            }
+        } else if head.text == "fn" && head.public {
+            let mut parens = 0;
+            for (i, token) in group.iter().enumerate().skip(2) {
+                match token.text {
+                    "(" => parens += 1,
+                    ")" => parens -= 1,
+                    "->" if parens == 0 => {
+                        if let Some(result) = group.get(i + 1).filter(|token| valid(token.text)) {
+                            self.returns
+                                .entry(package.into())
+                                .or_default()
+                                .insert(name.text.into(), result.text.into());
+                        }
+                        break;
+                    }
+                    "{" => break,
+                    _ => {}
+                }
+            }
+        }
     }
 }
 struct File {
@@ -534,9 +643,15 @@ impl<'a> Graph<'a> {
         let mut tables = BTreeMap::<String, Symbols>::new();
         let mut reserved = BTreeSet::new();
         let mut imports = BTreeSet::new();
+        if let Some(index) = &mut project.index {
+            index.prelude = prelude.map(str::to_owned);
+        }
         for u in &mut self.units {
             if let Some(index) = &mut project.index {
                 let path = project.files[u.file_index].path.clone();
+                if u.package == entry {
+                    index.entry_files.insert(path.clone());
+                }
                 index.aliases.insert(
                     path,
                     u.aliases
@@ -564,6 +679,9 @@ impl<'a> Graph<'a> {
                 reserved.extend(modules)
             }
             for g in &u.groups {
+                if let Some(index) = &mut project.index {
+                    index.declaration(&u.package, g);
+                }
                 let Some(index) = declaration(g) else {
                     continue;
                 };
