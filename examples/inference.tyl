@@ -1,0 +1,21 @@
+#[pure]
+fn choose<T>(sample: T) -> type {
+    return T;
+}
+
+type Width = choose(1.0);
+
+fn identity<T>(x: T) -> T {
+    return x;
+}
+
+fn empty<T>() -> Array<T> {
+    return Array<T>();
+}
+
+fn main() -> Width {
+    let widths: Array<Width> = empty();
+    let items = widths.push(16).push(24);
+    let extra: Width = identity(2);
+    return items.iter().map(identity).sum() + extra;
+}

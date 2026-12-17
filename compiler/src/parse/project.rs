@@ -1,0 +1,578 @@
+//! Host-supplied package graph. Files keep their original byte offsets in
+//! disjoint intervals so neither qualification nor expansion rewrites spans.
+use super::*;
+use bumpalo::Bump;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Sources = Vec<(String, Vec<u8>)>;
+/// Resolve a file-local import to a canonical package identity. A loader
+/// decides which packages are accessible. The compiler performs no I/O.
+pub trait Loader {
+    fn resolve(&mut self, from: &str, path: &[&str]) -> std::result::Result<String, String>;
+    fn load(&mut self, id: &str) -> std::result::Result<Sources, String>;
+}
+#[derive(Default)]
+pub struct Project {
+    files: Vec<File>,
+    tests: Vec<(String, Span)>,
+    end: usize,
+}
+struct File {
+    path: String,
+    bytes: Vec<u8>,
+    start: usize,
+    package: String,
+}
+struct Unit<'a> {
+    package: String,
+    aliases: BTreeMap<&'a str, (String, Span)>,
+    groups: Vec<Vec<Token<'a>>>,
+}
+struct Graph<'a> {
+    arena: &'a Bump,
+    units: Vec<Unit<'a>>,
+    loaded: BTreeSet<String>,
+    visiting: BTreeSet<String>,
+    tokens: usize,
+}
+fn error(s: Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        code: "E250",
+        message: msg.into().into(),
+        span: s,
+    }
+}
+fn private(s: Span, name: &str) -> Diagnostic {
+    Diagnostic {
+        code: "E251",
+        message: format!("private or unknown declaration {name}").into(),
+        span: s,
+    }
+}
+fn valid(name: &str) -> bool {
+    name.as_bytes().first().is_some_and(|&b| ident(b))
+        && name != "_"
+        && !keyword(name)
+        && !intrinsic(name)
+        && builtin(name).is_none()
+        && name.bytes().all(|b| ident(b) || b.is_ascii_digit())
+}
+impl Project {
+    fn file(&self, span: Span) -> Option<&File> {
+        let index = self.files.partition_point(|f| f.start <= span.start);
+        self.files.get(index.checked_sub(1)?)
+    }
+    pub fn locate(&self, span: Span) -> Option<(&str, &[u8], Span)> {
+        let file = self.file(span)?;
+        let local = |n: usize| n.saturating_sub(file.start).min(file.bytes.len());
+        Some((
+            &file.path,
+            &file.bytes,
+            Span {
+                start: local(span.start),
+                end: local(span.end),
+            },
+        ))
+    }
+    pub fn tests(&self) -> &[(String, Span)] {
+        &self.tests
+    }
+    pub fn compile_file(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedModule> {
+        *self = Self::default();
+        let arena = Bump::new();
+        let checked = crate::parse_file(bytes, &arena, Registry::default())?;
+        self.finish(checked, require_main, None)
+    }
+    pub fn compile(
+        &mut self,
+        entry: &str,
+        loader: &mut dyn Loader,
+        require_main: bool,
+    ) -> Result<VerifiedModule> {
+        *self = Self::default();
+        let arena = Bump::new();
+        let mut graph = Graph {
+            arena: &arena,
+            units: vec![],
+            loaded: BTreeSet::new(),
+            visiting: BTreeSet::new(),
+            tokens: 0,
+        };
+        graph.load(self, loader, entry, Span::default())?;
+        let checked = graph.link(self, entry)?;
+        self.finish(checked, require_main, Some(entry))
+    }
+    fn finish(
+        &mut self,
+        checked: Checked,
+        require_main: bool,
+        entry: Option<&str>,
+    ) -> Result<VerifiedModule> {
+        let tests = checked
+            .functions
+            .iter()
+            .filter(|f| {
+                f.test
+                    && entry.is_none_or(|root| {
+                        self.file(f.name.span)
+                            .is_some_and(|file| file.package == root)
+                    })
+            })
+            .map(|f| (f.name.text.to_owned(), f.name.span))
+            .collect();
+        let (module, _) = crate::finish(checked, require_main)?;
+        self.tests = tests;
+        Ok(module)
+    }
+}
+impl<'a> Graph<'a> {
+    fn load(
+        &mut self,
+        project: &mut Project,
+        loader: &mut dyn Loader,
+        id: &str,
+        at: Span,
+    ) -> Result<()> {
+        if self.loaded.contains(id) {
+            return Ok(());
+        }
+        if id.is_empty()
+            || id.len() > 192
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b))
+        {
+            return Err(error(at, "invalid canonical package identity"));
+        }
+        if self.visiting.len() >= 32 || self.loaded.len() + self.visiting.len() >= 128 {
+            return Err(limit(at));
+        }
+        if !self.visiting.insert(id.into()) {
+            return Err(error(at, format!("package cycle through {id}")));
+        }
+        let mut files = loader.load(id).map_err(|m| error(at, m))?;
+        if files.is_empty() {
+            return Err(error(at, format!("no .tyl sources for {id}")));
+        }
+        if files.len() > 1024 - project.files.len() {
+            return Err(limit(at));
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        if files.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(error(at, "duplicate source path"));
+        }
+        for (path, bytes) in files {
+            let start = project.end;
+            project.end = start
+                .checked_add(bytes.len())
+                .filter(|n| *n <= MAX_BYTES)
+                .ok_or_else(|| limit(at))?
+                + 1;
+            if project.files.len() >= 1024 {
+                return Err(limit(at));
+            }
+            project.files.push(File {
+                path,
+                bytes,
+                start,
+                package: id.into(),
+            });
+            let bytes = &project.files.last().unwrap().bytes;
+            let source = std::str::from_utf8(bytes).map_err(|e| {
+                let n = start + e.valid_up_to();
+                diag(
+                    "E001",
+                    "invalid UTF-8",
+                    Span {
+                        start: n,
+                        end: n + e.error_len().unwrap_or(bytes.len() - e.valid_up_to()),
+                    },
+                )
+            })?;
+            let offset = |s: &mut Span| {
+                s.start += start;
+                s.end += start;
+            };
+            let mut tokens =
+                tokenize(self.arena.alloc_str(source), Some(self.arena)).map_err(|mut e| {
+                    offset(&mut e.span);
+                    e
+                })?;
+            self.tokens += tokens.len();
+            if self.tokens > MAX_TOKENS {
+                return Err(limit(at));
+            }
+            for t in &mut tokens {
+                offset(&mut t.span);
+            }
+            tokens.pop();
+            let mut aliases = BTreeMap::new();
+            let mut i = 0;
+            while tokens.get(i).is_some_and(|t| t.text == "use") {
+                let span = tokens[i].span;
+                let invalid = || error(span, "expected use path [as alias];");
+                i += 1;
+                let mut path = vec![];
+                loop {
+                    let t = tokens.get(i).ok_or_else(invalid)?;
+                    if !valid(t.text) || path.len() >= 32 {
+                        return Err(invalid());
+                    }
+                    path.push(t.text);
+                    i += 1;
+                    if tokens.get(i).is_none_or(|t| t.text != "::") {
+                        break;
+                    }
+                    i += 1;
+                }
+                let alias = if tokens.get(i).is_some_and(|t| t.text == "as") {
+                    i += 2;
+                    tokens.get(i - 1).ok_or_else(invalid)?.text
+                } else {
+                    *path.last().unwrap()
+                };
+                if !valid(alias) || tokens.get(i).is_none_or(|t| t.text != ";") {
+                    return Err(invalid());
+                }
+                i += 1;
+                let target = loader.resolve(id, &path).map_err(|m| error(span, m))?;
+                if aliases.insert(alias, (target.clone(), span)).is_some() {
+                    return Err(error(span, "duplicate package binding"));
+                }
+                self.load(project, loader, &target, span)?;
+            }
+            tokens.drain(..i);
+            let groups = project_groups(expand::explicit_results(tokens)?, self.arena)?;
+            self.units.push(Unit {
+                package: id.to_owned(),
+                aliases,
+                groups,
+            });
+        }
+        self.visiting.remove(id);
+        self.loaded.insert(id.into());
+        Ok(())
+    }
+}
+
+// Project-only visibility markers on types, fields and methods. The ordinary
+// single-file parser retains its pub fn and pub const grammar.
+fn project_groups<'a>(mut tokens: Vec<Token<'a>>, arena: &'a Bump) -> Result<Vec<Vec<Token<'a>>>> {
+    let mut depth = 0usize;
+    let mut write = 0;
+    for i in 0..tokens.len() {
+        let t = tokens[i];
+        match t.text {
+            "{" => depth += 1,
+            "}" => depth = depth.checked_sub(1).ok_or_else(|| syntax(t.span))?,
+            "pub" => {
+                let next = tokens.get(i + 1).ok_or_else(|| syntax(t.span))?;
+                if depth == 0 && matches!(next.text, "fn" | "const") {
+                    // Keep the ordinary declaration checks.
+                } else if !next.public
+                    && ((depth == 0
+                        && matches!(next.text, "struct" | "enum" | "interface" | "opaque"))
+                        || (depth == 1
+                            && (next.text == "fn"
+                                || (valid(next.text)
+                                    && tokens.get(i + 2).is_some_and(|t| t.text == ":")))))
+                {
+                    tokens[i + 1].public = true;
+                    continue;
+                } else {
+                    return Err(syntax(t.span));
+                }
+            }
+            _ => {}
+        }
+        tokens[write] = t;
+        write += 1;
+    }
+    tokens.truncate(write);
+    expand::group(&tokens, arena)
+}
+
+#[derive(Clone, Copy)]
+struct Symbol<'a> {
+    full: &'a str,
+    public: bool,
+    is_type: bool,
+}
+type Symbols<'a> = BTreeMap<&'a str, Symbol<'a>>;
+fn declaration(g: &[Token]) -> Option<usize> {
+    match g[0].text {
+        "impl" => None,
+        "import" => Some(2),
+        _ => Some(1),
+    }
+}
+#[derive(Default)]
+struct Access<'a> {
+    owners: BTreeMap<&'a str, String>,
+    fields: BTreeSet<(&'a str, &'a str)>,
+    methods: BTreeSet<String>,
+}
+impl<'a> Access<'a> {
+    fn record(&mut self, g: &[Token<'a>], package: &str) {
+        let owner = g[1].text;
+        match g[0].text {
+            "struct" | "enum" | "interface" | "opaque" => {
+                self.owners.insert(owner, package.to_owned());
+                if g[0].text == "struct" {
+                    for w in g.windows(2) {
+                        if w[0].public && w[1].text == ":" {
+                            self.fields.insert((owner, w[0].text));
+                        }
+                    }
+                }
+            }
+            "impl" => {
+                for w in g.windows(2) {
+                    if w[0].public && w[0].text == "fn" {
+                        self.methods.insert(format!("{owner}${}", w[1].text));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn check(&self, p: &Project, checked: &Checked) -> Result<()> {
+        let types = &checked.types;
+        for f in &checked.ir {
+            for inst in &f.code {
+                let s = inst.span;
+                let Some(file) = p.file(s) else { continue };
+                let foreign = |name: &str| {
+                    self.owners
+                        .get(name)
+                        .is_some_and(|pkg| pkg != &file.package)
+                };
+                match inst.op {
+                    Op::Read(_, src, _, _) | Op::Pack(src, _, _) => {
+                        let ty = f.regs[src];
+                        let name = types.name(ty).split('<').next().unwrap();
+                        if foreign(name)
+                            && let Some(Kind::Struct(v)) = types.descriptor(ty).map(|d| &d.kind)
+                        {
+                            let check = |field: &str| {
+                                if self.fields.contains(&(name, field)) {
+                                    Ok(())
+                                } else {
+                                    Err(private(s, field))
+                                }
+                            };
+                            if let Op::Read(_, _, _, i) = inst.op {
+                                check(&v.fields[i].0)?;
+                            } else {
+                                for (field, _) in &v.fields {
+                                    check(field)?;
+                                }
+                            }
+                        }
+                    }
+                    Op::Call(_, id, _) => {
+                        let method = &*checked.ir[id].name;
+                        if let Some((owner, _)) = method.rsplit_once('$')
+                            && foreign(owner)
+                            && !self.methods.contains(method)
+                        {
+                            return Err(private(s, method));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+impl<'a> Graph<'a> {
+    fn link(mut self, project: &Project, entry: &str) -> Result<Checked<'a>> {
+        let mut tables = BTreeMap::<String, Symbols>::new();
+        let mut reserved = BTreeSet::new();
+        let mut imports = BTreeSet::new();
+        for u in &mut self.units {
+            let table = tables.entry(u.package.clone()).or_default();
+            let mut modules = BTreeSet::new();
+            u.groups = expand::modules(
+                std::mem::take(&mut u.groups),
+                self.arena,
+                &mut modules,
+                |n| u.aliases.contains_key(n),
+            )?;
+            if let Some((_, s)) = u
+                .aliases
+                .iter()
+                .find_map(|(a, p)| modules.contains(*a).then_some(p))
+            {
+                return Err(error(*s, "alias conflicts with inline module"));
+            }
+            if u.package == entry {
+                reserved.extend(modules)
+            }
+            for g in &u.groups {
+                let Some(index) = declaration(g) else {
+                    continue;
+                };
+                let t = *g.get(index).ok_or_else(|| syntax(g[0].span))?;
+                if !valid(t.text) && !t.text.contains("::") {
+                    return Err(syntax(t.span));
+                }
+                let full = if u.package == entry || g[0].text == "import" {
+                    t.text
+                } else {
+                    self.arena
+                        .alloc_str(&format!("pkg${}::{}", u.package, t.text))
+                };
+                if g[0].text == "import" {
+                    imports.insert(t.text);
+                }
+                let symbol = Symbol {
+                    full,
+                    public: g[0].public,
+                    is_type: matches!(
+                        g[0].text,
+                        "enum" | "struct" | "interface" | "opaque" | "type"
+                    ),
+                };
+                if table.insert(t.text, symbol).is_some() {
+                    return Err(diag("E200", "duplicate declaration", t.span));
+                }
+            }
+        }
+        let mut all = vec![];
+        let mut access = Access::default();
+        let mut types = Registry::new(entry, 1);
+        for unit in self.units {
+            let table = &tables[&unit.package];
+            for (&alias, (_, s)) in &unit.aliases {
+                if table.contains_key(alias) {
+                    return Err(error(*s, "package alias conflicts with declaration"));
+                }
+            }
+            for g in unit.groups {
+                let mut out = Vec::with_capacity(g.len());
+                let mut i = 0;
+                while i < g.len() {
+                    let mut t = g[i];
+                    if !t.protected
+                        && let Some((target, _)) = unit.aliases.get(t.text)
+                        && g.get(i + 1).is_some_and(|n| n.text == "::")
+                    {
+                        let item = g.get(i + 2).ok_or_else(|| syntax(t.span))?;
+                        let symbol = tables[target]
+                            .get(item.text)
+                            .filter(|s| s.public)
+                            .ok_or_else(|| private(item.span, item.text))?;
+                        t.text = symbol.full;
+                        t.span.end = item.span.end;
+                        i += 2;
+                    } else if !t.protected {
+                        if let Some(symbol) = table.get(t.text) {
+                            t.text = symbol.full;
+                        } else if unit.package != entry && tables[entry].contains_key(t.text)
+                            || imports.contains(t.text) && !table.contains_key(t.text)
+                        {
+                            return Err(private(t.span, t.text));
+                        }
+                    }
+                    if let Some(expr) = t.assertion {
+                        let target = self.arena.alloc_slice_copy(expr);
+                        for tok in target.iter_mut() {
+                            if let Some(sym) = table.get(tok.text) {
+                                tok.text = sym.full;
+                            } else if t.validates
+                                || unit.package != entry && tables[entry].contains_key(tok.text)
+                            {
+                                return Err(private(tok.span, tok.text));
+                            }
+                        }
+                        t.assertion = Some(target);
+                    }
+                    out.push(t);
+                    i += 1;
+                }
+                if out.len() < 3 {
+                    return Err(syntax(out[0].span));
+                }
+                if out[0].text == "impl" && !table.contains_key(g[1].text) {
+                    return Err(private(g[1].span, g[1].text));
+                }
+                if out[0].public && out[0].text == "fn" && unit.package == entry {
+                    types.expose(out[1].text).map_err(|_| limit(out[1].span))?;
+                }
+                check_exports(&g, table)?;
+                access.record(&out, &unit.package);
+                all.push(out);
+            }
+        }
+        stage::evaluate(&mut all, self.arena)?;
+        let eof = Token::new("", Span::default());
+        let checked = expand::expand_groups(all, types, self.arena, eof, false, reserved)?;
+        access.check(project, &checked)?;
+        Ok(checked)
+    }
+}
+
+// Only exported signatures form the public surface. A private field or a
+// function body may refer to any type declared in its own package.
+fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
+    let check = |t: &Token| {
+        if !t.protected
+            && table
+                .get(t.text)
+                .is_some_and(|sym| sym.is_type && !sym.public)
+        {
+            Err(private(t.span, t.text))
+        } else {
+            Ok(())
+        }
+    };
+    match g[0].text {
+        "const" if g[0].public => g
+            .iter()
+            .skip(2)
+            .take_while(|t| t.text != "=")
+            .try_for_each(check)?,
+        "fn" if g[0].public => g
+            .iter()
+            .skip(2)
+            .take_while(|t| t.text != "{")
+            .try_for_each(check)?,
+        "interface" | "enum" if g[0].public => g.iter().skip(2).try_for_each(check)?,
+        "impl" => {
+            let mut signature = false;
+            for t in &g[2..] {
+                if t.text == "fn" && t.public {
+                    signature = true;
+                }
+                if t.text == "{" {
+                    signature = false;
+                }
+                if signature {
+                    check(t)?;
+                }
+            }
+        }
+        "struct" if g[0].public => {
+            let mut exposed = false;
+            let mut nested = 0usize;
+            for t in &g[2..] {
+                if t.public {
+                    exposed = true;
+                }
+                if !exposed {
+                    continue;
+                }
+                match t.text {
+                    "<" | "(" => nested += 1,
+                    ">" | ")" => nested = nested.saturating_sub(1),
+                    "," if nested == 0 => exposed = false,
+                    _ => check(t)?,
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

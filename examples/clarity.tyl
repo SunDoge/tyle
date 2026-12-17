@@ -1,0 +1,26 @@
+module math {
+    fn identity<T>(value: T) -> T {
+        return value;
+    }
+}
+
+enum Status {
+    name,
+    Ready { code: i64 },
+}
+
+#[trailing]
+fn row(#[noescape] body: fn() -> i64) -> i64 {
+    return body();
+}
+
+fn main() -> i64 {
+    let item = Status::Ready { code: math::identity::<i64>(41) };
+    let _ = type_info(Status).name;
+    return row() {
+        match item {
+            Status::name => 0,
+            Status::Ready { code: value } => value + 1,
+        }
+    };
+}

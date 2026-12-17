@@ -1,0 +1,9 @@
+fn select(flag: bool, a: type, b: type) -> type {
+    if flag { return a; }
+    return b;
+}
+
+fn main() -> bool {
+    let t = select(false, bool, i64);
+    return t == type_of(42);
+}

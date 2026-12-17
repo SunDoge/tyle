@@ -1,0 +1,19 @@
+[package]
+name = "tyle-gui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+tyle = { path = "../tyle" }
+plico = { git = "https://github.com/SunDoge/plico", tag = "v0.10.0" }
+plico-tree = { git = "https://github.com/SunDoge/plico", tag = "v0.10.0" }
+plico-desktop = { git = "https://github.com/SunDoge/plico", tag = "v0.10.0" }
+
+[profile.dev]
+debug = 0

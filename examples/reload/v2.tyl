@@ -1,0 +1,11 @@
+#[state]
+struct AppState { username: str, enabled: bool, count: i64 }
+
+#[pure]
+fn init() -> AppState {
+    return AppState { username: "guest", enabled: true, count: 0 };
+}
+
+fn click(s: AppState) -> AppState {
+    return AppState { username: s.username, enabled: s.enabled, count: s.count + 2 };
+}

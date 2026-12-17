@@ -1,0 +1,18 @@
+#[trailing]
+fn panel(visible: bool, #[noescape] body: fn() -> i64) -> i64 {
+    if visible { return body(); }
+    return 0;
+}
+
+#[trailing]
+fn row(#[noescape] body: fn() -> i64) -> i64 {
+    return body();
+}
+
+fn main() -> i64 {
+    let width = 40;
+    return panel(true) {
+        let hidden = panel(false) { 1 / 0 };
+        row() { width + 2 + hidden }
+    };
+}

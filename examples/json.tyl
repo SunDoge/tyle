@@ -1,0 +1,11 @@
+struct User { name: str, age: i64 }
+fn load(data: str) -> Result<User, str> {
+    return json::decode(User, data);
+}
+fn main() -> i64 {
+    let user = load("{\"name\":\"Ada\",\"age\":37}");
+    return match user {
+        .Ok(u) => u.age,
+        .Err(_) => -1,
+    };
+}

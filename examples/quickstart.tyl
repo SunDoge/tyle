@@ -1,0 +1,43 @@
+type Score = i64;
+
+interface Scored {
+    fn score(self) -> Score;
+}
+
+struct Entry { points: Score }
+
+impl Entry {
+    fn score(self) -> Score {
+        self.points
+    }
+}
+
+#[pure]
+fn adjust(value: Score, bonus: Score) -> Score {
+    value + bonus
+}
+
+pub fn evaluate(item: Scored) -> Result<Score, str> {
+    let points = item.score();
+    if points < 0 {
+        return Result<Score, str>::Err("negative score");
+    }
+    Result<Score, str>::Ok(adjust(points, bonus: 2))
+}
+
+fn main() -> Score {
+    match evaluate(Entry { points: 40 }) {
+        .Ok(value) => value,
+        .Err(_) => 0,
+    }
+}
+
+#[test]
+fn negative_score_is_rejected() -> bool {
+    evaluate(Entry { points: -1 }).is_err()
+}
+
+#[test]
+fn normal_score_gets_bonus() -> bool {
+    main() == 42
+}

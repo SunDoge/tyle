@@ -1,0 +1,14 @@
+// Width of a card in a responsive two-column or single-column panel.
+#[trailing]
+fn panel(visible: bool, #[noescape] body: fn() -> i64) -> i64 {
+    if visible { return body(); }
+    return 0;
+}
+#[trailing]
+fn row(#[noescape] body: fn() -> i64) -> i64 { return body(); }
+
+fn main(width: i64) -> i64 {
+    let compact = panel(width < 640) { row() { width - 16 } };
+    let wide = panel(639 < width) { row() { (width - 48) / 2 } };
+    return compact + wide;
+}

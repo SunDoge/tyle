@@ -1,0 +1,19 @@
+struct Range {
+    start: i64,
+    end: i64,
+}
+
+fn bounds(value: Range) -> (i64, i64) {
+    let Range { start, end } = value;
+    if start < end { (start, end) } else { (end, start) }
+}
+
+fn width(input: Option<Range>) -> i64 {
+    let Some(value) = input else { return 0; };
+    let (lo, hi) = bounds(value);
+    hi - lo
+}
+
+fn main() -> i64 {
+    width(Option<Range>::Some(Range { start: 50, end: 8 }))
+}

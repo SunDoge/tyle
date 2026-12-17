@@ -1,0 +1,26 @@
+#[pure]
+fn square(x: i64) -> i64 {
+    return x * x;
+}
+
+#[pure]
+fn scalar(wide: bool) -> type {
+    if wide { return f64; }
+    return i64;
+}
+
+struct Sample { value: i64 }
+#[pure]
+fn upgrade(base: type) -> type {
+    let widened = with_field(base, "value", scalar(true));
+    return with_field(widened, "valid", bool);
+}
+
+type Reading = upgrade(Sample);
+type Scalar = scalar(false);
+
+fn main() -> Scalar {
+    let r = Reading { value: 2.5, valid: true };
+    if r.valid { return square(6) + i64(r.value); }
+    return 0;
+}

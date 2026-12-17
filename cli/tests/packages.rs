@@ -1,0 +1,267 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+struct Dir(PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn temp(name: &str) -> Dir {
+    let dir = std::env::temp_dir().join(format!("tyle-project-{name}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    Dir(dir)
+}
+fn run(dir: &Path, args: &[&str], status: i32) -> Output {
+    let result = Command::new(env!("CARGO_BIN_EXE_tyle"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(status),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    result
+}
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    String::from_utf8(o.stdout).unwrap().trim().to_owned()
+}
+#[test]
+fn project_diagnostics_and_stack_positions() {
+    let dir = temp("positions");
+    let root = &dir.0;
+    run(root, &["init", "example.org/test"], 0);
+    run(root, &["init", "another"], 1);
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::write(
+        root.join("main.tyl"),
+        "use local::lib;\nfn main()->i64{lib::load()}",
+    )
+    .unwrap();
+    let path = root.join("lib/error.tyl");
+    let bad = "// 🐚\npub fn load()->i64{missing}";
+    fs::write(&path, bad).unwrap();
+    let o = run(root, &["check", "--json", "."], 1);
+    let d: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+    assert!(d["file"].as_str().unwrap().ends_with("lib/error.tyl"));
+    assert_eq!(d["start"], bad.find("missing").unwrap());
+    fs::write(&path, bad.replace("missing", "1/0")).unwrap();
+    let o = run(root, &["run", "."], 2);
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert!(
+        err.contains("lib/error.tyl:2:20: T006") && err.contains("main.tyl:2:16)"),
+        "{err}"
+    );
+    fs::write(&path, [0xff]).unwrap();
+    let o = run(root, &["check", "--json", "."], 1);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("E001"));
+}
+#[test]
+fn selected_packages_share_one_verified_offline_snapshot() {
+    let dir = temp("git");
+    let repo = dir.0.join("repo");
+    let app = dir.0.join("app");
+    fs::create_dir_all(repo.join("packages/ui/widgets")).unwrap();
+    fs::create_dir_all(repo.join("packages/math")).unwrap();
+    fs::create_dir_all(repo.join("common")).unwrap();
+    fs::create_dir(&app).unwrap();
+    run(&repo, &["init", "example.org/lib"], 0);
+    run(&app, &["init", "example.org/app"], 0);
+    fs::write(repo.join("common/helper.tyl"), "pub fn width()->i64{40}").unwrap();
+    fs::write(
+        repo.join("packages/ui/calc.tyl"),
+        "use local::common; pub fn measure()->i64{common::width()}",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("packages/ui/widgets/bar.tyl"),
+        "pub fn margin()->i64{2}",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("packages/math/add.tyl"),
+        "pub fn measure()->i64{7}",
+    )
+    .unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "tyle.toml", "common", "packages"]);
+    git(&repo, &["commit", "-qm", "first"]);
+    git(&repo, &["tag", "v1"]);
+    let first = git(&repo, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", repo.display());
+    let add = |alias: &str, path: &str, code| {
+        run(
+            &app,
+            &[
+                "add",
+                alias,
+                "--git",
+                &url,
+                "--tag",
+                "v1",
+                "--package",
+                path,
+            ],
+            code,
+        );
+    };
+    add("ui", "packages/ui", 0);
+    add("math", "packages/math", 0);
+    let manifest = fs::read_to_string(app.join("tyle.toml")).unwrap();
+    add("bad", "../escape", 1);
+    add("bad", "missing", 1);
+    assert_eq!(fs::read_to_string(app.join("tyle.toml")).unwrap(), manifest);
+    let lock = fs::read_to_string(app.join("tyle.lock")).unwrap();
+    assert_eq!(lock.matches(&first).count(), 2);
+    let main = app.join("main.tyl");
+    fs::write(&main,"use ui; use ui::widgets as bar; use math; fn main()->i64{ui::measure()+bar::margin()+math::measure()}").unwrap();
+    let invoke = || run(&app, &["run", "."], 0).stdout;
+    assert_eq!(invoke(), b"49\n");
+    fs::write(repo.join("common/helper.tyl"), "pub fn width()->i64{999}").unwrap();
+    git(&repo, &["commit", "-qam", "second"]);
+    git(&repo, &["tag", "-f", "v1"]);
+    run(&app, &["fetch"], 0);
+    assert_eq!(fs::read_to_string(app.join("tyle.lock")).unwrap(), lock);
+    fs::rename(&repo, dir.0.join("offline")).unwrap();
+    assert_eq!(invoke(), b"49\n");
+    fs::write(&main, "use ui; fn main()->i64{ui::measure()}").unwrap();
+    fs::write(
+        app.join("tyle.toml"),
+        manifest.replace("packages/ui", "packages/math"),
+    )
+    .unwrap();
+    run(&app, &["check", "."], 1);
+    run(&app, &["fetch"], 0);
+    assert_eq!(invoke(), b"7\n");
+    let mut files = fs::read_dir(app.join(".tyle-cache")).unwrap();
+    let cache = files.next().unwrap().unwrap().path();
+    assert!(files.next().is_none());
+    fs::write(cache, "{}").unwrap();
+    run(&app, &["run", "."], 1);
+}
+#[cfg(unix)]
+#[test]
+fn local_packages_reject_symlink_traversal() {
+    let dir = temp("links");
+    run(&dir.0, &["init", "localtest"], 0);
+    fs::write(
+        dir.0.join("main.tyl"),
+        "use local::alias; fn main()->i64{1}",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("..", dir.0.join("alias")).unwrap();
+    run(&dir.0, &["check", "."], 1);
+}
+
+#[test]
+fn test_runner_finds_root_tests_and_isolates_traps() {
+    let root = temp("suite");
+    let d = &root.0;
+    fs::create_dir(d.join("helper")).unwrap();
+    fs::write(d.join("tyle.toml"), "[package]\nname='example.org/suite'").unwrap();
+    fs::write(
+        d.join("helper/lib.tyl"),
+        "pub fn answer()->i64{42} #[test] fn ignored()->bool{false}",
+    )
+    .unwrap();
+    fs::write(
+        d.join("a.tyl"),
+        "use local::helper as lib; #[test] fn value()->bool{lib::answer()==42}",
+    )
+    .unwrap();
+    fs::write(d.join("b.tyl"), "#[test] fn another()->bool{true}").unwrap();
+    let out = run(d, &["test"], 0);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2 passed, 0 failed"));
+    let file = d.join("b.tyl");
+    fs::write(&file,"#[test] fn timed()->bool{loop{}} #[test] fn bad()->bool{false} #[test] fn good()->bool{true}").unwrap();
+    let out = run(d, &["test", "--fuel", "40", "b.tyl"], 2);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed, 2 failed"));
+    let errors = String::from_utf8(out.stderr).unwrap();
+    assert!(errors.contains("OutOfFuel") && errors.contains("E403"));
+    for src in [
+        "#[test] fn f(x:i64)->bool{true}",
+        "#[test] fn f(){}",
+        "#[test] fn f<T>()->bool{true}",
+    ] {
+        fs::write(&file, src).unwrap();
+        assert!(String::from_utf8_lossy(&run(d, &["check", "b.tyl"], 1).stderr).contains("E256"));
+    }
+    fs::write(&file, "fn f(){}").unwrap();
+    run(d, &["test", "b.tyl"], 1);
+    fs::write(&file, include_str!("../../examples/schema.tyl")).unwrap();
+    let out = run(d, &["test", "b.tyl"], 0);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("5 passed, 0 failed"));
+}
+
+#[test]
+fn formatter_preserves_comments_strings_and_tokens() {
+    let root = temp("fmt");
+    let d = &root.0;
+    let file = d.join("input.tyl");
+    let source = r#"// before
+fn main()->str{let x=2;// number
+"${"a//b"} ${x}"}"#;
+    fs::write(&file, source).unwrap();
+    run(d, &["fmt", "--check"], 1);
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    run(d, &["fmt"], 0);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        concat!(
+            "// before\nfn main() -> str {\n    let x = 2; // number\n",
+            r#"    "${"a//b"} ${x}""#,
+            "\n}\n"
+        )
+    );
+    run(d, &["fmt", "--check"], 0);
+    assert_eq!(run(d, &["run", "input.tyl"], 0).stdout, b"a//b 2\n");
+    fs::write(&file, "fn main(){").unwrap();
+    run(d, &["fmt", "input.tyl"], 1);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "fn main(){");
+}
+
+#[test]
+fn examples_are_idempotent_and_still_compile() {
+    let dir = temp("all-examples");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+    let mut originals = vec![];
+    for file in fs::read_dir(root).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|e| e != "tyl") {
+            continue;
+        }
+        let copy = dir.0.join(path.file_name().unwrap());
+        fs::copy(&path, &copy).unwrap();
+        originals.push((path, copy));
+    }
+    assert!(!originals.is_empty());
+    run(&dir.0, &["fmt"], 0);
+    run(&dir.0, &["fmt", "--check"], 0);
+    for (path, copy) in originals {
+        if tyle_compiler::compile(&fs::read(&path).unwrap()).is_ok() {
+            tyle_compiler::compile(&fs::read(copy).unwrap())
+                .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        }
+    }
+}

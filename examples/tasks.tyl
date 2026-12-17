@@ -1,0 +1,11 @@
+fn worker(id: i64) {
+    yield id;
+    yield id + 10;
+}
+
+fn main() -> i64 {
+    task worker(1);
+    task worker(2);
+    yield 0;
+    42
+}

@@ -1,0 +1,303 @@
+//! Format only whitespace. Re-lex the result before offering a replacement.
+use std::{
+    ffi::OsString,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use tyle_compiler::{MAX_BYTES, source_spans};
+use tyle_vm::Span;
+
+fn tokens(s: &str) -> Result<Vec<Span>, String> {
+    source_spans(s).map_err(|e| e.to_string())
+}
+fn generic_pairs(t: &[&str]) -> Vec<bool> {
+    let mut pairs = vec![false; t.len()];
+    let mut stack = vec![];
+    for (i, &word) in t.iter().enumerate() {
+        match word {
+            "<" => stack.push(i),
+            ">" => {
+                if let Some(j) = stack.pop() {
+                    pairs[i] = true;
+                    pairs[j] = true;
+                }
+            }
+            ";" | "{" | "}" | "=" | "==" | "!=" | "=>" => stack.clear(),
+            _ => {}
+        }
+    }
+    pairs
+}
+fn word(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '\'')
+}
+#[derive(Default)]
+struct Writer {
+    out: String,
+    indent: usize,
+    newline: bool,
+}
+impl Writer {
+    fn put(&mut self, text: &str, space: bool, blank: bool) {
+        if !self.out.is_empty() {
+            if self.newline {
+                self.out.push('\n');
+                if blank {
+                    self.out.push('\n')
+                }
+                for _ in 0..self.indent {
+                    self.out.push_str("    ")
+                }
+            } else if space {
+                self.out.push(' ')
+            }
+        }
+        self.out.push_str(text);
+        self.newline = false;
+    }
+    fn gap(&mut self, gap: &str) -> bool {
+        let mut blank = false;
+        for (i, line) in gap.split('\n').enumerate() {
+            if line.trim().starts_with("//") {
+                self.newline = i > 0;
+                self.put(line.trim(), true, blank);
+                self.newline = true;
+                blank = false;
+            } else if i > 0 && line.is_empty() {
+                blank = true;
+            }
+        }
+        blank && gap.matches('\n').count() > 1
+    }
+}
+pub fn format(s: &str) -> Result<String, String> {
+    let spans = tokens(s)?;
+    let t: Vec<_> = spans.iter().map(|p| &s[p.start..p.end]).collect();
+    let generic = generic_pairs(&t);
+    let mut w = Writer::default();
+    let mut stack = Vec::new();
+    let mut last = 0;
+    let mut prev = "";
+    let mut tight = false;
+    let mut angles = 0;
+    let mut pipe = false;
+    let mut attribute = false;
+    for (i, (&cur, p)) in t.iter().zip(&spans).enumerate() {
+        let blank = w.gap(&s[last..p.start]);
+        let next = t.get(i + 1).copied().unwrap_or("");
+        let mut space = !tight
+            && !matches!(
+                cur,
+                ";" | "," | ":" | "." | "::" | ".." | "..=" | "?" | ")" | "]"
+            )
+            && !matches!(prev, "." | "::" | ".." | "..=" | "(" | "[" | "#")
+            && !(cur == "("
+                && (word(prev)
+                    && !matches!(
+                        prev,
+                        "if" | "while"
+                            | "return"
+                            | "match"
+                            | "in"
+                            | "let"
+                            | "else"
+                            | "break"
+                            | "mut"
+                    )
+                    || matches!(prev, ")" | ">" | "?")))
+            && !(generic[i] || cur == "|" && pipe);
+        if matches!(cur, "}" | ")" | "]") {
+            let Some((open, multi, attr)) = stack.pop() else {
+                return Err("unbalanced delimiter".into());
+            };
+            if !matches!((open, cur), ("{", "}") | ("(", ")") | ("[", "]")) {
+                return Err("mismatched delimiter".into());
+            }
+            if multi {
+                w.indent -= 1;
+                w.newline = true;
+            }
+            if prev == "{" {
+                space = false;
+            }
+            attribute = attr;
+        }
+        if prev == "}"
+            && !matches!(
+                cur,
+                "else"
+                    | ";"
+                    | ","
+                    | "."
+                    | "?"
+                    | ")"
+                    | "]"
+                    | "="
+                    | "=="
+                    | "!="
+                    | "+"
+                    | "-"
+                    | "*"
+                    | "/"
+                    | "<"
+                    | "=>"
+                    | "{"
+                    | "in"
+                    | ":"
+            )
+        {
+            w.newline = true;
+        }
+        if prev == "]" && attribute && stack.is_empty() {
+            w.newline = true;
+        }
+        if w.out.len() > MAX_BYTES {
+            return Err("formatted file too large".into());
+        }
+        w.put(cur, space, blank);
+        tight = generic[i] && cur == "<"
+            || cur == "-"
+                && !(word(prev) && !matches!(prev, "return" | "break" | "in")
+                    || matches!(prev, ")" | "}" | "]" | "?"));
+        if generic[i] {
+            if cur == "<" { angles += 1 } else { angles -= 1 }
+        }
+        if cur == "|" {
+            pipe = !pipe;
+            tight = pipe
+        }
+        if matches!(cur, "{" | "(" | "[") {
+            let gap = &s[p.end..spans.get(i + 1).map_or(s.len(), |p| p.start)];
+            let fields = matches!(t.get(i + 2), Some(&":" | &",")) && word(next);
+            let multi = gap.contains('\n') || cur == "{" && next != "}" && !fields;
+            if stack.len() >= 128 {
+                return Err("format nesting limit".into());
+            }
+            stack.push((cur, multi, prev == "#"));
+            if multi {
+                w.indent += 1;
+                w.newline = true
+            }
+        }
+        if cur == ";"
+            || cur == ","
+                && angles == 0
+                && stack.last().is_some_and(|&(_, multi, _)| multi)
+                && !pipe
+        {
+            w.newline = true;
+        }
+        if cur == "}" && stack.is_empty() && !matches!(next, ";" | ",") {
+            w.newline = true
+        }
+        prev = cur;
+        last = p.end;
+    }
+    if !stack.is_empty() {
+        return Err("unbalanced delimiter".into());
+    }
+    w.gap(&s[last..]);
+    if !w.out.is_empty() {
+        w.out.push('\n')
+    }
+    let after = tokens(&w.out)?;
+    if !t
+        .iter()
+        .copied()
+        .eq(after.iter().map(|p| &w.out[p.start..p.end]))
+    {
+        return Err("refusing a token-changing edit".into());
+    }
+    Ok(w.out)
+}
+
+fn update(path: &Path, check: bool) -> Result<bool, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("expected regular file".into());
+    }
+    let bytes = super::read(&path.to_owned()).map_err(|e| e.to_string())?;
+    let src = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    let result = format(src)?;
+    if result == src {
+        return Ok(false);
+    }
+    if !check {
+        let tmp = path.with_extension(format!("tyl.{}.tmp", std::process::id()));
+        let mut file = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+        let write = || -> std::io::Result<()> {
+            file.write_all(result.as_bytes())?;
+            file.set_permissions(meta.permissions())?;
+            file.sync_all()?;
+            drop(file);
+            if super::read(&path.to_owned())? != bytes {
+                return Err(std::io::Error::other("source changed"));
+            }
+            fs::rename(&tmp, path)
+        };
+        if let Err(e) = write() {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+    }
+    Ok(true)
+}
+pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let mut check = false;
+    let mut paths = Vec::<PathBuf>::new();
+    for arg in args {
+        if arg == "--check" && !check {
+            check = true
+        } else if arg.to_string_lossy().starts_with('-') {
+            eprintln!("E400 usage: tyle fmt [--check] [PATH ...]");
+            return ExitCode::from(3);
+        } else {
+            paths.push(arg.into())
+        }
+    }
+    if paths.is_empty() {
+        paths.push(".".into())
+    }
+    let mut files = std::collections::BTreeSet::new();
+    let mut failed = false;
+    for path in paths {
+        if path.is_dir() {
+            let entries = fs::read_dir(&path)
+                .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>());
+            match entries {
+                Ok(items) => files.extend(
+                    items
+                        .into_iter()
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().is_some_and(|e| e == "tyl")),
+                ),
+                Err(e) => {
+                    eprintln!("{}: E003 {e}", path.display());
+                    failed = true
+                }
+            }
+        } else {
+            files.insert(path);
+        }
+    }
+    for path in files {
+        match update(&path, check) {
+            Ok(true) => {
+                println!("{}", path.display());
+                failed |= check;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("{}: E404 {e}", path.display());
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

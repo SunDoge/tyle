@@ -1,0 +1,24 @@
+// Pure validation of an already constructed GUI value.
+struct Settings {
+    volume: i64,
+    muted: bool,
+}
+
+#[pure]
+fn validate(kind: Type<Settings>, data: Settings) -> Result<Settings, str> {
+    if data.volume < 1 {
+        return Result<Settings, str>::Err("volume must be at least 1");
+    }
+    if 10 < data.volume {
+        return Result<Settings, str>::Err("volume must be at most 10");
+    }
+    Result<Settings, str>::Ok(data)
+}
+
+fn main() -> str {
+    let settings = Settings { volume: 11, muted: false };
+    match validate(Settings, settings) {
+        Result<Settings, str>::Ok(s) => "volume = ${s.volume}",
+        Result<Settings, str>::Err(message) => message,
+    }
+}

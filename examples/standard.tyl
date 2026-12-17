@@ -1,0 +1,19 @@
+#[pure]
+fn valid_port(port: i64) -> bool {
+    if port < 1 { return false; }
+    port < 65536
+}
+
+struct Server {
+    #[json(rename = "hostName", default = "localhost")]
+    host: str,
+    #[json(default = 443, validate = valid_port)]
+    port: i64,
+}
+
+fn main() -> str {
+    let servers = json::decode(Array<Server>, "[{}, {\"port\": 8080}]");
+    let urls = servers.unwrap_or(Array<Server>()).iter()
+        .map(|s| "${s.host}:${s.port}").collect();
+    urls.join(", ")
+}

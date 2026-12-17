@@ -1,0 +1,30 @@
+// Each loop owns a copy of its iterator state.
+interface Iterator<T> {
+    fn next(mut self) -> Option<T>;
+}
+
+struct Counter {
+    current: i64,
+    end: i64,
+}
+
+impl Counter {
+    fn next(mut self) -> Option<i64> {
+        if self.current < self.end {
+            let value = self.current;
+            self = Counter { current: value + 1, end: self.end };
+            return Option<i64>::Some(value);
+        }
+        Option<i64>::None
+    }
+}
+
+fn total(it: Iterator<i64>) -> i64 {
+    it.filter(|n| n != 3).take(4).sum()
+}
+
+fn main() -> i64 {
+    let mut counter = Counter { current: 0, end: 10 };
+    let _ = counter.next();
+    total(counter)
+}

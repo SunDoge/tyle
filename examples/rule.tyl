@@ -1,0 +1,11 @@
+struct CppInfo { include: str }
+fn build() -> Result<bool, str> {
+    let info = dep::get(CppInfo)?;
+    return Result<bool, str>::Ok(action("compile", info.include + "/input.cpp"));
+}
+fn main() -> bool {
+    return match build() {
+        .Ok(ok) => ok,
+        .Err(_) => false,
+    };
+}

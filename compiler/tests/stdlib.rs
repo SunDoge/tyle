@@ -1,0 +1,318 @@
+use tyle_compiler::compile;
+use tyle_vm::*;
+
+fn run(src: &str, fuel: u64) -> Result<String, Trap> {
+    let m = compile(src.as_bytes()).unwrap_or_else(|e| panic!("{e} in {src}"));
+    let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    let value = vm.call("main", &[], fuel).map_err(|e| e.trap)?;
+    Ok(vm.runtime.heap.as_str(value)?.to_owned())
+}
+
+#[test]
+fn interpolation_preserves_types_and_order() {
+    assert_eq!(
+        run(
+            r#"fn main()->str{
+        let n=9007199254740993;
+        let fps=12.345;
+        let color:u32=255;
+        "值=${n}, fps=${fps:.2}, color=${color:08x}, ${1+2}, ${true}, ${type_of(n)}"
+    }"#,
+            5000
+        )
+        .unwrap(),
+        "值=9007199254740993, fps=12.35, color=000000ff, 3, true, i64"
+    );
+    for s in [
+        "${}",
+        "${false:02x}",
+        "${1:.3}",
+        "${1:9999x}",
+        "${missing}",
+        "${42",
+    ] {
+        assert!(
+            compile(format!("fn main()->str{{\"{s}\"}}").as_bytes()).is_err(),
+            "{s}"
+        );
+    }
+}
+#[test]
+fn strings_and_arrays() {
+    assert_eq!(
+        run(
+            r#"fn main()->str{
+        let s="  一,A,ß  ".trim().replace(",",":").to_uppercase();
+        let xs=s.split(":");
+        let ys=xs.reverse().insert(1,"B").remove(2);
+        if s.contains("SS") {return ys.join("-");}
+        ""
+    }"#,
+            5000
+        )
+        .unwrap(),
+        "SS-B-一"
+    );
+    assert_eq!(
+        run(
+            r#"fn main()->str{
+        let xs=Array<i64>(3,2,5,1).sort().slice(1,3);
+        let m=Map<str,i64>().put("x",3).put("y",5).remove("x");
+        "${xs.get(0)} ${xs.contains(3)} ${m.contains_key("x")} ${m.values().get(0)}"
+    }"#,
+            5000
+        )
+        .unwrap(),
+        "2 true false 5"
+    );
+}
+#[test]
+fn math_and_endian_bytes() {
+    assert_eq!(
+        run(
+            r#"fn main()->str{
+        let n=math::clamp(math::abs(-42),1,40);
+        let b=b"abcd".write_u32_le(0,305419896);
+        "${n} ${math::sqrt(9.0)} ${b.read_u32_be(0):08x} ${b.slice(0,2).len()}"
+    }"#,
+            5000
+        )
+        .unwrap(),
+        "40 3 78563412 2"
+    );
+    assert_eq!(
+        run(r#"fn main()->str{let _=b"x".read_u32_le(0);""}"#, 100),
+        Err(Trap::Bounds)
+    );
+    assert_eq!(
+        run(
+            r#"fn main()->str{let _=math::abs(-9223372036854775808);""}"#,
+            100
+        ),
+        Err(Trap::Overflow)
+    );
+}
+
+#[test]
+fn combinators_only_invoke_selected_callback() {
+    assert_eq!(
+        run(
+            r#"fn main()->str{
+        let m=Map<str,i64>().put("a",20);
+        let x=m.entry("a").map(|x|x*2).and_then(|n|Option<i64>::Some(n+2));
+        let y=m.entry("b").map(|x|x/0).unwrap_or(7);
+        let r=Result<i64,str>::Err("oops").map(|x|x/0).map_err(|e|e.len());
+        let s=Result<i64,str>::Ok(42).and_then(|x|Result<str,str>::Ok(fmt::display(x)));
+        "${x.unwrap_or(0)} ${y} ${r.is_err()} ${s.unwrap_or("missing")}"
+    }"#,
+            10000
+        )
+        .unwrap(),
+        "42 7 true 42"
+    );
+}
+
+#[test]
+fn iterator_predicates_stop_before_traps_and_zip_stops_at_shorter_input() {
+    assert_eq!(
+        run(
+            r#"fn main()->str{
+        let xs=(0..12).filter(|x|x<10).skip(2).take(3).map(|x|x*2).collect();
+        let a=xs.iter().any(|x| 0 < 1/(6-x-1));
+        let b=(0..3).all(|x| 0 < 1/(x-1));
+        let found=(0..10).find(|x|3<x).unwrap_or(0);
+        let mut total=0;
+        for (x,y) in xs.iter().zip(Array<i64>(1,2)){total=total+x*y;}
+        "${a} ${b} ${found} ${total} ${(0..8).take(0).sum()}"
+    }"#,
+            10000
+        )
+        .unwrap(),
+        "true false 4 16 0"
+    );
+}
+
+#[test]
+fn json_round_trip_nested_values_and_exact_integers() {
+    let src = r#"
+        enum Tag { Idle, Count(i64), Pair(i64,bool), Named { count:i64 } }
+        struct Row { name:str, tags:Array<Tag>, extra:Option<i64>, meta:Map<str,u64> }
+        fn main()->str{
+            let row=Row{name:"a\"\n中",tags:Array<Tag>(Tag::Idle,Tag::Count(3),Tag::Pair(4,true),Tag::Named{count:5}),extra:Option<i64>::None,meta:Map<str,u64>().put("x",18446744073709551615)};
+            let text=json::encode(row).unwrap_or("bad");
+            let again=json::decode(Row,text).unwrap_or(row);
+            if json::decode(Row,text).is_err(){return "failed";}
+            json::encode(again).unwrap_or("bad")
+        }
+    "#;
+    let text = run(src, 10000).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"name":"a\"\n中","tags":["Idle",{"Count":3},{"Pair":[4,true]},{"Named":{"count":5}}],"extra":null,"meta":{"x":u64::MAX}})
+    );
+}
+
+#[test]
+fn json_rules_are_checked_even_on_defaults_and_nested_items() {
+    let example = include_str!("../../examples/standard.tyl");
+    assert_eq!(
+        run(example, 20000).unwrap(),
+        "localhost:443, localhost:8080"
+    );
+    for invalid in [
+        example.replace("8080", "0"),
+        example.replace("443", "65536"),
+        example.replace("8080", "null"),
+    ] {
+        assert_eq!(run(&invalid, 20000).unwrap(), "");
+    }
+    assert_eq!(
+        run(&example.replace("port < 65536", "port / 0 < 1"), 20000),
+        Err(Trap::DivisionByZero)
+    );
+    for invalid in [
+        example.replace("#[pure]", ""),
+        example.replace("validate = valid_port", "validate = missing"),
+        example.replace("443", "true"),
+        example.replace("hostName", "port"),
+        example.replace("443", "443, default=444"),
+    ] {
+        assert!(compile(invalid.as_bytes()).is_err(), "{invalid}");
+    }
+}
+#[test]
+fn rename_round_trips_and_validation_reports_the_wire_field() {
+    let src = r#"
+        #[pure] fn valid(x:i64)->bool {0<x}
+        struct Item { #[json(rename="id",validate=valid)] key:i64 }
+        fn main()->str {
+            let text=json::encode(Item{key:0}).unwrap_or("");
+            match json::decode(Item,text){
+                Result<Item,str>::Ok(_) => "unexpected",
+                Result<Item,str>::Err(e) => "${text} ${e}",
+            }
+        }"#;
+    assert_eq!(
+        run(src, 10000).unwrap(),
+        r#"{"id":0} validation failed at Item.id"#
+    );
+}
+
+#[test]
+fn cross_field_checks_work_without_json() {
+    let src = r#"
+    #[validate(ordered)]
+    struct Interval { start:i64, end:i64 }
+    #[pure] fn ordered(x:Interval)->bool { x.start < x.end }
+    fn main()->str {
+        let a=schema::validate(Interval{start:2,end:1});
+        let b=json::decode(Interval,"{\"start\":1,\"end\":2}");
+        "${a.is_err()} ${b.is_ok()}"
+    }"#;
+    assert_eq!(run(src, 5000).unwrap(), "true true");
+}
+
+#[test]
+fn pure_validation_can_return_a_domain_error_without_attributes_on_fields() {
+    let src = include_str!("../../examples/validate.tyl");
+    assert_eq!(run(src, 5000).unwrap(), "volume must be at most 10");
+    assert_eq!(
+        run(&src.replace("volume: 11", "volume: 1"), 5000).unwrap(),
+        "volume = 1"
+    );
+    assert!(
+        compile(
+            src.replace("validate(Settings, settings)", "validate(i64, settings)")
+                .as_bytes()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn tuple_json_roundtrip() {
+    let src = r#"struct Pair{items:(u8,bool)}
+        fn main()->str{
+            let pair=Pair{items:(255,true)};
+            let text=json::encode(pair).unwrap_or("bad");
+            let decoded=json::decode(Pair,text).unwrap_or(Pair{items:(0,false)});
+            "${decoded.items.0} ${decoded.items.1}"
+        }"#;
+    assert_eq!(run(src, 2000).unwrap(), "255 true");
+}
+
+#[test]
+fn generic_validation_ties_schema_and_data() {
+    let src = r#"
+        #[pure] fn validate<T>(kind:Type<T>,data:T)->Result<T,str>{
+            schema::validate(data)
+        }
+        #[pure] fn valid(x:i64)->bool{if x<1{return false;} x<11}
+        struct Settings{#[json(validate=valid)] volume:i64}
+        fn main()->str{
+            let bad=validate(Settings,Settings{volume:11});
+            let good=validate(Settings,Settings{volume:10});
+            "${bad.is_err()} ${good.is_ok()}"
+        }
+    "#;
+    assert_eq!(run(src, 5000).unwrap(), "true true");
+    assert!(
+        compile(
+            src.replace("validate(Settings,", "validate(bool,")
+                .as_bytes()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn validation_can_return_the_checked_type_or_an_error() {
+    let src = r#"
+        #[pure]
+        fn validate<T>(kind: Type<T>, data: T) -> Result<type, str> {
+            let _ = schema::validate(data)?;
+            Result<type, str>::Ok(kind)
+        }
+        #[pure] fn positive(v: i64) -> bool { 0 < v }
+        struct Settings { #[json(validate=positive)] volume: i64 }
+        fn main() -> str {
+            let good = validate(Settings, Settings { volume: 2 });
+            let bad = validate(Settings, Settings { volume: 0 });
+            "${good.unwrap_or(bool) == Settings} ${bad.is_err()}"
+        }
+    "#;
+    assert_eq!(run(src, 5000).unwrap(), "true true");
+    assert!(
+        compile(
+            src.replace("validate(Settings,", "validate(i64,")
+                .as_bytes()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn schema_builders_disappear_before_execution() {
+    let src = include_str!("../../examples/schema.tyl");
+    let m = compile(src.as_bytes()).unwrap();
+    let types = m.registry();
+    let user = types.lookup("User").unwrap();
+    assert_eq!(types.field(user, 0, 1).unwrap().1, Type::I64);
+    assert_eq!(
+        types.option_element(types.field(user, 0, 2).unwrap().1),
+        Some(Type::Str)
+    );
+    for name in ["with_field", "user_schema", "named_record"] {
+        assert!(m.function(name).is_none(), "{name}");
+    }
+    assert!(
+        compile(
+            src.replace("user.age == 37", "user.unknown == 37")
+                .as_bytes()
+        )
+        .is_err()
+    );
+}

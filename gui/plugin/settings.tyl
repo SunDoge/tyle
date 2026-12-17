@@ -1,0 +1,46 @@
+struct Settings {
+    volume: i64,
+    muted: bool,
+}
+
+struct Action {
+    title: str,
+    click: fn() -> Result<str, str>,
+}
+
+struct Panel {
+    heading: str,
+    readout: str,
+    actions: Array<Action>,
+}
+
+#[pure]
+fn update(volume: i64, muted: bool) -> Result<str, str> {
+    if volume < 0 { return Result<str, str>::Err("Minimum volume reached"); }
+    if 100 < volume { return Result<str, str>::Err("Maximum volume reached"); }
+    json::encode(Settings { volume: volume, muted: muted })
+}
+
+pub fn settings(config: str) -> Result<Panel, str> {
+    let current = json::decode(Settings, config)?;
+    let level = current.volume;
+    let muted = current.muted;
+    let readout = if muted { "Muted" } else { "${level}%" };
+    let less = Action {
+        title: "Lower",
+        click: [level, muted] || update(level - 5, muted),
+    };
+    let more = Action {
+        title: "Raise",
+        click: [level, muted] || update(level + 5, muted),
+    };
+    let toggle = Action {
+        title: if muted { "Unmute" } else { "Mute" },
+        click: [level, muted] || update(level, muted == false),
+    };
+    Result<Panel, str>::Ok(Panel {
+        heading: "Playback volume",
+        readout: readout,
+        actions: Array<Action>(less, more, toggle),
+    })
+}

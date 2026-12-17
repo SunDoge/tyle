@@ -1,0 +1,13 @@
+struct UI { width: i64 }
+
+#[trailing]
+fn window(title: str, #[noescape] body: fn(UI) -> i64) -> i64 {
+    return body(UI { width: 640 });
+}
+
+fn main() -> i64 {
+    let padding = 16;
+    return window("Settings") |ui| {
+        ui.width - padding * 2
+    };
+}

@@ -1,0 +1,16 @@
+[package]
+name = "tyle"
+version.workspace = true
+edition.workspace = true
+# Integration fixtures live at the workspace root and ship in the source archive.
+exclude = ["/examples", "/tests"]
+rust-version.workspace = true
+description = "Typed Rust bindings for embedding Tyle scripts"
+
+[lints]
+workspace = true
+
+[dependencies]
+tyle-compiler.workspace = true
+tyle-vm.workspace = true
+tyle-macros.workspace = true

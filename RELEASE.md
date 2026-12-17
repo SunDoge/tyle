@@ -1,0 +1,54 @@
+# Tyle 0.1.0 · 发布候选
+
+面向嵌入式规则、配置处理和插件开发的首个预览版。版本号为 0.1.0，尚未公开发布。此版本采用 Rust 2024，最低工具链声明为 Rust 1.100。验证平台为 Linux x86_64，rustc 1.100.1。
+
+## 快速体验
+
+解压对应平台的 CLI 包，在解压目录执行以下命令。默认二进制使用寄存器 VM。
+
+```sh
+./tyle --version
+./tyle run examples/quickstart.tyl
+./tyle test examples/quickstart.tyl
+./tyle run examples/project
+./tyle run --fuel 1 examples/sum.tyl
+```
+
+依次应显示版本、42、两项测试通过、42，最后一条以退出码 2 报 T001 OutOfFuel。CLI 不授予宿主导入，依赖宿主的示例应从源码工作区运行。
+
+## 源码约定
+
+[语言手册](LANGUAGE.md)记录 0.1.0 的语法。重点是静态类型、明确的求值顺序、可恢复错误与宿主 Trap 分离。本文列出默认交付面。
+
+- `fn`、`let mut`、`pub`、`impl`、结构化 `interface`。局部类型可推导，函数返回类型省略时为 void。无隐式数值转换或真值转换。
+- 定宽整数和浮点、不可变 UTF-8 文本、bytes、结构体、元组、封闭枚举和穷尽匹配。Option、Result、try、显式捕获闭包、迭代器和标记的尾随块。
+- `type` 同时用于类型值和静态类型声明。`#[pure]` 约束效果，静态类型声明要求编译期成功求值。可直接写 `type B = with_field(A, "y", i64);`。普通元组和函数类型别名不消耗类型求值次数。模块及局部 `const`，即使未使用也必须在编译期求值成功。
+- 宿主控制能力、堆、执行工作区、fuel 与任务驱动。defer 只登记同步 void 导入，每组最多 16 项，每项至多 4 个参数。
+- [项目](MODULES.md)使用 tyle.toml 和 Git 锁文件。[工具](TOOLING.md)包含 check、run、test、fmt 与单文件 LSP。默认 CLI 不包含 Wasm。
+
+## 兼容性和限制
+
+这是 0.x 源码基线。建议固定工具链与依赖版本。Rust 绑定、C ABI、内部 IR、计费细节和诊断文本仍可能调整。没有可加载的磁盘字节码。C/C++ 接口、Wasmi 后端和 Plico 示例各自独立验证。Wasm 后端不支持协作任务。完整 Schema DSL、运行时创建类型、增量 GC、调试器和性能分析器不属于本次发布。
+
+类型检查、验证器和 fuel 无法保证生产级隔离。宿主需控制外部操作和系统资源，编译 OOM、宿主崩溃与进程级超时未覆盖。恶意代码需要额外进程隔离。尚未完成独立安全审计、远程 Git 传输实测或 GUI 数小时稳定性测试。
+
+## 从源码验证
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo test --workspace --locked --all-features
+cargo test --workspace --locked --all-features --release
+./scripts/test-ffi.sh
+cargo test --locked --manifest-path gui/Cargo.toml
+RUNS=10000 ./scripts/fuzz.sh
+./scripts/release.sh
+(cd target/dist && sha256sum -c SHA256SUMS)
+```
+
+脚本针对 Linux、GNU tar、Python 3 和已缓存的 Rust 依赖。先制作源码归档，再解压构建本机 CLI，执行示例并生成校验和。源码包包含工作区级集成测试和示例，独立 crate 不附依赖上级目录的测试夹具。模糊测试还需要 nightly 与 cargo-fuzz。
+
+## 对外分发前
+
+维护者需确认项目许可证、第三方分发声明、发布渠道与仓库地址。公开发布 Rust 包前还需确认包名和账号权限。当前只生成本地候选包，没有创建版本标签、签名或上传制品。

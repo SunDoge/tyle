@@ -1,0 +1,8 @@
+// The Rust host supplies the Request declaration and the score import.
+fn evaluate(req: Request) -> i64 {
+    return score(req);
+}
+
+pub fn run(req: Request) -> i64 {
+    return evaluate(req);
+}

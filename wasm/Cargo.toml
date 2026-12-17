@@ -1,0 +1,19 @@
+[package]
+name = "tyle-wasm"
+version.workspace = true
+edition.workspace = true
+# Integration fixtures live at the workspace root and ship in the source archive.
+exclude = ["/examples", "/tests"]
+rust-version.workspace = true
+description = "Experimental Wasmi backend for Tyle"
+
+[lints]
+workspace = true
+
+[dependencies]
+tyle-vm.workspace = true
+wasmi = "1.1.0"
+wat = "1.244.0"
+
+[dev-dependencies]
+tyle-compiler.workspace = true

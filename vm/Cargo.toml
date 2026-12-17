@@ -1,0 +1,17 @@
+[package]
+name = "tyle-vm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Verified register interpreter for Tyle"
+
+[lints]
+workspace = true
+
+[dependencies]
+snafu.workspace = true
+arrayvec = "0.7.6"
+stack-allocator = "0.3.0"
+
+[dev-dependencies]
+stats_alloc = "0.1.10"

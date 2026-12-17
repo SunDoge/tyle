@@ -1,0 +1,66 @@
+// The layout is built once, during compilation.
+struct Empty {}
+
+#[pure]
+fn named_record(base: type) -> type {
+    with_field(base, "name", str)
+}
+
+#[pure]
+fn user_schema() -> type {
+    let named = named_record(Empty);
+    let aged = with_field(named, "age", i64);
+    with_field(aged, "bio", Option<str>)
+}
+
+type User = user_schema();
+
+#[pure]
+fn validate(user: User) -> Result<User, str> {
+    let length = user.name.chars().take(33).map(|c| 1).sum();
+    if length < 2 {
+        return Result<User, str>::Err("name too short");
+    }
+    if 32 < length {
+        return Result<User, str>::Err("name too long");
+    }
+    if user.age < 18 {
+        return Result<User, str>::Err("age below 18");
+    }
+    if 120 < user.age {
+        return Result<User, str>::Err("age above 120");
+    }
+    Result<User, str>::Ok(user)
+}
+
+fn parse(text: str) -> Result<User, str> {
+    validate(json::decode(User, text)?)
+}
+
+#[test]
+fn valid() -> bool {
+    match parse("{\"name\":\"Ada\",\"age\":37}") {
+        .Ok(user) => user.age == 37,
+        .Err(_) => false,
+    }
+}
+
+#[test]
+fn too_young() -> bool {
+    parse("{\"name\":\"Ada\",\"age\":17}").is_err()
+}
+
+#[test]
+fn unicode_name() -> bool {
+    parse("{\"name\":\"用户\",\"age\":18}").is_ok()
+}
+
+#[test]
+fn short_name() -> bool {
+    parse("{\"name\":\"李\",\"age\":18}").is_err()
+}
+
+#[test]
+fn wrong_type() -> bool {
+    parse("{\"name\":\"Ada\",\"age\":\"37\"}").is_err()
+}

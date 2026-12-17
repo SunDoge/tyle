@@ -1,0 +1,10 @@
+fn double(n: i64) -> i64 {
+    yield n;
+    return n * 2;
+}
+
+fn main() -> i64 {
+    let first = double(10);
+    yield;
+    return double(first + 1);
+}

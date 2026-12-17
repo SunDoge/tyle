@@ -1,0 +1,16 @@
+#[pure]
+fn select(flag: bool, a: type, b: type) -> type {
+    if flag {
+        return a;
+    }
+    return b;
+}
+
+const WIDE = true;
+type Scalar = select(WIDE, i64, bool);
+const BASE: Scalar = 6 * 7;
+
+fn main() -> Scalar {
+    const ANSWER = BASE;
+    ANSWER
+}

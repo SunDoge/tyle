@@ -1,0 +1,339 @@
+//! Rust bindings generate ordinary Tyle declarations and explicit grants.
+use proc_macro::TokenStream;
+use proc_macro2::TokenStream as Tokens;
+use quote::{format_ident, quote};
+use syn::{
+    Data, DeriveInput, Fields, FnArg, Item, ReturnType, Signature, TraitItem, parse_macro_input,
+};
+
+#[proc_macro_derive(Tyle)]
+pub fn derive(input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as DeriveInput);
+    expand_derive(item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
+    let name = &item.ident;
+    if !item.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            item.generics,
+            "derive requires a concrete Rust type",
+        ));
+    }
+    let is_enum = matches!(item.data, Data::Enum(_));
+    let cases = match item.data {
+        Data::Struct(s) if matches!(s.fields, Fields::Named(_)) => vec![(name.clone(), s.fields)],
+        Data::Enum(e) => e
+            .variants
+            .into_iter()
+            .map(|v| (v.ident, v.fields))
+            .collect(),
+        _ => {
+            return Err(syn::Error::new_spanned(
+                name,
+                "expected a named-field struct or enum",
+            ));
+        }
+    };
+    let mut writes = vec![];
+    let mut reads = vec![];
+    let mut declarations = vec![];
+    let mut checks = vec![];
+    let count = cases.len();
+    for (tag, (variant, fields)) in cases.into_iter().enumerate() {
+        let path = if is_enum {
+            quote!(Self::#variant)
+        } else {
+            quote!(Self)
+        };
+        let (open, close, shape) = match fields {
+            Fields::Named(_) => ("{", "}", quote!(Named)),
+            Fields::Unnamed(_) => ("(", ")", quote!(Tuple)),
+            Fields::Unit => ("", "", quote!(Unit)),
+        };
+        let mut names = vec![];
+        let mut values = vec![];
+        let mut decls = vec![];
+        let mut ids = vec![];
+        let mut metadata = vec![];
+        let n = fields.len();
+        for (i, field) in fields.iter().enumerate() {
+            let id = format_ident!("value_{}", i);
+            let ty = &field.ty;
+            let key = field
+                .ident
+                .as_ref()
+                .map_or_else(|| i.to_string(), ToString::to_string);
+            let prefix = if field.ident.is_some() {
+                format!("{key}:")
+            } else {
+                String::new()
+            };
+            let member = field.ident.as_ref().map(|ident| quote!(#ident:));
+            names.push(quote!(#member #id));
+            values.push(quote!(#member input.field::<#ty>(#i)?));
+            ids.push(id);
+            decls.push(quote!(
+                format!("{}{}",#prefix,<#ty as ::tyle::Tyle>::name())
+            ));
+            metadata.push(quote!{
+                if case.fields[#i].0!=#key || case.fields[#i].1!=<#ty as ::tyle::Tyle>::ty(types)? {return Err(::tyle::Trap::SignatureMismatch);}
+            });
+        }
+        let construct = |xs: &[Tokens]| match fields {
+            Fields::Named(_) => quote!(#path {#(#xs),*}),
+            Fields::Unnamed(_) => quote!(#path (#(#xs),*)),
+            Fields::Unit => quote!(#path),
+        };
+        let pattern = construct(&names);
+        let body = construct(&values);
+        writes.push(quote!(#pattern=>{
+            let values=[#(::tyle::Tyle::write(#ids,module,heap)?),*];
+            heap.pack(module.registry(),ty,#tag,&values)
+        }));
+        reads.push(quote!(#tag=>Ok(#body)));
+        checks.push(quote!{
+            let case=&cases[#tag];
+            if case.name!=stringify!(#variant)||case.shape!=::tyle::vm::Shape::#shape||case.fields.len()!=#n{return Err(::tyle::Trap::SignatureMismatch)}
+            #(#metadata)*
+        });
+        declarations.push(quote!({
+            let fields:[String;#n]=[#(#decls),*];
+            format!("{}{}{}{}",stringify!(#variant),#open,fields.join(","),#close)
+        }));
+    }
+    let declaration = if is_enum {
+        quote!(format!(
+            "enum {} {{ {} }}",
+            stringify!(#name),
+            cases.join(",")
+        ))
+    } else {
+        quote!(format!("struct {}", cases[0]))
+    };
+    let kind = if is_enum {
+        quote!(Enum)
+    } else {
+        quote!(Struct)
+    };
+    Ok(quote! {
+        impl ::tyle::Tyle for #name {
+            fn name()->String{stringify!(#name).into()}
+            fn declaration()->String{let cases:[String;#count]=[#(#declarations),*]; #declaration}
+            fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
+                let _guard=::tyle::SchemaGuard::enter::<Self>()?;
+                let ty=types.lookup(stringify!(#name)).ok_or(::tyle::Trap::SignatureMismatch)?;
+                let desc=types.descriptor(ty).ok_or(::tyle::Trap::SignatureMismatch)?;
+                let cases=desc.variants();
+                if !matches!(desc.kind,::tyle::Kind::#kind(_))||cases.len()!=#count{return Err(::tyle::Trap::SignatureMismatch)}
+                #(#checks)*
+                Ok(ty)
+            }
+            fn write(self,module:&::tyle::Module,heap:&mut ::tyle::Heap)->::std::result::Result<::tyle::Value,::tyle::Trap>{
+                let ty=<Self as ::tyle::Tyle>::ty(module.registry())?;
+                match self {#(#writes),*}
+            }
+        }
+        impl<'h> ::tyle::Read<'h> for #name{
+            fn read(input: ::tyle::Input<'h>)->::std::result::Result<Self,::tyle::Trap>{
+                input.expect::<Self>()?;
+                match input.tag()? {#(#reads,)*_=>Err(::tyle::Trap::InvalidVariant)}
+            }
+        }
+    })
+}
+
+#[proc_macro_attribute]
+pub fn export(attr: TokenStream, input: TokenStream) -> TokenStream {
+    let trailing = attr.to_string() == "trailing";
+    if !attr.is_empty() && !trailing {
+        return syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "expected export or export(trailing)",
+        )
+        .into_compile_error()
+        .into();
+    }
+    let item = parse_macro_input!(input as Item);
+    let generated = match &item {
+        Item::Fn(f) if !trailing || f.sig.asyncness.is_none() => function(&f.sig, &f.vis, trailing),
+        Item::Trait(t) if !trailing => interface(t),
+        _ => Err(syn::Error::new_spanned(&item, "expected function or trait")),
+    }
+    .unwrap_or_else(syn::Error::into_compile_error);
+    quote!(#item #generated).into()
+}
+
+struct Params<'a> {
+    args: Vec<&'a syn::Type>,
+    ret: syn::Type,
+    names: Vec<String>,
+}
+fn params(sig: &Signature, method: bool) -> syn::Result<Params<'_>> {
+    let bad = || {
+        syn::Error::new_spanned(
+            sig,
+            "expected a concrete safe function, or a synchronous &self method",
+        )
+    };
+    if !sig.generics.params.is_empty()
+        || sig.unsafety.is_some()
+        || sig.variadic.is_some()
+        || method && sig.asyncness.is_some()
+    {
+        return Err(bad());
+    }
+    let ret = match &sig.output {
+        ReturnType::Type(_, ty) => (**ty).clone(),
+        ReturnType::Default => syn::parse_quote!(()),
+    };
+    let mut inputs = sig.inputs.iter();
+    if method
+        && !matches!(inputs.next(),Some(FnArg::Receiver(r)) if r.reference.is_some()&&r.mutability.is_none())
+    {
+        return Err(bad());
+    }
+    let mut args = vec![];
+    let mut names = vec![];
+    for (i, arg) in inputs.enumerate() {
+        let FnArg::Typed(arg) = arg else {
+            return Err(bad());
+        };
+        args.push(&*arg.ty);
+        names.push(format!("arg{i}"));
+    }
+    Ok(Params { args, ret, names })
+}
+// A reference may point into the borrowed receiver or an input arena.
+// End the shared borrow before writing the result back into the heap.
+fn write_output(ret: &syn::Type) -> Tokens {
+    if let syn::Type::Reference(r) = ret {
+        if matches!(&*r.elem, syn::Type::Slice(_)) {
+            return quote!({
+                let owned = result.to_vec();
+                heap.bytes(&owned)
+            });
+        }
+        return quote!({
+            let owned = result.to_owned();
+            ::tyle::Tyle::write(owned, &module, heap)
+        });
+    }
+    quote!(::tyle::Tyle::write(result, &module, heap))
+}
+fn function(sig: &Signature, vis: &syn::Visibility, trailing: bool) -> syn::Result<Tokens> {
+    let Params { args, ret, names } = params(sig, false)?;
+    let name = &sig.ident;
+    let write = write_output(&ret);
+    let n = args.len();
+    let indices = 0..n;
+    let call = quote!(super::#name(#(<#args as ::tyle::Read>::read(::tyle::Input::new(&module,heap,args[#indices]))?),*));
+    let (marker, grant) = if sig.asyncness.is_some() {
+        (
+            "#[suspend] ",
+            quote! {
+                runtime.grant_suspend(stringify!(#name),&params,out,cost,move |heap,args,_|{
+                    let future=#call;
+                    let module=module.clone();
+                    Ok(::tyle::vm::HostResult::Future(Box::pin(async move{
+                        let result=future.await;
+                        let resolve: ::tyle::vm::Resolve=Box::new(move |heap|::tyle::Tyle::write(result,&module,heap));
+                        resolve
+                    })))
+                });
+            },
+        )
+    } else {
+        (
+            if trailing { "#[trailing] " } else { "" },
+            quote! {
+                runtime.grant(stringify!(#name),&params,out,cost,move |heap,args|{
+                    let result=#call;
+                    #write
+                });
+            },
+        )
+    };
+    Ok(quote! {
+        #vis mod #name {
+            #[allow(unused_imports)]
+            use super::*;
+            pub fn declaration()->String{
+                let args:[String;#n]=[#(format!("{}:{}",#names,<#args as ::tyle::Tyle>::name())),*];
+                format!("{}import fn {}({})->{};",#marker,stringify!(#name),args.join(","),<#ret as ::tyle::Tyle>::name())
+            }
+            pub fn grant(module:&::tyle::Module,runtime:&mut ::tyle::Runtime,cost:u64)->::std::result::Result<(),::tyle::Trap>{
+                let module=module.clone();
+                let params=[#(<#args as ::tyle::Tyle>::ty(module.registry())?),*];
+                let out=<#ret as ::tyle::Tyle>::ty(module.registry())?;
+                runtime.bind_registry(module.registry())?;
+                #grant
+                Ok(())
+            }
+        }
+    })
+}
+fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
+    let name = &item.ident;
+    let vis = &item.vis;
+    if !item.generics.params.is_empty() || item.supertraits.iter().any(|bound| !matches!(bound,syn::TypeParamBound::Trait(t) if t.path.is_ident("Send")||t.path.is_ident("Sync"))) {
+        return Err(syn::Error::new_spanned(
+            name,
+            "only concrete traits with optional Send and Sync bounds are supported",
+        ));
+    }
+    let binding = format_ident!("{}Binding", name);
+    let marker = format!("Rust{name}");
+    let adapter = format!("{name}Adapter");
+    let ptr = format!("ptr<{marker}>");
+    let mut methods = vec![];
+    let mut grants = vec![];
+    for member in &item.items {
+        let TraitItem::Fn(f) = member else {
+            return Err(syn::Error::new_spanned(member, "only methods can be bound"));
+        };
+        let Params { args, ret, names } = params(&f.sig, true)?;
+        let method = &f.sig.ident;
+        let import = format!("host_{name}_{method}");
+        let indices = 1..=args.len();
+        let write = write_output(&ret);
+        methods.push(quote!{
+            let mut params=String::new();
+            let mut inputs=String::new();
+            #(params.push_str(&format!(",{}:{}",#names,<#args as ::tyle::Tyle>::name()));inputs.push_str(concat!(",",#names));)*
+            let ret=<#ret as ::tyle::Tyle>::name();
+            api.push_str(&format!("fn {}(self{})->{};", stringify!(#method),params,ret));
+            imports.push_str(&format!("import fn {}(obj:{}{})->{};",#import,#ptr,params,ret));
+            body.push_str(&format!("fn {}(self{})->{} {{ return {}(self.handle{}); }}",stringify!(#method),params,ret,#import,inputs));
+        });
+        grants.push(quote!{{
+            let module=module.clone();
+            let params=[binding.ty(),#(<#args as ::tyle::Tyle>::ty(module.registry())?),*];
+            let out=<#ret as ::tyle::Tyle>::ty(module.registry())?;
+            runtime.grant(#import,&params,out,cost,move |heap,args|{
+                let receiver=binding.get(heap,args[0])?;
+                let result=receiver.#method(#(<#args as ::tyle::Read>::read(::tyle::Input::new(&module,heap,args[#indices]))?),*);
+                 #write
+            });
+        }});
+    }
+    Ok(quote! {
+        #vis struct #binding;
+        impl #binding{
+            pub fn declaration()->String{
+                let mut api=String::new();
+                let mut imports=String::new();
+                let mut body=String::new();
+                #(#methods)*
+                format!("opaque {}; {} interface {} {{ {} }} struct {} {{handle:{}}} impl {} {{ {} }}",#marker,imports,stringify!(#name),api,#adapter,#ptr,#adapter,body)
+            }
+            pub fn grant(module:&::tyle::Module,runtime:&mut ::tyle::Runtime,cost:u64)->::std::result::Result<::tyle::HostPtr<Box<dyn #name+Send+Sync>>,::tyle::Trap>{
+                let binding=::tyle::HostPtr::<Box<dyn #name+Send+Sync>>::bind(module.registry(),#ptr)?;
+                runtime.bind_registry(module.registry())?;
+                #(#grants)*
+                Ok(binding)
+            }
+        }
+    })
+}

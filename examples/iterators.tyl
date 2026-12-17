@@ -1,0 +1,19 @@
+#[pure]
+fn positive(x: i64) -> bool { return 0 < x; }
+#[pure]
+fn square(x: i64) -> i64 { return x * x; }
+
+fn main() -> i64 {
+    let xs = Array<i64>(-2, 1, 2, 3);
+    let mut total = xs.iter()
+        .filter(positive)
+        .map(square)
+        .fold(0, |acc, x| acc + x);
+    for i in 0..4 {
+        total = total + i;
+    }
+    for (index, value) in xs.iter().rev().enumerate() {
+        total = total + index * value;
+    }
+    return total;
+}

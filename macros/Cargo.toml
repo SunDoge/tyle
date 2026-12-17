@@ -1,0 +1,17 @@
+[package]
+name = "tyle-macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Derive and export macros for Tyle Rust bindings"
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"

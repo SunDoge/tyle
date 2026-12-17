@@ -1,0 +1,189 @@
+use std::collections::BTreeMap;
+use tyle_compiler::{Loader, Project};
+use tyle_vm::*;
+
+#[derive(Default)]
+struct Files(BTreeMap<String, Vec<(String, Vec<u8>)>>);
+impl Files {
+    fn add(&mut self, package: &str, name: &str, source: &str) {
+        self.0
+            .entry(package.into())
+            .or_default()
+            .push((format!("{package}/{name}.tyl"), source.as_bytes().into()));
+    }
+}
+impl Loader for Files {
+    fn load(&mut self, id: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+        self.0
+            .remove(id)
+            .ok_or_else(|| format!("missing package {id}"))
+    }
+    fn resolve(&mut self, _: &str, path: &[&str]) -> Result<String, String> {
+        Ok(path.join("/"))
+    }
+}
+#[test]
+fn identity_transitive_imports_and_per_file_aliases() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        "use local::window as ui; fn main()->i64{ui::scale(width())}",
+    );
+    files.add(
+        "local",
+        "helper",
+        "use local::base as ui; fn width()->ui::Size{ui::Size{value:21}}",
+    );
+    files.add(
+        "local/window",
+        "lib",
+        "use local::base; pub fn scale(size:base::Size)->i64{twice(size.value)}",
+    );
+    files.add("local/window", "helper", "fn twice(x:i64)->i64{x*2}");
+    files.add("local/base", "lib", "pub struct Size{pub value:i64}");
+    let mut project = Project::default();
+    let module = project.compile("local", &mut files, true).unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
+}
+#[test]
+fn invalid_projects() {
+    for (root, lib) in [
+        (
+            "use local::lib; fn main()->i64{lib::hidden()}",
+            "fn hidden()->i64{1}",
+        ),
+        ("use local::lib; fn main()->i64{0}", "use local;"),
+        (
+            "use local::lib; fn main()->i64{0}",
+            "struct S{} pub fn leak()->S{S{}}",
+        ),
+        (
+            "use local::lib; fn main()->i64{lib::S{x:1}.x}",
+            "pub struct S{x:i64}",
+        ),
+        (
+            "use local::lib; fn main()->i64{lib::get_value()}",
+            "pub fn get_value()->i64{main()}",
+        ),
+        ("use local::lib; use local::lib; fn main()->i64{0}", ""),
+        ("use local::lib; fn lib(){} fn main()->i64{0}", ""),
+    ] {
+        let mut files = Files::default();
+        files.add("local", "main", root);
+        files.add("local/lib", "lib", lib);
+        assert!(
+            Project::default()
+                .compile("local", &mut files, true)
+                .is_err(),
+            "{root} {lib}"
+        );
+    }
+}
+#[test]
+fn diagnostic_spans_are_byte_offsets_in_original_file() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        "use local::lib; fn main()->i64{lib::answer()}",
+    );
+    let src = "// 🦀\npub fn answer()->i64{missing}";
+    files.add("local/lib", "answer", src);
+    let mut p = Project::default();
+    let e = p.compile("local", &mut files, true).unwrap_err();
+    let (file, bytes, span) = p.locate(e.span).unwrap();
+    assert_eq!(file, "local/lib/answer.tyl");
+    assert_eq!(&bytes[span.start..span.end], b"missing");
+}
+
+#[test]
+fn public_methods_can_use_private_state_but_cannot_expose_private_types() {
+    let lib = "struct Inner{v:i64} pub struct S{inner:Inner}
+        pub fn make()->S{S{inner:Inner{v:17}}}
+        impl S{pub fn read(self)->i64{self.inner.v} fn secret(self)->i64{1}}";
+    for (code, source, ok) in [
+        ("lib::make().read()", lib.to_string(), true),
+        ("lib::make().secret()", lib.to_string(), false),
+        ("lib::make().inner.v", lib.to_string(), false),
+        (
+            "1",
+            lib.replace(
+                "pub fn read(self)->i64{self.inner.v}",
+                "pub fn read(self)->Inner{self.inner}",
+            ),
+            false,
+        ),
+    ] {
+        let mut files = Files::default();
+        files.add(
+            "local",
+            "main",
+            &format!("use local::lib;fn main()->i64{{{code}}}"),
+        );
+        files.add("local/lib", "lib", &source);
+        let result = Project::default().compile("local", &mut files, true);
+        assert_eq!(result.is_ok(), ok, "{result:?}");
+    }
+}
+#[test]
+fn libraries_do_not_grant_imports_and_aliases_stay_local() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        "use local::lib; pub fn run()->i64{lib::answer()}",
+    );
+    files.add(
+        "local/lib",
+        "lib",
+        "import fn external()->i64; pub fn answer()->i64{external()}",
+    );
+    let module = Project::default()
+        .compile("local", &mut files, false)
+        .unwrap();
+    assert_eq!(
+        Runtime::default().check_links(&module).unwrap_err().trap,
+        Trap::PermissionDenied
+    );
+    let mut files = Files::default();
+    files.add("local", "main", "use local::lib; fn main()->i64{answer()}");
+    files.add("local", "helper", "fn answer()->i64{lib::value()}");
+    files.add("local/lib", "lib", "pub fn value()->i64{1}");
+    assert!(
+        Project::default()
+            .compile("local", &mut files, true)
+            .is_err()
+    );
+}
+
+#[test]
+fn constant_visibility() {
+    for (decl, ok) in [
+        ("pub const VALUE:i64=41;", true),
+        ("const VALUE=41;", false),
+    ] {
+        let mut files = Files::default();
+        files.add(
+            "local",
+            "main",
+            "use local::lib; const N=lib::VALUE+1;fn main()->i64{N}",
+        );
+        files.add("local/lib", "lib", decl);
+        let result = Project::default().compile("local", &mut files, true);
+        if ok {
+            let module = result.unwrap();
+            let mut slots = [Slot::default(); 16];
+            let mut frames = [Frame::default(); 2];
+            assert_eq!(
+                Vm::new(&module, &mut slots, &mut frames).call("main", &[], 10),
+                Ok(Value::I64(42))
+            );
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

@@ -1,0 +1,19 @@
+struct User {
+    name: str,
+    age: Option<u8>,
+}
+
+fn main() -> str {
+    let greeting = try {
+        let user = json::decode(User, "{\"name\":\"Ada\"}")?;
+        let age = match user.age {
+            .Some(_) => "known",
+            .None => "unknown",
+        };
+        user.name + ": " + age
+    };
+    return match greeting {
+        .Ok(text) => text,
+        .Err(reason) => reason,
+    };
+}

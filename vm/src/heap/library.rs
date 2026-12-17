@@ -1,0 +1,641 @@
+//! Standard operations share one signature checker for compiled and forged IR.
+use super::*;
+use std::fmt::Write;
+
+#[derive(Debug, Clone, Copy)]
+pub enum Format {
+    Display,
+    Debug,
+    Fixed(u8),
+    Hex(u8),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Math {
+    Abs,
+    Min,
+    Max,
+    Clamp,
+    Sqrt,
+    Sin,
+    Cos,
+    Floor,
+    Ceil,
+    Round,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Library {
+    Math(Math),
+    Format(Format),
+    Pieces,
+    Trim,
+    Upper,
+    Lower,
+    Split(Type),
+    Join,
+    Replace,
+    Find,
+    Contains,
+    StartsWith,
+    EndsWith,
+    Slice,
+    Reverse,
+    Sort,
+    Remove,
+    Insert,
+    ContainsKey,
+    Values(Type),
+    Entry(Type),
+    Read(Type, bool),
+    Write(Type, bool),
+}
+
+fn kind(types: &Registry, t: Type) -> Option<&Kind> {
+    types.descriptor(t).map(|d| &d.kind)
+}
+
+impl Library {
+    pub(crate) fn signature(self, types: &Registry, args: &[Type]) -> Option<Type> {
+        use Library::*;
+        use Type::{Bool, Bytes, I64, Str};
+        let &t = args.first()?;
+        let array = |out, element| matches!(kind(types,out),Some(Kind::Array(e)) if *e==element);
+        match (self, args) {
+            (Math(m), _) if m.accepts(args) => Some(t),
+            (Format(f), [_]) if f.accepts(t) => Some(Str),
+            (Pieces, _) if args.iter().all(|a| *a == Str) => Some(Str),
+            (Trim | Upper | Lower, [Str]) | (Replace, [Str, Str, Str]) => Some(Str),
+            (Split(out), [Str, Str]) if array(out, Str) => Some(out),
+            (Join, [_, Str]) if array(t, Str) => Some(Str),
+            (Find, [Str, Str] | [Bytes, Bytes]) => Some(I64),
+            (StartsWith | EndsWith | Contains, [Str, Str] | [Bytes, Bytes]) => Some(Bool),
+            (Slice, [_, I64, I64])
+                if matches!(t, Str | Bytes) || matches!(kind(types, t), Some(Kind::Array(_))) =>
+            {
+                Some(t)
+            }
+            (Reverse, [_]) if matches!(kind(types, t), Some(Kind::Array(_))) => Some(t),
+            (Sort, [_]) if matches!(kind(types,t),Some(Kind::Array(e)) if e.is_numeric()||matches!(e,Str|Bool)) => {
+                Some(t)
+            }
+            (Contains, [_, e])
+                if array(t, *e)
+                    && (e.is_numeric()
+                        || matches!(e, Bool | Str | Bytes | Type::Type | Type::Atom)) =>
+            {
+                Some(Bool)
+            }
+            (Remove, [_, I64]) if matches!(kind(types, t), Some(Kind::Array(_))) => Some(t),
+            (Insert, [_, I64, e]) if array(t, *e) => Some(t),
+            (Remove | ContainsKey | Entry(_), [_, k]) => match kind(types, t)? {
+                Kind::Map(key, val) if k == key => match self {
+                    Remove => Some(t),
+                    ContainsKey => Some(Bool),
+                    Entry(out) if types.option_element(out) == Some(*val) => Some(out),
+                    _ => None,
+                },
+                _ => None,
+            },
+            (Values(out), [_]) if matches!(kind(types,t),Some(Kind::Map(_,e)) if array(out,*e)) => {
+                Some(out)
+            }
+            (Read(elem, _), [Bytes, I64]) if elem.is_integer() => Some(elem),
+            (Write(elem, _), [Bytes, I64, v]) if elem == *v && elem.is_integer() => Some(Bytes),
+            _ => None,
+        }
+    }
+}
+impl Math {
+    fn accepts(self, args: &[Type]) -> bool {
+        let n = match self {
+            Self::Min | Self::Max => 2,
+            Self::Clamp => 3,
+            _ => 1,
+        };
+        args.len() == n
+            && args.iter().all(|&t| t == args[0])
+            && match self {
+                Self::Min | Self::Max | Self::Clamp | Self::Abs => args[0].is_numeric(),
+                _ => matches!(args[0], Type::F32 | Type::F64),
+            }
+    }
+    fn apply(self, args: &[Value]) -> Result<Value, Trap> {
+        use Math::*;
+        macro_rules! float {
+            ($ty:ident,$x:expr) => {{
+                let get = |i: usize| {
+                    if let Value::$ty(v) = args[i] {
+                        v
+                    } else {
+                        unreachable!()
+                    }
+                };
+                Value::$ty(match self {
+                    Abs => $x.abs(),
+                    Sqrt => $x.sqrt(),
+                    Sin => $x.sin(),
+                    Cos => $x.cos(),
+                    Floor => $x.floor(),
+                    Ceil => $x.ceil(),
+                    Round => $x.round(),
+                    Min => $x.min(get(1)),
+                    Max => $x.max(get(1)),
+                    Clamp if get(1) <= get(2) => $x.clamp(get(1), get(2)),
+                    Clamp => return Err(Trap::Bounds),
+                })
+            }};
+        }
+        Ok(match args[0] {
+            Value::F32(x) => float!(F32, x),
+            Value::F64(x) => float!(F64, x),
+            v => {
+                let get = |i: usize| args[i].as_integer().unwrap();
+                let x = get(0);
+                let n = match self {
+                    Abs => x.abs(),
+                    Min => x.min(get(1)),
+                    Max => x.max(get(1)),
+                    Clamp if get(1) <= get(2) => x.clamp(get(1), get(2)),
+                    _ => return Err(Trap::Bounds),
+                };
+                v.ty().integer(n).ok_or(Trap::Overflow)?
+            }
+        })
+    }
+}
+
+impl Format {
+    fn accepts(self, t: Type) -> bool {
+        match self {
+            Self::Hex(n) => n <= 64 && t.is_integer(),
+            Self::Fixed(n) => n <= 32 && matches!(t, Type::F32 | Type::F64),
+            Self::Display | Self::Debug => {
+                t.is_numeric() || matches!(t, Type::Str | Type::Bool | Type::Type | Type::Atom)
+            }
+        }
+    }
+}
+
+pub(super) fn charge(fuel: &mut u64, n: usize) -> Result<(), Trap> {
+    *fuel = fuel.checked_sub(n as u64).ok_or(Trap::OutOfFuel)?;
+    Ok(())
+}
+fn index(value: Value) -> Result<usize, Trap> {
+    usize::try_from(value.as_integer().ok_or(Trap::SignatureMismatch)?).map_err(|_| Trap::Bounds)
+}
+fn width(t: Type) -> usize {
+    match t {
+        Type::I8 | Type::U8 => 1,
+        Type::I16 | Type::U16 => 2,
+        Type::I32 | Type::U32 => 4,
+        _ => 8,
+    }
+}
+impl Heap<'_> {
+    fn formatted(
+        &mut self,
+        types: &Registry,
+        v: Value,
+        fmt: Format,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        if v.ty() == Type::Str && matches!(fmt, Format::Display) {
+            return Ok(v);
+        }
+        if matches!(v.ty(), Type::Str | Type::Atom) {
+            if matches!(fmt, Format::Debug) {
+                return self.debug_text(v, fuel);
+            }
+            return self.copy_bytes(Type::Str, &[v]);
+        }
+        if let Value::Type(t) = v {
+            charge(fuel, types.name(t).len())?;
+            return self.text(types.name(t));
+        }
+        let mut buf = arrayvec::ArrayString::<384>::new();
+        match (fmt, v) {
+            (Format::Hex(n), _) => {
+                let bits = v.number_bits().ok_or(Trap::SignatureMismatch)?
+                    & (u64::MAX >> (64 - 8 * width(v.ty())));
+                write!(buf, "{bits:0w$x}", w = n as usize)
+            }
+            (Format::Fixed(n), Value::F64(x)) => write!(buf, "{x:.p$}", p = n as usize),
+            (Format::Fixed(n), Value::F32(x)) => write!(buf, "{x:.p$}", p = n as usize),
+            (_, Value::F64(x)) => write!(buf, "{x}"),
+            (_, Value::F32(x)) => write!(buf, "{x}"),
+            (_, Value::Bool(x)) => write!(buf, "{x}"),
+            _ => write!(buf, "{}", v.as_integer().ok_or(Trap::SignatureMismatch)?),
+        }
+        .map_err(|_| Trap::HeapLimit)?;
+        charge(fuel, buf.len())?;
+        self.text(&buf)
+    }
+
+    pub(crate) fn library(
+        &mut self,
+        types: &Registry,
+        op: Library,
+        args: &[Value],
+        out: Type,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        use Library::*;
+        let v = args[0];
+        if matches!(op, Split(_) | Replace) {
+            charge(
+                fuel,
+                self.as_bytes(v)?
+                    .len()
+                    .saturating_mul(self.as_bytes(args[1])?.len()),
+            )?;
+        }
+        match op {
+            Math(m) => m.apply(args),
+            Format(f) => self.formatted(types, v, f, fuel),
+            Pieces => self.copy_bytes(out, args),
+            Split(_) => self.split_text(v, args[1], out),
+            Join | Upper | Lower | Trim | Replace => self.text_operation(op, args, fuel),
+            Slice if matches!(v.ty(), Type::Str | Type::Bytes) => {
+                let r = index(args[1])?..index(args[2])?;
+                if v.ty() == Type::Str && self.as_str(v)?.get(r.clone()).is_none() {
+                    return Err(Trap::Bounds);
+                }
+                self.copy_range(v, r)
+            }
+            Contains | Find | StartsWith | EndsWith
+                if matches!(v.ty(), Type::Str | Type::Bytes) =>
+            {
+                let a = self.as_bytes(v)?;
+                let b = self.as_bytes(args[1])?;
+                match op {
+                    StartsWith => Ok(Value::Bool(a.starts_with(b))),
+                    EndsWith => Ok(Value::Bool(a.ends_with(b))),
+                    _ => {
+                        let pos = if b.is_empty() {
+                            Some(0)
+                        } else if v.ty() == Type::Str {
+                            self.as_str(v)?.find(self.as_str(args[1])?)
+                        } else {
+                            charge(fuel, a.len().saturating_mul(b.len()))?;
+                            a.windows(b.len()).position(|w| w == b)
+                        };
+                        Ok(if matches!(op, Find) {
+                            Value::I64(pos.map_or(-1, |i| i as i64))
+                        } else {
+                            Value::Bool(pos.is_some())
+                        })
+                    }
+                }
+            }
+            Read(t, le) | Write(t, le) => {
+                let start = index(args[1])?;
+                let n = width(t);
+                let end = start.checked_add(n).ok_or(Trap::Bounds)?;
+                let input = self.as_bytes(v)?.get(start..end).ok_or(Trap::Bounds)?;
+                let mut buffer = [0; 8];
+                if matches!(op, Read(..)) {
+                    if le {
+                        buffer[..n].copy_from_slice(input);
+                    } else {
+                        buffer[8 - n..].copy_from_slice(input);
+                    }
+                    let bits = if le {
+                        u64::from_le_bytes(buffer)
+                    } else {
+                        u64::from_be_bytes(buffer)
+                    };
+                    t.number_from_bits(bits).ok_or(Trap::SignatureMismatch)
+                } else {
+                    let bits = args[2].number_bits().ok_or(Trap::SignatureMismatch)?;
+                    let result = self.copy_bytes(Type::Bytes, &[v])?;
+                    let Stored::Bytes(range) = self.stored(result)? else {
+                        return Err(Trap::InvalidHandle);
+                    };
+                    let offset = range.start + start;
+                    self.bytes[offset..offset + n].copy_from_slice(if le {
+                        buffer = bits.to_le_bytes();
+                        &buffer[..n]
+                    } else {
+                        buffer = bits.to_be_bytes();
+                        &buffer[8 - n..]
+                    });
+                    Ok(result)
+                }
+            }
+            _ => self.collection_op(types, op, args, out, fuel),
+        }
+    }
+}
+
+impl Heap<'_> {
+    // Keep ranges, not borrowed slices, across a pool growth.
+    fn append_range(&mut self, v: Value, r: Range<usize>) -> Result<(), Trap> {
+        if self.as_bytes(v)?.get(r.clone()).is_none() {
+            return Err(Trap::Bounds);
+        }
+        let room = self.limits.bytes.saturating_sub(self.reserved());
+        reserve_tail(&mut self.bytes, r.len(), self.limits.storage, room)?;
+        let Value::Ref(h) = v else {
+            return Err(Trap::InvalidHandle);
+        };
+        match self.cells[h.index as usize]
+            .data
+            .as_ref()
+            .ok_or(Trap::InvalidHandle)?
+        {
+            Stored::Bytes(src) => self
+                .bytes
+                .extend_from_within(src.start + r.start..src.start + r.end),
+            other => self.bytes.extend_from_slice(&other.bytes(&[])?[r]),
+        }
+        Ok(())
+    }
+
+    fn copy_range(&mut self, v: Value, r: Range<usize>) -> Result<Value, Trap> {
+        self.prepare_cell()?;
+        let start = self.bytes.len();
+        self.append_range(v, r)?;
+        Ok(self.publish(v.ty(), Stored::Bytes(start..self.bytes.len())))
+    }
+
+    pub(super) fn build_text(
+        &mut self,
+        render: impl FnOnce(&mut Self) -> Result<(), Trap>,
+    ) -> Result<Value, Trap> {
+        self.prepare_cell()?;
+        let start = self.bytes.len();
+        if let Err(e) = render(self) {
+            self.bytes.truncate(start);
+            return Err(e);
+        }
+        Ok(self.publish(Type::Str, Stored::Bytes(start..self.bytes.len())))
+    }
+
+    fn debug_text(&mut self, v: Value, fuel: &mut u64) -> Result<Value, Trap> {
+        self.build_text(|h| h.escape(v, fuel))
+    }
+
+    pub(super) fn escape(&mut self, v: Value, fuel: &mut u64) -> Result<(), Trap> {
+        self.append(b"\"")?;
+        let len = self.as_bytes(v)?.len();
+        charge(fuel, len)?;
+        let mut start = 0;
+        for i in 0..len {
+            let c = self.as_bytes(v)?[i];
+            if c == b'"' || c == b'\\' || c < 32 {
+                self.append_range(v, start..i)?;
+                if c < 32 {
+                    let hex = b"0123456789abcdef";
+                    self.append(&[
+                        b'\\',
+                        b'u',
+                        b'0',
+                        b'0',
+                        hex[(c >> 4) as usize],
+                        hex[(c & 15) as usize],
+                    ])?;
+                } else {
+                    self.append(&[b'\\', c])?;
+                }
+                start = i + 1;
+            }
+        }
+        self.append_range(v, start..len)?;
+        self.append(b"\"")
+    }
+
+    fn split_text(&mut self, v: Value, sep: Value, out: Type) -> Result<Value, Trap> {
+        let n = self.as_bytes(sep)?.len();
+        if n == 0 {
+            return Err(Trap::Bounds);
+        }
+        let start = self.values.len();
+        let mut at = 0;
+        loop {
+            let next = self.next_separator(v, at, sep)?;
+            let end = next.unwrap_or(self.as_bytes(v)?.len());
+            let part = self.copy_range(v, at..end)?;
+            let room = self.limits.bytes.saturating_sub(self.reserved());
+            reserve_tail(&mut self.values, 1, self.limits.storage, room)?;
+            self.values.push(part);
+            if next.is_none() {
+                break;
+            }
+            at = end + n;
+        }
+        self.prepare_cell()?;
+        Ok(self.publish(out, Stored::Values(start..self.values.len())))
+    }
+
+    fn next_separator(&self, v: Value, start: usize, sep: Value) -> Result<Option<usize>, Trap> {
+        let pattern = self.as_bytes(sep)?;
+        Ok(self.as_bytes(v)?[start..]
+            .windows(pattern.len())
+            .position(|s| s == pattern)
+            .map(|i| i + start))
+    }
+
+    fn text_operation(
+        &mut self,
+        op: Library,
+        args: &[Value],
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        use Library::*;
+        let v = args[0];
+        self.build_text(|h| {
+            match op {
+                Trim => {
+                    let s = h.as_str(v)?;
+                    let start = s.len() - s.trim_start().len();
+                    h.append_range(v, start..start + s.trim().len())?;
+                }
+                Join => {
+                    for i in 0..h.values(v)?.len() {
+                        let item = h.values(v)?[i];
+                        if i > 0 {
+                            let n = h.as_bytes(args[1])?.len();
+                            charge(fuel, n)?;
+                            h.append_range(args[1], 0..n)?;
+                        }
+                        let n = h.as_bytes(item)?.len();
+                        charge(fuel, n)?;
+                        h.append_range(item, 0..n)?;
+                    }
+                }
+                Upper | Lower => {
+                    let mut i = 0;
+                    while i < h.as_bytes(v)?.len() {
+                        let c = crate::native::scalar_at(h.as_bytes(v)?, i, false)?;
+                        i += c.len_utf8();
+                        let mut emit = |ch: char| h.append(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                        if matches!(op, Upper) {
+                            c.to_uppercase().try_for_each(&mut emit)?;
+                        } else {
+                            c.to_lowercase().try_for_each(&mut emit)?;
+                        }
+                    }
+                }
+                Replace => {
+                    let n = h.as_bytes(args[1])?.len();
+                    if n == 0 {
+                        return Err(Trap::Bounds);
+                    }
+                    let size = h.as_bytes(args[2])?.len();
+                    let mut at = 0;
+                    while let Some(end) = h.next_separator(v, at, args[1])? {
+                        charge(fuel, size)?;
+                        h.append_range(v, at..end)?;
+                        h.append_range(args[2], 0..size)?;
+                        at = end + n;
+                    }
+                    h.append_range(v, at..h.as_bytes(v)?.len())?;
+                }
+                _ => return Err(Trap::SignatureMismatch),
+            }
+            Ok(())
+        })
+    }
+
+    fn collection_op(
+        &mut self,
+        types: &Registry,
+        op: Library,
+        args: &[Value],
+        out: Type,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        use Library::*;
+        let v = args[0];
+        let Stored::Values(src) = self.stored(v)? else {
+            return Err(Trap::InvalidHandle);
+        };
+        let mut src = src.clone();
+        let mut skip = None;
+        let mut insert = None;
+        let mut stride = 1;
+        match op {
+            Contains => {
+                for &item in &self.values[src] {
+                    if matches!(item.ty(), Type::Str | Type::Bytes) {
+                        charge(fuel, self.as_bytes(item)?.len())?;
+                    }
+                    if self.equal(item, args[1])? {
+                        return Ok(Value::Bool(true));
+                    }
+                }
+                return Ok(Value::Bool(false));
+            }
+            Values(_) => {
+                stride = 2;
+                if !src.is_empty() {
+                    src.start += 1;
+                }
+            }
+            ContainsKey | Remove | Entry(_)
+                if matches!(kind(types, v.ty()), Some(Kind::Map(..))) =>
+            {
+                let key = args[1];
+                if matches!(key.ty(), Type::Str | Type::Bytes) {
+                    charge(
+                        fuel,
+                        (src.len() / 2).saturating_mul(self.as_bytes(key)?.len()),
+                    )?;
+                }
+                let pos = crate::native::find(self, &self.values[src.clone()], key)?;
+                match op {
+                    ContainsKey => return Ok(Value::Bool(pos.is_some())),
+                    Entry(_) => {
+                        return match pos {
+                            Some(i) => self.pack(types, out, 0, &[self.values[src.start + i + 1]]),
+                            None => self.pack(types, out, 1, &[]),
+                        };
+                    }
+                    _ => {
+                        if let Some(i) = pos {
+                            skip = Some(src.start + i..src.start + i + 2);
+                        } else {
+                            return Ok(v);
+                        }
+                    }
+                }
+            }
+            Insert => {
+                let at = index(args[1])?;
+                if at > src.len() {
+                    return Err(Trap::Bounds);
+                }
+                insert = Some(at);
+            }
+            Remove => {
+                let at = index(args[1])?;
+                if at >= src.len() {
+                    return Err(Trap::Bounds);
+                }
+                skip = Some(src.start + at..src.start + at + 1);
+            }
+            Slice => {
+                let r = index(args[1])?..index(args[2])?;
+                if r.start > r.end || r.end > src.len() {
+                    return Err(Trap::Bounds);
+                }
+                src = src.start + r.start..src.start + r.end;
+            }
+            Sort => {
+                let mut max = 1;
+                for &x in &self.values[src.clone()] {
+                    if x.ty() == Type::Str {
+                        max = max.max(self.as_bytes(x)?.len());
+                    }
+                }
+                charge(
+                    fuel,
+                    src.len()
+                        .saturating_mul(src.len().max(1).ilog2() as usize + 1)
+                        .saturating_mul(max),
+                )?;
+            }
+            Reverse => {}
+            _ => return Err(Trap::SignatureMismatch),
+        }
+        let count = src.len().div_ceil(stride) - skip.as_ref().map_or(0, Range::len)
+            + usize::from(insert.is_some());
+        let room = self.prepare()?;
+        let dest = reserve_tail(&mut self.values, count, self.limits.storage, room)?;
+        if let Some(at) = insert {
+            self.values.extend_from_within(src.start..src.start + at);
+            self.values.push(args[2]);
+            self.values.extend_from_within(src.start + at..src.end);
+        } else if let Some(r) = skip {
+            self.values.extend_from_within(src.start..r.start);
+            self.values.extend_from_within(r.end..src.end);
+        } else {
+            for i in src.step_by(stride) {
+                self.values.push(self.values[i]);
+            }
+        }
+        let slice = &mut self.values[dest.clone()];
+        if matches!(op, Reverse) {
+            slice.reverse();
+        }
+        if matches!(op, Sort) {
+            let text = |h: Handle| {
+                self.cells[h.index as usize]
+                    .data
+                    .as_ref()
+                    .unwrap()
+                    .bytes(&self.bytes)
+                    .unwrap()
+            };
+            slice.sort_unstable_by(|a, b| match (*a, *b) {
+                (Value::Bool(x), Value::Bool(y)) => x.cmp(&y),
+                (Value::F32(x), Value::F32(y)) => x.total_cmp(&y),
+                (Value::F64(x), Value::F64(y)) => x.total_cmp(&y),
+                (Value::Ref(x), Value::Ref(y)) => text(x).cmp(text(y)),
+                _ => a.as_integer().cmp(&b.as_integer()),
+            });
+        }
+        Ok(self.publish(out, Stored::Values(dest)))
+    }
+}

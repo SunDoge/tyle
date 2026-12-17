@@ -1,0 +1,21 @@
+[package]
+name = "tyle-compiler"
+version.workspace = true
+edition.workspace = true
+# Integration fixtures live at the workspace root and ship in the source archive.
+exclude = ["/examples", "/tests"]
+rust-version.workspace = true
+description = "Parser, type checker and bytecode compiler for Tyle"
+
+[lints]
+workspace = true
+
+[dependencies]
+snafu.workspace = true
+bumpalo = "3.20.4"
+serde_json = "1.0.157"
+tyle-vm.workspace = true
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+stats_alloc = "0.1.10"

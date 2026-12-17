@@ -1,0 +1,19 @@
+enum Build {
+    Cached(i64),
+    Done { code: i64, rebuilt: bool },
+    Skipped,
+}
+
+fn status(b: Build) -> i64 {
+    return match b {
+        .Cached(id) if id < 0 => -1,
+        .Cached(_) => 0,
+        .Done { code, .. } => code,
+        .Skipped => 0,
+    };
+}
+
+fn main() -> i64 {
+    let b = Build::Done { code: 7, rebuilt: true };
+    return status(b);
+}

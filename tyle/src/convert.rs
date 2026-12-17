@@ -1,0 +1,463 @@
+use super::*;
+use Trap::SignatureMismatch as Bad;
+
+/// Owned or borrowed argument encoding. References passed into a VM are copied.
+pub trait Tyle: Sized {
+    fn name() -> String;
+    fn declaration() -> String {
+        String::new()
+    }
+    fn ty(types: &Registry) -> Result<Type, Trap> {
+        types.lookup(&Self::name()).ok_or(Bad)
+    }
+    fn write(self, module: &Module, heap: &mut Heap) -> Result<Value, Trap>;
+}
+pub trait Read<'a>: Tyle {
+    fn read(input: Input<'a>) -> Result<Self, Trap>;
+}
+
+/// Inline fields live in their parent's flattened payload. References and
+/// array elements are individual Values, including boxed aggregate elements.
+#[derive(Clone, Copy)]
+pub struct Input<'a> {
+    module: &'a Module,
+    heap: &'a Heap<'a>,
+    ty: Type,
+    value: Option<Value>,
+    inline: &'a [Value],
+}
+impl<'a> Input<'a> {
+    pub fn new(module: &'a Module, heap: &'a Heap<'a>, value: Value) -> Self {
+        Self {
+            module,
+            heap,
+            ty: value.ty(),
+            value: Some(value),
+            inline: &[],
+        }
+    }
+    pub fn expect<T: Tyle>(self) -> Result<(), Trap> {
+        if T::ty(self.module.registry())? != self.ty {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+    fn scalar(self) -> Result<Value, Trap> {
+        self.value.ok_or(Bad)
+    }
+    fn slots(self) -> Result<&'a [Value], Trap> {
+        if let Some(v) = self.value {
+            self.heap.values(v)
+        } else {
+            Ok(self.inline)
+        }
+    }
+    pub fn tag(self) -> Result<usize, Trap> {
+        let Some(Value::I64(tag)) = self.slots()?.first() else {
+            return Err(Bad);
+        };
+        usize::try_from(*tag).map_err(|_| Bad)
+    }
+    pub fn field<T: Read<'a>>(self, index: usize) -> Result<T, Trap> {
+        let types = self.module.registry();
+        let (offset, ty) = types.field(self.ty, self.tag()?, index).ok_or(Bad)?;
+        let slots = self.slots()?;
+        let child = if types.inline(ty) {
+            Self {
+                ty,
+                inline: slots.get(offset..offset + types.width(ty)).ok_or(Bad)?,
+                value: None,
+                ..self
+            }
+        } else {
+            Self::new(self.module, self.heap, *slots.get(offset).ok_or(Bad)?)
+        };
+        T::read(child)
+    }
+}
+macro_rules! scalar{
+    ($($t:ty:$v:ident),*)=>{$(
+        impl Tyle for $t {
+            fn name()->String{Type::$v.name().into()}
+            fn ty(_: &Registry)->Result<Type,Trap>{Ok(Type::$v)}
+            fn write(self,_:&Module,_:&mut Heap)->Result<Value,Trap>{Ok(Value::$v(self))}
+        }
+        impl Read<'_> for $t{
+            fn read(input:Input)->Result<Self,Trap>{
+                match input.scalar()?{ Value::$v(v)=>Ok(v), _=>Err(Bad) }
+            }
+        }
+    )*}
+}
+scalar!(i8:I8,i16:I16,i32:I32,i64:I64,u8:U8,u16:U16,u32:U32,u64:U64,f32:F32,f64:F64,bool:Bool);
+macro_rules! buffer {
+    ($t:ty,$v:ident,$write:ident,$read:ident) => {
+        impl Tyle for &$t {
+            fn name() -> String {
+                Type::$v.name().into()
+            }
+            fn ty(_: &Registry) -> Result<Type, Trap> {
+                Ok(Type::$v)
+            }
+            fn write(self, _: &Module, h: &mut Heap) -> Result<Value, Trap> {
+                h.$write(self)
+            }
+        }
+        impl<'a> Read<'a> for &'a $t {
+            fn read(i: Input<'a>) -> Result<Self, Trap> {
+                i.expect::<Self>()?;
+                i.heap.$read(i.scalar()?)
+            }
+        }
+    };
+}
+buffer!(str, Str, text, as_str);
+buffer!([u8], Bytes, bytes, as_bytes);
+impl Tyle for String {
+    fn name() -> String {
+        "str".into()
+    }
+    fn ty(_: &Registry) -> Result<Type, Trap> {
+        Ok(Type::Str)
+    }
+    fn write(self, _: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        h.text(&self)
+    }
+}
+impl Read<'_> for String {
+    fn read(i: Input) -> Result<Self, Trap> {
+        let text = <&str>::read(i)?;
+        let _copy = CopyBudget::charge(text.len())?;
+        let mut out = String::new();
+        out.try_reserve_exact(text.len())
+            .map_err(|_| Trap::OutOfMemory)?;
+        out.push_str(text);
+        Ok(out)
+    }
+}
+impl<T: Tyle> Tyle for Vec<T> {
+    fn name() -> String {
+        format!("Array<{}>", T::name())
+    }
+    fn ty(r: &Registry) -> Result<Type, Trap> {
+        let t = r.lookup(&Self::name()).ok_or(Bad)?;
+        let element = T::ty(r)?;
+        if !matches!(r.descriptor(t).map(|d|&d.kind),Some(Kind::Array(e)) if *e==element) {
+            return Err(Bad);
+        }
+        Ok(t)
+    }
+    fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        let ty = Self::ty(m.registry())?;
+        let values = self
+            .into_iter()
+            .map(|item| item.write(m, h))
+            .collect::<Result<Vec<_>, _>>()?;
+        h.array(m.registry(), ty, &values)
+    }
+}
+impl<'a, T: Read<'a>> Read<'a> for Vec<T> {
+    fn read(i: Input<'a>) -> Result<Self, Trap> {
+        i.expect::<Self>()?;
+        let slots = i.slots()?;
+        let bytes = slots
+            .len()
+            .checked_mul(size_of::<T>().max(1))
+            .ok_or(Trap::HeapLimit)?;
+        let _copy = CopyBudget::charge(bytes)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(slots.len())
+            .map_err(|_| Trap::OutOfMemory)?;
+        for &v in slots {
+            out.push(T::read(Input::new(i.module, i.heap, v))?);
+        }
+        Ok(out)
+    }
+}
+impl<T: Tyle> Tyle for Option<T> {
+    fn name() -> String {
+        format!("Option<{}>", T::name())
+    }
+    fn ty(r: &Registry) -> Result<Type, Trap> {
+        let t = r.lookup(&Self::name()).ok_or(Bad)?;
+        if r.option_element(t) != Some(T::ty(r)?) {
+            return Err(Bad);
+        }
+        Ok(t)
+    }
+    fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        let ty = Self::ty(m.registry())?;
+        match self {
+            Some(v) => {
+                let x = v.write(m, h)?;
+                h.pack(m.registry(), ty, 0, &[x])
+            }
+            None => h.pack(m.registry(), ty, 1, &[]),
+        }
+    }
+}
+impl<'a, T: Read<'a>> Read<'a> for Option<T> {
+    fn read(i: Input<'a>) -> Result<Self, Trap> {
+        i.expect::<Self>()?;
+        match i.tag()? {
+            0 => Ok(Some(i.field(0)?)),
+            1 => Ok(None),
+            _ => Err(Bad),
+        }
+    }
+}
+impl<T: Tyle, E: Tyle> Tyle for Result<T, E> {
+    fn name() -> String {
+        format!("Result<{},{}>", T::name(), E::name())
+    }
+    fn ty(r: &Registry) -> Result<Type, Trap> {
+        let t = r.lookup(&Self::name()).ok_or(Bad)?;
+        let [a, b] = r.descriptor(t).ok_or(Bad)?.variants() else {
+            return Err(Bad);
+        };
+        if a.name != "Ok"
+            || b.name != "Err"
+            || a.fields.len() != 1
+            || b.fields.len() != 1
+            || a.fields[0].1 != T::ty(r)?
+            || b.fields[0].1 != E::ty(r)?
+        {
+            return Err(Bad);
+        }
+        Ok(t)
+    }
+    fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        let ty = Self::ty(m.registry())?;
+        let (tag, v) = match self {
+            Ok(x) => (0, x.write(m, h)?),
+            Err(e) => (1, e.write(m, h)?),
+        };
+        h.pack(m.registry(), ty, tag, &[v])
+    }
+}
+impl<'a, T: Read<'a>, E: Read<'a>> Read<'a> for Result<T, E> {
+    fn read(i: Input<'a>) -> Result<Self, Trap> {
+        i.expect::<Self>()?;
+        match i.tag()? {
+            0 => Ok(Ok(i.field(0)?)),
+            1 => Ok(Err(i.field(0)?)),
+            _ => Err(Bad),
+        }
+    }
+}
+impl<T: Tyle + Send + Sync + 'static> Tyle for Arc<T> {
+    fn name() -> String {
+        format!("ptr<{}>", T::name())
+    }
+    fn ty(r: &Registry) -> Result<Type, Trap> {
+        Ok(HostPtr::<T>::bind(r, &Self::name())?.ty())
+    }
+    fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        HostPtr::bind(m.registry(), &Self::name())?.share(h, self)
+    }
+}
+impl<T: Tyle + Send + Sync + 'static> Read<'_> for Arc<T> {
+    fn read(i: Input) -> Result<Self, Trap> {
+        HostPtr::bind(i.module.registry(), &Self::name())?.shared(i.heap, i.scalar()?)
+    }
+}
+impl<A: Arguments, R: Tyle> Tyle for Callback<A, R> {
+    fn name() -> String {
+        "str".into()
+    }
+    fn ty(_: &Registry) -> Result<Type, Trap> {
+        Ok(Type::Str)
+    }
+    fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        if !Arc::ptr_eq(&self.module.0, &m.0) {
+            return Err(Trap::InvalidHandle);
+        }
+        h.text(&m.functions()[self.id].name)
+    }
+}
+impl<A: Arguments, R: Tyle> Read<'_> for Callback<A, R> {
+    fn read(i: Input) -> Result<Self, Trap> {
+        i.module.function(<&str>::read(i)?)
+    }
+}
+
+impl Tyle for () {
+    fn name() -> String {
+        "void".into()
+    }
+    fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        h.pack(m.registry(), Self::ty(m.registry())?, 0, &[])
+    }
+}
+impl Read<'_> for () {
+    fn read(i: Input) -> Result<Self, Trap> {
+        i.expect::<Self>()
+    }
+}
+
+// A Rust schema can recurse through Vec, and a shared sub-schema can be
+// repeated exponentially. Bound both before traversing any script data.
+thread_local! {
+    static SCHEMA: std::cell::RefCell<(Vec<std::any::TypeId>,usize)> = const {
+        std::cell::RefCell::new((Vec::new(),0))
+    };
+}
+#[doc(hidden)]
+pub struct SchemaGuard(std::marker::PhantomData<*const ()>);
+impl SchemaGuard {
+    pub fn enter<T: 'static>() -> Result<Self, Trap> {
+        SCHEMA.with_borrow_mut(|(stack, work)| {
+            let id = std::any::TypeId::of::<T>();
+            if stack.len() >= 32 || stack.contains(&id) || *work >= 4096 {
+                return Err(Bad);
+            }
+            stack.push(id);
+            *work += 1;
+            Ok(Self(PhantomData))
+        })
+    }
+}
+impl Drop for SchemaGuard {
+    fn drop(&mut self) {
+        SCHEMA.with_borrow_mut(|(stack, work)| {
+            stack.pop();
+            if stack.is_empty() {
+                *work = 0;
+            }
+        })
+    }
+}
+
+// A small VM array can reference the same large payload many times. Bound
+// expansion into owned Rust buffers across all nested reads of one vector.
+pub const MAX_COPY_BYTES: usize = 16 << 20;
+thread_local! {
+    static COPY_LEFT: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)};
+}
+struct CopyBudget(bool);
+impl CopyBudget {
+    fn charge(bytes: usize) -> Result<Self, Trap> {
+        let left = COPY_LEFT.get();
+        let remaining = left
+            .unwrap_or(MAX_COPY_BYTES)
+            .checked_sub(bytes)
+            .ok_or(Trap::HeapLimit)?;
+        COPY_LEFT.set(Some(remaining));
+        Ok(Self(left.is_none()))
+    }
+}
+impl Drop for CopyBudget {
+    fn drop(&mut self) {
+        if self.0 {
+            COPY_LEFT.set(None);
+        }
+    }
+}
+
+/// An escaping script closure. Use vm.persist(closure) to keep captures alive across collections.
+pub struct Closure<A, R> {
+    entry: Callback<A, R>,
+    value: Value,
+}
+impl<A, R> vm::RootValue for Closure<A, R> {
+    fn root_value(&self) -> Value {
+        self.value
+    }
+}
+impl<A, R> Clone for Closure<A, R> {
+    fn clone(&self) -> Self {
+        Self {
+            entry: self.entry.clone(),
+            value: self.value,
+        }
+    }
+}
+impl<A: Arguments, R: Tyle> Tyle for Closure<A, R> {
+    fn name() -> String {
+        format!("fn({})->{}", A::names().join(","), R::name())
+    }
+    fn ty(types: &Registry) -> Result<Type, Trap> {
+        let t = types.lookup(&Self::name()).ok_or(Bad)?;
+        let Some(Kind::Closure { inputs, result, .. }) = types.descriptor(t).map(|d| &d.kind)
+        else {
+            return Err(Bad);
+        };
+        A::check(types, inputs)?;
+        if *result != R::ty(types)? {
+            return Err(Bad);
+        }
+        Ok(t)
+    }
+    fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        if !Arc::ptr_eq(&self.entry.module.0, &m.0) {
+            return Err(Trap::InvalidHandle);
+        }
+        h.validate(m.registry(), self.value)?;
+        Ok(self.value)
+    }
+}
+impl<A: Arguments, R: Tyle> Read<'_> for Closure<A, R> {
+    fn read(i: Input) -> Result<Self, Trap> {
+        i.expect::<Self>()?;
+        let value = i.scalar()?;
+        let types = i.module.registry();
+        i.heap.validate(types, value)?;
+        let Some(Kind::Closure {
+            dispatch: Some(id), ..
+        }) = types.descriptor(i.ty).map(|d| &d.kind)
+        else {
+            return Err(Bad);
+        };
+        Ok(Self {
+            entry: Callback {
+                module: i.module.clone(),
+                id: *id,
+                marker: PhantomData,
+            },
+            value,
+        })
+    }
+}
+impl<A: Arguments, R: Tyle> Closure<A, R> {
+    pub fn root(&self) -> Value {
+        self.value
+    }
+    fn prepare(&self, vm: &mut Vm, args: A) -> Result<([Value; 16], usize), Failure> {
+        vm.runtime
+            .heap
+            .validate(self.entry.module.registry(), self.value)
+            .map_err(failure)?;
+        let args = self.entry.prepare(vm, args)?;
+        let args = args.as_ref();
+        if args.len() > 15 {
+            return Err(failure(Bad));
+        }
+        let mut values = [self.value; 16];
+        values[1..1 + args.len()].copy_from_slice(args);
+        Ok((values, 1 + args.len()))
+    }
+    pub fn call<'h>(&'h self, vm: &'h mut Vm, args: A, fuel: u64) -> Result<R, Failure>
+    where
+        R: Read<'h>,
+    {
+        let (values, len) = self.prepare(vm, args)?;
+        let v = vm.call_index(self.entry.id, &values[..len], fuel)?;
+        R::read(Input::new(&self.entry.module, &vm.runtime.heap, v)).map_err(failure)
+    }
+    pub async fn call_async<'h>(
+        &'h self,
+        vm: &'h mut Vm<'_, '_>,
+        args: A,
+        fuel: u64,
+    ) -> Result<R, Failure>
+    where
+        R: Read<'h>,
+    {
+        let (values, len) = self.prepare(vm, args)?;
+        let v = vm
+            .task_index(self.entry.id, &values[..len], fuel)
+            .drive()
+            .await?;
+        R::read(Input::new(&self.entry.module, &vm.runtime.heap, v)).map_err(failure)
+    }
+}

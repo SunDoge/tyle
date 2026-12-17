@@ -1,0 +1,8 @@
+pub struct Size {
+    pub width: i64,
+    pub height: i64,
+}
+
+pub fn area(size: Size) -> i64 {
+    size.width * size.height
+}

@@ -1,0 +1,21 @@
+struct Color {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+#[pure]
+fn channel(x: u8) -> f32 {
+    return f32(x) / 255.0f32;
+}
+
+fn main() -> bool {
+    let white = Color { r: 255, g: 255, b: 255, a: 255u8 };
+    let width = 640i32;
+    let index = 42u32;
+    let opacity: f32 = 0.5;
+    if type_of(white.a) != u8 { return false; }
+    if u32(width) < index { return false; }
+    return channel(white.r) * opacity == 0.5f32;
+}

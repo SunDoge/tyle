@@ -1,0 +1,30 @@
+[package]
+name = "tyle-cli"
+version.workspace = true
+edition.workspace = true
+# Integration fixtures live at the workspace root and ship in the source archive.
+exclude = ["/examples", "/tests"]
+rust-version.workspace = true
+description = "Command-line tools for the Tyle scripting language"
+
+[lints]
+workspace = true
+
+[dependencies]
+tyle-vm.workspace = true
+tyle-compiler.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1.1"
+sha2 = "0.10"
+serde_json = "1"
+
+[[bin]]
+name = "tyle"
+path = "src/main.rs"
+
+[features]
+wasm = ["dep:tyle-wasm"]
+
+[dependencies.tyle-wasm]
+workspace = true
+optional = true

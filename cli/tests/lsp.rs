@@ -1,0 +1,70 @@
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+fn session(messages: &[Value]) -> Vec<Value> {
+    let mut process = Command::new(env!("CARGO_BIN_EXE_tyle"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = process.stdin.take().unwrap();
+    for msg in messages {
+        let body = msg.to_string();
+        write!(input, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+    }
+    drop(input);
+    let output = process.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let mut body = std::str::from_utf8(&output.stdout).unwrap();
+    let mut replies = vec![];
+    while !body.is_empty() {
+        let (header, tail) = body.split_once("\r\n\r\n").unwrap();
+        let n = header
+            .strip_prefix("Content-Length: ")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        replies.push(serde_json::from_str(&tail[..n]).unwrap());
+        body = &tail[n..]
+    }
+    replies
+}
+#[test]
+fn diagnostics_use_utf16_and_changes_clear_errors() {
+    let uri = "file:///test.tyl";
+    let prefix = "fn main(){let _=\"🙂\";";
+    let replies = session(&[
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":format!("{prefix}@}}"),"version":1}}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":"fn main()->bool{true}"}]}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"@"}]}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/documentSymbol","id":"symbols","params":{"textDocument":{"uri":uri}}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/formatting","id":4,"params":{"textDocument":{"uri":uri}}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}),
+        json!({"jsonrpc":"2.0","method":"shutdown","id":5}),
+        json!({"jsonrpc":"2.0","method":"exit"}),
+    ]);
+    assert_eq!(replies.len(), 7);
+    assert_eq!(
+        replies[0]["result"]["capabilities"]["positionEncoding"],
+        "utf-16"
+    );
+    let d = &replies[1]["params"]["diagnostics"][0];
+    assert_eq!(d["code"], "E101");
+    assert_eq!(
+        d["range"]["start"]["character"],
+        prefix.encode_utf16().count()
+    );
+    assert_eq!(replies[2]["params"]["diagnostics"], json!([]));
+    assert_eq!(replies[3]["result"][0]["name"], "main");
+    assert_eq!(
+        replies[4]["result"][0]["newText"],
+        "fn main() -> bool {\n    true\n}\n"
+    );
+    assert_eq!(replies[5]["params"]["diagnostics"], json!([]));
+    assert_eq!(replies[6]["id"], 5);
+}

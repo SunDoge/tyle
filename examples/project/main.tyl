@@ -1,0 +1,6 @@
+use local::layout as ui;
+
+fn main() -> i64 {
+    let size = ui::Size { width: width(), height: 3 };
+    ui::area(size)
+}

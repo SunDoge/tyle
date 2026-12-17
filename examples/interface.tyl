@@ -1,0 +1,38 @@
+interface Draw {
+    fn draw(self, scale: i64) -> i64;
+}
+
+interface Visible {
+    fn visible(self) -> bool;
+}
+
+interface Widget: Draw + Visible {}
+
+#[implements(Widget)]
+struct Button { width: i64 }
+struct Label { count: i64 }
+
+impl Button {
+    fn draw(self, scale: i64) -> i64 { return self.width * scale; }
+    fn visible(self) -> bool { return true; }
+}
+
+impl Label {
+    fn draw(self, scale: i64) -> i64 { return self.count + scale; }
+    fn visible(self) -> bool { return true; }
+}
+
+fn render(widget: Draw) -> i64 {
+    return widget.draw(2);
+}
+
+fn measure<T: Widget>(widget: T) -> i64 {
+    if widget.visible() { return widget.draw(2); }
+    return 0;
+}
+
+fn main() -> i64 {
+    let button = Button { width: 8 };
+    let widgets = Array<Widget>(button, Label { count: 8 });
+    return render(widgets.get(0)) + render(widgets.get(1)) + measure(button);
+}

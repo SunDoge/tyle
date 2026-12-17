@@ -1,0 +1,486 @@
+use super::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+pub const MAX_WIDTH: usize = 256;
+pub const MAX_TYPES: usize = 512;
+pub const MAX_FRAME: usize = 16384;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Id {
+    owner: u32,
+    index: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Unit,
+    Tuple,
+    Named,
+}
+#[derive(Debug, Clone)]
+pub struct Variant {
+    pub name: String,
+    pub shape: Shape,
+    pub fields: Vec<(String, Type)>,
+}
+#[derive(Debug, Clone)]
+pub enum Kind {
+    Enum(Vec<Variant>),
+    Interface(Vec<Variant>),
+    Struct(Variant),
+    Array(Type),
+    Map(Type, Type),
+    Opaque,
+    Ptr(Type),
+    Closure {
+        inputs: Vec<Type>,
+        result: Type,
+        captures: Vec<Vec<Type>>,
+        dispatch: Option<usize>,
+    },
+}
+#[derive(Debug, Clone)]
+pub struct Descriptor {
+    pub name: String,
+    pub kind: Kind,
+    width: usize,
+}
+impl Descriptor {
+    pub fn variants(&self) -> &[Variant] {
+        match &self.kind {
+            Kind::Enum(v) | Kind::Interface(v) => v,
+            Kind::Struct(v) => std::slice::from_ref(v),
+            _ => &[],
+        }
+    }
+    pub fn inline(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Enum(_) | Kind::Interface(_) | Kind::Struct(_)
+        )
+    }
+}
+#[derive(Debug)]
+pub enum JsonDefault {
+    Text(String),
+    Scalar(Value),
+}
+#[derive(Debug, Default)]
+pub struct JsonField {
+    pub rename: Option<String>,
+    pub default: Option<JsonDefault>,
+    pub validate: Option<String>,
+    pub span: Span,
+}
+#[derive(Debug)]
+pub struct Registry {
+    validators: std::collections::BTreeMap<Type, (String, Span)>,
+    json: std::collections::BTreeMap<(Type, usize), JsonField>,
+    pub(crate) owner: u32,
+    types: Vec<Descriptor>,
+    exports: std::collections::BTreeSet<String>,
+    module: String,
+    version: u32,
+}
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new("main", 1)
+    }
+}
+impl Registry {
+    pub fn new(module: &str, version: u32) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let owner = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .unwrap_or(0);
+        Self {
+            owner,
+            types: vec![],
+            validators: Default::default(),
+            json: Default::default(),
+            exports: Default::default(),
+            module: module.into(),
+            version,
+        }
+    }
+    /// Complete the capture table only once all bodies have been checked.
+    pub fn define_captures(
+        &mut self,
+        ty: Type,
+        entry: usize,
+        shapes: Vec<Vec<Type>>,
+    ) -> Result<(), Trap> {
+        let Type::Named(id) = ty else {
+            return Err(Trap::SignatureMismatch);
+        };
+        if id.owner != self.owner {
+            return Err(Trap::SignatureMismatch);
+        }
+        let Some(Descriptor {
+            kind: Kind::Closure {
+                captures, dispatch, ..
+            },
+            ..
+        }) = self.types.get_mut(id.index as usize)
+        else {
+            return Err(Trap::SignatureMismatch);
+        };
+        if dispatch.is_some() || !captures.is_empty() {
+            return Err(Trap::SignatureMismatch);
+        }
+        *dispatch = Some(entry);
+        *captures = shapes;
+        Ok(())
+    }
+    pub fn expose(&mut self, name: &str) -> Result<(), Trap> {
+        if name.len() > 512 || self.exports.len() >= MAX_FUNCTIONS {
+            return Err(Trap::HeapLimit);
+        }
+        self.exports.insert(name.into());
+        Ok(())
+    }
+    pub fn is_public(&self, name: &str) -> bool {
+        self.exports.contains(name)
+    }
+    fn id(&self, i: usize) -> Type {
+        Type::Named(Id {
+            owner: self.owner,
+            index: i as u32,
+        })
+    }
+    pub fn lookup(&self, name: &str) -> Option<Type> {
+        self.types
+            .iter()
+            .position(|d| d.name == name)
+            .map(|i| self.id(i))
+    }
+    pub fn descriptor(&self, t: Type) -> Option<&Descriptor> {
+        let Type::Named(id) = t else { return None };
+        if id.owner != self.owner {
+            return None;
+        }
+        self.types.get(id.index as usize)
+    }
+    pub fn name(&self, t: Type) -> &str {
+        self.descriptor(t).map_or_else(|| t.name(), |d| &d.name)
+    }
+    pub(crate) fn record_name(&self, t: Type) -> Result<arrayvec::ArrayString<832>, Trap> {
+        use std::fmt::Write;
+        let mut name = arrayvec::ArrayString::new();
+        if let Some(d) = self.descriptor(t) {
+            write!(
+                &mut name,
+                "{}:{}:{}:{}",
+                self.module.len(),
+                self.module,
+                self.version,
+                d.name
+            )
+            .map_err(|_| Trap::HeapLimit)?;
+        } else {
+            name.try_push_str(t.name()).map_err(|_| Trap::HeapLimit)?;
+        }
+        Ok(name)
+    }
+    pub fn external_id(&self, t: Type) -> Option<String> {
+        let d = self.descriptor(t)?;
+        Some(format!(
+            "{}:{}:{}:{}",
+            self.module.len(),
+            self.module,
+            self.version,
+            d.name
+        ))
+    }
+    pub fn declare(&mut self, name: &str) -> Result<Type, &'static str> {
+        if self.owner == 0
+            || self.module.len() > 256
+            || name.is_empty()
+            || name.len() > 512
+            || self.types.len() >= MAX_TYPES
+            || self.lookup(name).is_some()
+        {
+            return Err("duplicate or invalid type declaration");
+        }
+        let ty = self.id(self.types.len());
+        self.types.push(Descriptor {
+            name: name.into(),
+            kind: Kind::Opaque,
+            width: 0,
+        });
+        Ok(ty)
+    }
+    pub fn define(&mut self, ty: Type, kind: Kind) -> Result<(), &'static str> {
+        let Type::Named(id) = ty else {
+            return Err("invalid declaration");
+        };
+        if self.descriptor(ty).is_none_or(|d| d.width != 0) {
+            return Err("unknown or duplicate definition");
+        }
+        let d = &mut self.types[id.index as usize];
+        d.kind = kind;
+        d.width = usize::MAX;
+        Ok(())
+    }
+    pub fn valid(&self, ty: Type) -> bool {
+        !matches!(ty, Type::Named(_)) || self.descriptor(ty).is_some()
+    }
+    pub fn inline(&self, ty: Type) -> bool {
+        self.descriptor(ty).is_some_and(Descriptor::inline)
+    }
+    pub fn width(&self, ty: Type) -> usize {
+        self.descriptor(ty).map_or(1, |d| d.width)
+    }
+    /// Only the prelude Option layout has nullable JSON semantics.
+    pub fn option_element(&self, ty: Type) -> Option<Type> {
+        let d = self.descriptor(ty)?;
+        if !d.name.starts_with("Option<") {
+            return None;
+        }
+        let [some, none] = d.variants() else {
+            return None;
+        };
+        if some.name != "Some"
+            || some.shape != Shape::Tuple
+            || some.fields.len() != 1
+            || none.name != "None"
+            || none.shape != Shape::Unit
+            || !none.fields.is_empty()
+        {
+            return None;
+        }
+        Some(some.fields[0].1)
+    }
+    pub fn variant(&self, ty: Type, tag: usize) -> Option<&Variant> {
+        self.descriptor(ty)?.variants().get(tag)
+    }
+    pub fn field(&self, ty: Type, tag: usize, index: usize) -> Option<(usize, Type)> {
+        let v = self.variant(ty, tag)?;
+        let field = v.fields.get(index)?.1;
+        let offset = v.fields[..index]
+            .iter()
+            .try_fold(1usize, |a, (_, t)| a.checked_add(self.width(*t)))?;
+        Some((offset, field))
+    }
+    pub fn set_validator(&mut self, t: Type, name: String, s: Span) {
+        self.validators.insert(t, (name, s));
+    }
+    pub fn validators(&self) -> impl Iterator<Item = (&Type, &(String, Span))> {
+        self.validators.iter()
+    }
+    pub fn validator(&self, t: Type) -> Option<&str> {
+        self.validators.get(&t).map(|(n, _)| n.as_str())
+    }
+    pub fn set_json_rule(&mut self, t: Type, i: usize, rule: JsonField) {
+        self.json.insert((t, i), rule);
+    }
+    pub fn json_rules(&self) -> impl Iterator<Item = (&(Type, usize), &JsonField)> {
+        self.json.iter()
+    }
+    pub fn json_rule(&self, t: Type, i: usize) -> Option<&JsonField> {
+        self.json.get(&(t, i))
+    }
+    pub fn wire_name<'a>(&'a self, t: Type, i: usize, name: &'a str) -> &'a str {
+        self.json_rule(t, i)
+            .and_then(|r| r.rename.as_deref())
+            .unwrap_or(name)
+    }
+    fn validate_json(&self) -> Result<(), &'static str> {
+        let mut checked = std::collections::BTreeSet::new();
+        for (&(t, i), rule) in &self.json {
+            let Some(Kind::Struct(v)) = self.descriptor(t).map(|d| &d.kind) else {
+                return Err("invalid JSON owner");
+            };
+            let (_, ty) = v.fields.get(i).ok_or("invalid JSON field")?;
+            if let Some(d) = &rule.default {
+                let valid = match d {
+                    JsonDefault::Text(s) => *ty == Type::Str && s.len() <= 1 << 20,
+                    JsonDefault::Scalar(x) => {
+                        !matches!(x, Value::Type(_) | Value::Ref(_)) && x.ty() == *ty
+                    }
+                };
+                if !valid {
+                    return Err("invalid JSON default");
+                }
+            }
+            if checked.insert(t) {
+                let mut names = std::collections::BTreeSet::new();
+                for (index, (name, _)) in v.fields.iter().enumerate() {
+                    let key = self.wire_name(t, index, name);
+                    if key.is_empty() || key.len() > 1024 || !names.insert(key) {
+                        return Err("invalid or duplicate JSON field name");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn validate(&mut self) -> Result<(), &'static str> {
+        use std::collections::BTreeSet;
+        self.validate_json()?;
+        let mut count = 0;
+        for d in &self.types {
+            if d.width == 0 {
+                return Err("missing type definition");
+            }
+            let mut names = BTreeSet::new();
+            if d.inline()
+                && (d.variants().is_empty() && !matches!(d.kind, Kind::Interface(_))
+                    || d.variants().len() > 256)
+            {
+                return Err("invalid variant count");
+            }
+            match d.kind {
+                Kind::Interface(ref implementations) => {
+                    let mut receivers = BTreeSet::new();
+                    for v in implementations {
+                        let [(_, ty)] = v.fields.as_slice() else {
+                            return Err("invalid interface payload");
+                        };
+                        if v.shape != Shape::Tuple
+                            || !receivers.insert(*ty)
+                            || self.name(*ty) != v.name
+                            || !matches!(
+                                self.descriptor(*ty).map(|d| &d.kind),
+                                Some(Kind::Struct(_) | Kind::Enum(_))
+                            )
+                        {
+                            return Err("invalid interface receiver");
+                        }
+                    }
+                }
+                Kind::Closure {
+                    ref inputs,
+                    result,
+                    ref captures,
+                    ..
+                } => {
+                    if inputs.len() > 15
+                        || !self.valid(result)
+                        || inputs.iter().any(|&t| !self.valid(t))
+                        || captures.len() > MAX_FUNCTIONS
+                    {
+                        return Err("invalid closure signature");
+                    }
+                    for env in captures {
+                        count += env.len() + 1;
+                        if env.len() > MAX_REGS
+                            || count > 16384
+                            || env.iter().any(|&t| !self.valid(t))
+                        {
+                            return Err("invalid closure environment");
+                        }
+                    }
+                }
+                Kind::Ptr(t) if !self.valid(t) => return Err("invalid pointer target"),
+                Kind::Array(t) if !self.valid(t) => return Err("invalid element type"),
+                Kind::Map(k, v) if !self.valid(k) || !self.valid(v) => {
+                    return Err("invalid map types");
+                }
+                _ => {}
+            }
+            for v in d.variants() {
+                if !names.insert(&v.name)
+                    || v.name.len() > 256
+                    || v.name.is_empty()
+                    || v.fields.len() > MAX_WIDTH
+                    || v.shape == Shape::Unit && !v.fields.is_empty()
+                {
+                    return Err("invalid variant");
+                }
+                count += 1 + v.fields.len();
+                if count > 16384 {
+                    return Err("type metadata limit");
+                }
+                let mut fields = BTreeSet::new();
+                for (n, t) in &v.fields {
+                    if !self.valid(*t) || n.len() > 256 || n.is_empty() || !fields.insert(n) {
+                        return Err("invalid or duplicate field");
+                    }
+                }
+            }
+        }
+        for d in &mut self.types {
+            d.width = if d.inline() { usize::MAX } else { 1 };
+        }
+        loop {
+            let mut changed = false;
+            let mut pending = false;
+            'item: for i in 0..self.types.len() {
+                let d = &self.types[i];
+                if d.width != usize::MAX {
+                    continue;
+                }
+                let mut width = 1;
+                for v in d.variants() {
+                    let mut sum = 1usize;
+                    for (_, t) in &v.fields {
+                        let w = self.width(*t);
+                        if w == usize::MAX {
+                            pending = true;
+                            continue 'item;
+                        }
+                        sum = sum
+                            .checked_add(w)
+                            .filter(|&n| n <= MAX_WIDTH)
+                            .ok_or("inline width exceeded")?;
+                    }
+                    width = width.max(sum);
+                }
+                self.types[i].width = width;
+                changed = true;
+            }
+            if !pending {
+                return Ok(());
+            }
+            if !changed {
+                return Err("recursive inline layout");
+            }
+        }
+    }
+}
+#[derive(Debug)]
+pub(crate) struct Layout {
+    pub offsets: Box<[usize]>,
+    pub size: usize,
+}
+impl Registry {
+    /// Reflect declarations in registry order. The IDs retain their module identity.
+    pub fn declarations(&self) -> impl Iterator<Item = Type> + '_ {
+        (0..self.types.len()).map(|i| self.id(i))
+    }
+}
+
+// Slot type numbers are local to this registry. External type handles keep
+// their owner and are validated before crossing into the register file.
+impl Registry {
+    pub const BUILTINS: [Type; 15] = [
+        Type::I64,
+        Type::F64,
+        Type::Bool,
+        Type::Type,
+        Type::Str,
+        Type::Bytes,
+        Type::Atom,
+        Type::I8,
+        Type::I16,
+        Type::I32,
+        Type::U8,
+        Type::U16,
+        Type::U32,
+        Type::U64,
+        Type::F32,
+    ];
+    pub(crate) fn encode_type(t: Type) -> u16 {
+        match t {
+            Type::Named(id) => Self::BUILTINS.len() as u16 + id.index as u16,
+            _ => Self::BUILTINS.iter().position(|x| *x == t).unwrap() as u16,
+        }
+    }
+    pub(crate) fn decode_type(&self, raw: u64) -> Option<Type> {
+        let n = usize::try_from(raw).ok()?;
+        if let Some(&t) = Self::BUILTINS.get(n) {
+            return Some(t);
+        }
+        let i = n - Self::BUILTINS.len();
+        (i < self.types.len()).then(|| self.id(i))
+    }
+}

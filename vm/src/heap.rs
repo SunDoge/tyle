@@ -1,0 +1,804 @@
+//! Stable handles and compacting payload storage. Collection runs at safe points where no
+//! interpreter borrows survive. Host values must be rooted across collections.
+use super::*;
+mod json;
+mod library;
+pub use library::{Format, Library, Math};
+mod log;
+mod pointer;
+mod roots;
+use log::Log;
+pub use pointer::HostPtr;
+pub use roots::*;
+/// Host-owned, inline storage. No fallback to the global allocator.
+pub use stack_allocator::StackAllocator as FixedBuffer;
+use std::alloc::{Allocator, Global};
+pub type HostAllocator<'a> = &'a (dyn Allocator + Sync);
+type Pool<'a, T> = Vec<T, HostAllocator<'a>>;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Handle {
+    owner: u32,
+    index: u32,
+    generation: u32,
+    ty: Type,
+}
+impl Handle {
+    pub fn ty(self) -> Type {
+        self.ty
+    }
+}
+#[derive(Debug, Clone, Copy)]
+pub enum Storage {
+    Fixed,
+    Pages(usize),
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub bytes: usize,
+    pub objects: usize,
+    pub atoms: usize,
+    pub atom_bytes: usize,
+    pub storage: Storage,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            bytes: 4 << 20,
+            objects: 16384,
+            atoms: 1024,
+            atom_bytes: 65536,
+            storage: Storage::Pages(64),
+        }
+    }
+}
+
+use std::ops::Range;
+#[derive(Debug)]
+pub(crate) enum Payload<B, V> {
+    Bytes(B),
+    Values(V),
+    External(u64),
+    Pointer,
+    EmptyClosure(usize),
+}
+
+pub(crate) type View<'a> = Payload<&'a [u8], &'a [Value]>;
+enum Stored<'a> {
+    Bytes(Range<usize>),
+    Values(Range<usize>),
+    External(u64),
+    Shared(std::sync::Arc<dyn std::any::Any + Send + Sync>),
+    Pointer(Option<&'a (dyn std::any::Any + Send + Sync)>),
+    Borrowed(&'a str),
+    Owned(String),
+}
+impl Stored<'_> {
+    fn bytes<'b>(&'b self, pool: &'b [u8]) -> Result<&'b [u8], Trap> {
+        match self {
+            Self::Bytes(r) => Ok(&pool[r.clone()]),
+            Self::Owned(s) => Ok(s.as_bytes()),
+            Self::Borrowed(s) => Ok(s.as_bytes()),
+            _ => Err(Trap::InvalidHandle),
+        }
+    }
+}
+
+// Payloads never straddle an allocation. Grow the two typed arenas in page
+// increments, or reserve their full partitions once for a fixed pool.
+fn reserve<T>(pool: &mut Pool<'_, T>, target: usize) -> Result<(), Trap> {
+    pool.try_reserve_exact(target.saturating_sub(pool.len()))
+        .map_err(|_| Trap::OutOfMemory)
+}
+fn reserve_tail<T>(
+    pool: &mut Pool<'_, T>,
+    len: usize,
+    storage: Storage,
+    available: usize,
+) -> Result<Range<usize>, Trap> {
+    let start = pool.len();
+    let end = start.checked_add(len).ok_or(Trap::HeapLimit)?;
+    if end > pool.capacity() {
+        let Storage::Pages(page) = storage else {
+            return Err(Trap::HeapLimit);
+        };
+        let chunk = page.checked_mul(64).ok_or(Trap::HeapLimit)? / size_of::<T>();
+        let missing = end - pool.capacity();
+        let extra = missing
+            .checked_next_multiple_of(chunk)
+            .ok_or(Trap::HeapLimit)?
+            .min(available / size_of::<T>());
+        if extra < missing {
+            return Err(Trap::HeapLimit);
+        }
+        pool.try_reserve_exact(pool.capacity() - start + extra)
+            .map_err(|_| Trap::OutOfMemory)?;
+    }
+
+    Ok(start..end)
+}
+fn compact<'a, T: Copy>(
+    pool: &mut Pool<'_, T>,
+    cells: &mut [Cell<'a>],
+    work: &mut Pool<'_, usize>,
+    range: for<'b> fn(&'b mut Stored<'a>) -> Option<&'b mut Range<usize>>,
+) {
+    for (i, c) in cells.iter_mut().enumerate() {
+        if c.data.as_mut().and_then(range).is_some() {
+            work.push(i)
+        }
+    }
+    work.sort_unstable_by_key(|&i| range(cells[i].data.as_mut().unwrap()).unwrap().start);
+    let mut next = 0;
+    for &i in work.iter() {
+        let block = range(cells[i].data.as_mut().unwrap()).unwrap();
+        let len = block.len();
+        pool.copy_within(block.clone(), next);
+        *block = next..next + len;
+        next += len;
+    }
+    work.clear();
+    pool.truncate(next);
+}
+#[derive(Default)]
+struct Cell<'a> {
+    generation: u32,
+    marked: bool,
+    data: Option<Stored<'a>>,
+}
+pub struct Heap<'a> {
+    roots: Vec<std::sync::Weak<Value>>,
+    collections: usize,
+    owner: u32,
+    limits: Limits,
+    actions: Log<'a, Action>,
+    records: Log<'a, String>,
+    ready: usize,
+    cells: Pool<'a, Cell<'a>>,
+    work: Pool<'a, usize>,
+    free: Pool<'a, usize>,
+    bytes: Pool<'a, u8>,
+    values: Pool<'a, Value>,
+    atoms: Pool<'a, Value>,
+    atom_bytes: usize,
+    owned_capacity: usize,
+    last_live: usize,
+    last_payload: usize,
+}
+impl Default for Heap<'_> {
+    fn default() -> Self {
+        Self::new(Limits::default())
+    }
+}
+impl<'a> Heap<'a> {
+    pub fn new(limits: Limits) -> Self {
+        Self::new_in(limits, &Global)
+    }
+    /// The allocator is borrowed until all six arenas have been dropped.
+    pub fn new_in(limits: Limits, alloc: HostAllocator<'a>) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let owner = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .unwrap_or(0);
+        Self {
+            owner,
+            roots: vec![],
+            collections: 0,
+            limits,
+            actions: Log::new(alloc),
+            records: Log::new(alloc),
+            ready: 0,
+            cells: Vec::new_in(alloc),
+            work: Vec::new_in(alloc),
+            free: Vec::new_in(alloc),
+            bytes: Vec::new_in(alloc),
+            values: Vec::new_in(alloc),
+            atoms: Vec::new_in(alloc),
+            atom_bytes: 0,
+            owned_capacity: 0,
+            last_live: 0,
+            last_payload: 0,
+        }
+    }
+    pub fn allocator(&self) -> HostAllocator<'a> {
+        *self.cells.allocator()
+    }
+    /// Preflight all fixed partitions before exposing the runtime.
+    pub fn from_buffer<const N: usize>(
+        mut limits: Limits,
+        buffer: &'a &'a FixedBuffer<N>,
+    ) -> Result<Self, Trap> {
+        limits.storage = Storage::Fixed;
+        // All typed partitions have pointer alignment or less on supported
+        // targets. Leave room for padding at the final byte partition.
+        limits.bytes = limits.bytes.min(
+            N.saturating_sub(buffer.current_offset())
+                .saturating_sub(align_of::<Value>() - 1),
+        );
+        let mut heap = Self::new_in(limits, buffer);
+        heap.grow()?;
+        Ok(heap)
+    }
+    pub fn reserved(&self) -> usize {
+        self.owned_capacity
+            + self.actions.data.capacity()
+            + self.records.data.capacity()
+            + self.bytes.capacity()
+            + self.values.capacity() * size_of::<Value>()
+            + self.cells.capacity() * size_of::<Cell>()
+            + (self.work.capacity() + self.free.capacity()) * size_of::<usize>()
+            + self.atoms.capacity() * size_of::<Value>()
+    }
+    pub(crate) fn intern_cost(&self) -> u64 {
+        self.atom_bytes as u64 + self.atoms.len() as u64
+    }
+    pub fn live(&self) -> usize {
+        self.cells.len() - self.free.len()
+    }
+    fn room(&self, n: usize) -> Result<(), Trap> {
+        if self
+            .reserved()
+            .checked_add(n)
+            .is_none_or(|n| n > self.limits.bytes)
+        {
+            Err(Trap::HeapLimit)
+        } else {
+            Ok(())
+        }
+    }
+    #[cold]
+    fn grow(&mut self) -> Result<(), Trap> {
+        let page = match self.limits.storage {
+            Storage::Fixed => self.limits.objects,
+            Storage::Pages(n) if n.checked_mul(64).is_some() => n,
+            Storage::Pages(_) => return Err(Trap::HeapLimit),
+        };
+        let n = page.min(
+            self.limits
+                .objects
+                .min(u32::MAX as usize)
+                .saturating_sub(self.cells.len()),
+        );
+        if n == 0 {
+            return Err(Trap::HeapLimit);
+        }
+        let total = self.cells.len() + n;
+        let fixed = matches!(self.limits.storage, Storage::Fixed);
+        let atoms = if fixed {
+            total.min(self.limits.atoms)
+        } else {
+            self.atoms.capacity()
+        };
+        // Compute target capacities, not deltas: a previous failed grow may
+        // already have enlarged one of the pools. Publish cells only last.
+        let metadata = total
+            .checked_mul(size_of::<Cell>() + 2 * size_of::<usize>())
+            .and_then(|b| b.checked_add(atoms.checked_mul(size_of::<Value>())?))
+            .ok_or(Trap::HeapLimit)?;
+        self.limits
+            .bytes
+            .checked_sub(metadata)
+            .and_then(|b| b.checked_sub(self.owned_capacity))
+            .and_then(|b| b.checked_sub(self.actions.data.capacity()))
+            .and_then(|b| b.checked_sub(self.records.data.capacity()))
+            .and_then(|b| b.checked_sub(self.bytes.capacity()))
+            .and_then(|b| b.checked_sub(self.values.capacity() * size_of::<Value>()))
+            .ok_or(Trap::HeapLimit)?;
+        reserve(&mut self.cells, total)?;
+        reserve(&mut self.work, total)?;
+        reserve(&mut self.free, total)?;
+        if fixed {
+            reserve(&mut self.atoms, atoms)?;
+            let log = (self.limits.bytes - metadata) / 16;
+            let payload = self.limits.bytes - metadata - 2 * log;
+            let values = payload / 2 / size_of::<Value>();
+            reserve(&mut self.values, values)?;
+            reserve(&mut self.bytes, payload - values * size_of::<Value>())?;
+            reserve(&mut self.actions.data, log)?;
+            reserve(&mut self.records.data, log)?;
+        }
+        self.room(0)?;
+        // Do not touch unused pages or scan never-used cells during GC.
+        // All three metadata pools have room for this many descriptors.
+        self.ready = total;
+        Ok(())
+    }
+    #[inline]
+    fn prepare_cell(&mut self) -> Result<(), Trap> {
+        if self.owner == 0 {
+            return Err(Trap::HeapLimit);
+        }
+        if self.free.is_empty() {
+            if self.cells.len() == self.ready {
+                self.grow()?;
+            }
+            self.free.push(self.cells.len());
+            self.cells.push(Cell::default());
+        }
+        self.cells[*self.free.last().unwrap()]
+            .generation
+            .checked_add(1)
+            .ok_or(Trap::HeapLimit)?;
+        Ok(())
+    }
+    fn prepare(&mut self) -> Result<usize, Trap> {
+        self.prepare_cell()?;
+        self.limits
+            .bytes
+            .checked_sub(self.reserved())
+            .ok_or(Trap::HeapLimit)
+    }
+    pub(crate) fn insert(&mut self, ty: Type, data: View<'_>) -> Result<Value, Trap> {
+        let remaining = self.prepare()?;
+        let stored = match data {
+            View::Bytes(b) => {
+                let r = reserve_tail(&mut self.bytes, b.len(), self.limits.storage, remaining)?;
+                self.bytes.extend_from_slice(b);
+                Stored::Bytes(r)
+            }
+            View::Values(v) => {
+                let r = reserve_tail(&mut self.values, v.len(), self.limits.storage, remaining)?;
+                self.values.extend_from_slice(v);
+                Stored::Values(r)
+            }
+            View::External(k) => Stored::External(k),
+            View::Pointer | View::EmptyClosure(_) => return Err(Trap::InvalidHandle),
+        };
+        Ok(self.publish(ty, stored))
+    }
+    // Homogeneous scalar arguments have already been verified. Write them
+    // directly to their destination without building a second argument list.
+    pub(crate) fn scalar_array(
+        &mut self,
+        t: Type,
+        items: impl ExactSizeIterator<Item = Value>,
+    ) -> Result<Value, Trap> {
+        self.prepare_cell()?;
+        let start = self.values.len();
+        let end = start + items.len();
+        if end > self.values.capacity() {
+            let room = self.limits.bytes.saturating_sub(self.reserved());
+            reserve_tail(&mut self.values, items.len(), self.limits.storage, room)?;
+        }
+        let r = start..end;
+        self.values.extend(items);
+        Ok(self.publish(t, Stored::Values(r)))
+    }
+    // Keep source ranges as indices across a possible arena relocation.
+    pub(crate) fn copy_bytes(&mut self, ty: Type, inputs: &[Value]) -> Result<Value, Trap> {
+        let mut n = 0usize;
+        for &v in inputs {
+            n = n
+                .checked_add(self.as_bytes(v)?.len())
+                .ok_or(Trap::HeapLimit)?;
+        }
+        let remaining = self.prepare()?;
+        let dest = reserve_tail(&mut self.bytes, n, self.limits.storage, remaining)?;
+        for &v in inputs {
+            // All handles were validated above. Only arena data can alias the destination.
+            let Value::Ref(handle) = v else {
+                return Err(Trap::InvalidHandle);
+            };
+            match self.cells[handle.index as usize]
+                .data
+                .as_ref()
+                .ok_or(Trap::InvalidHandle)?
+            {
+                Stored::Bytes(r) => self.bytes.extend_from_within(r.clone()),
+                other => self.bytes.extend_from_slice(other.bytes(&[])?),
+            }
+        }
+        Ok(self.publish(ty, Stored::Bytes(dest)))
+    }
+    pub(crate) fn update(
+        &mut self,
+        ty: Type,
+        src: Value,
+        tail: &[Value],
+        replace: Option<usize>,
+    ) -> Result<Value, Trap> {
+        let Stored::Values(r) = self.stored(src)? else {
+            return Err(Trap::InvalidHandle);
+        };
+        let r = r.clone();
+        let n = r
+            .len()
+            .checked_add(if replace.is_some() { 0 } else { tail.len() })
+            .ok_or(Trap::HeapLimit)?;
+        let remaining = self.prepare()?;
+        let dest = reserve_tail(&mut self.values, n, self.limits.storage, remaining)?;
+        self.values.extend_from_within(r);
+        if let Some(i) = replace {
+            self.values[dest.start + i + 1] = tail[1];
+        } else {
+            self.values.extend_from_slice(tail);
+        }
+        Ok(self.publish(ty, Stored::Values(dest)))
+    }
+    pub(crate) fn keys(&mut self, ty: Type, src: Value) -> Result<Value, Trap> {
+        let Stored::Values(r) = self.stored(src)? else {
+            return Err(Trap::InvalidHandle);
+        };
+        let r = r.clone();
+        let remaining = self.prepare()?;
+        let dest = reserve_tail(
+            &mut self.values,
+            r.len() / 2,
+            self.limits.storage,
+            remaining,
+        )?;
+        for i in r.step_by(2) {
+            self.values.push(self.values[i]);
+        }
+        Ok(self.publish(ty, Stored::Values(dest)))
+    }
+    #[inline]
+    fn publish(&mut self, ty: Type, data: Stored<'a>) -> Value {
+        let index = *self.free.last().unwrap();
+        let cell = &mut self.cells[index];
+        let generation = cell.generation + 1;
+        self.free.pop();
+
+        cell.generation = generation;
+        cell.data = Some(data);
+        Value::Ref(Handle {
+            owner: self.owner,
+            index: index as u32,
+            generation,
+            ty,
+        })
+    }
+    fn stored(&self, v: Value) -> Result<&Stored<'a>, Trap> {
+        let Value::Ref(h) = v else {
+            return Err(Trap::InvalidHandle);
+        };
+        self.cells
+            .get(h.index as usize)
+            .filter(|c| h.owner == self.owner && c.generation == h.generation)
+            .and_then(|c| c.data.as_ref())
+            .ok_or(Trap::InvalidHandle)
+    }
+    pub(crate) fn get(&self, v: Value) -> Result<View<'_>, Trap> {
+        // Published cells always have a positive generation. A generation of
+        // zero and a nonzero index encodes a capture-free site, never a cell.
+        if let Value::Ref(h) = v
+            && h.generation == 0
+            && h.owner == self.owner
+            && h.index != 0
+        {
+            return Ok(View::EmptyClosure(h.index as usize - 1));
+        }
+        Ok(match self.stored(v)? {
+            b @ (Stored::Bytes(_) | Stored::Borrowed(_) | Stored::Owned(_)) => {
+                View::Bytes(b.bytes(&self.bytes)?)
+            }
+            Stored::Values(r) => View::Values(&self.values[r.clone()]),
+            Stored::External(k) => View::External(*k),
+            Stored::Shared(_) | Stored::Pointer(Some(_)) => View::Pointer,
+            Stored::Pointer(None) => return Err(Trap::InvalidHandle),
+        })
+    }
+    /// Borrow immutable UTF-8 for the heap lifetime. The host retains the storage.
+    pub fn borrow_text(&mut self, text: &'a str) -> Result<Value, Trap> {
+        if text.len() > self.limits.bytes {
+            return Err(Trap::HeapLimit);
+        }
+        self.prepare_cell()?;
+        Ok(self.publish(Type::Str, Stored::Borrowed(text)))
+    }
+    /// Adopt a String without moving its bytes. Charge its full capacity until GC.
+    pub fn take_text(&mut self, text: String) -> Result<Value, Trap> {
+        if matches!(self.limits.storage, Storage::Fixed) {
+            return Err(Trap::HeapLimit);
+        }
+        self.prepare_cell()?;
+        self.room(text.capacity())?;
+        self.owned_capacity += text.capacity();
+        Ok(self.publish(Type::Str, Stored::Owned(text)))
+    }
+    pub fn text(&mut self, s: &str) -> Result<Value, Trap> {
+        self.bytes_value(Type::Str, s.as_bytes())
+    }
+    pub fn bytes(&mut self, b: &[u8]) -> Result<Value, Trap> {
+        self.bytes_value(Type::Bytes, b)
+    }
+    pub(crate) fn bytes_value(&mut self, t: Type, b: &[u8]) -> Result<Value, Trap> {
+        if b.len() > self.limits.bytes {
+            return Err(Trap::HeapLimit);
+        }
+        self.insert(t, View::Bytes(b))
+    }
+    pub(crate) fn intern(&mut self, src: Value) -> Result<Value, Trap> {
+        let b = self.as_bytes(src)?;
+        for &a in &self.atoms {
+            if self.as_bytes(a)? == b {
+                return Ok(a);
+            }
+        }
+        let bytes = self
+            .atom_bytes
+            .checked_add(b.len())
+            .ok_or(Trap::AtomLimit)?;
+        if self.atoms.len() >= self.limits.atoms || bytes > self.limits.atom_bytes {
+            return Err(Trap::AtomLimit);
+        }
+        if self.atoms.len() == self.atoms.capacity() {
+            if matches!(self.limits.storage, Storage::Fixed) {
+                return Err(Trap::HeapLimit);
+            }
+            self.room(size_of::<Value>())?;
+            self.atoms
+                .try_reserve_exact(1)
+                .map_err(|_| Trap::OutOfMemory)?;
+        }
+        let v = self.copy_bytes(Type::Atom, &[src])?;
+        self.atoms.push(v);
+        self.atom_bytes = bytes;
+        Ok(v)
+    }
+    /// Retag an immutable handle only. Both views keep the same GC cell alive.
+    pub(crate) fn byte_view(&self, value: Value, ty: Type) -> Result<Value, Trap> {
+        let Value::Ref(mut handle) = value else {
+            return Err(Trap::InvalidHandle);
+        };
+        match (handle.ty, ty) {
+            (Type::Str, Type::Bytes) => {
+                self.stored(value)?;
+            }
+            (Type::Bytes, Type::Str) => {
+                std::str::from_utf8(self.as_bytes(value)?).map_err(|_| Trap::Decode)?;
+            }
+            _ => return Err(Trap::SignatureMismatch),
+        }
+        handle.ty = ty;
+        Ok(Value::Ref(handle))
+    }
+    pub fn as_bytes(&self, v: Value) -> Result<&[u8], Trap> {
+        match self.get(v)? {
+            View::Bytes(b) => Ok(b),
+            _ => Err(Trap::InvalidHandle),
+        }
+    }
+    pub fn as_str(&self, v: Value) -> Result<&str, Trap> {
+        match self.stored(v)? {
+            Stored::Owned(s) => Ok(s.as_str()),
+            Stored::Borrowed(s) => Ok(s),
+            other => str::from_utf8(other.bytes(&self.bytes)?).map_err(|_| Trap::InvalidHandle),
+        }
+    }
+    // The current heap owns every live frame. Callbacks that change its
+    // identity abort before dispatch can resume.
+    #[inline]
+    pub(crate) fn array_get(&self, bits: u64, index: usize) -> Result<Value, Trap> {
+        let cell = self
+            .cells
+            .get(bits as u32 as usize)
+            .ok_or(Trap::InvalidHandle)?;
+        if cell.generation != (bits >> 32) as u32 {
+            return Err(Trap::InvalidHandle);
+        }
+        let Some(Stored::Values(r)) = &cell.data else {
+            return Err(Trap::InvalidHandle);
+        };
+        self.values[r.clone()]
+            .get(index)
+            .copied()
+            .ok_or(Trap::Bounds)
+    }
+    pub fn values(&self, v: Value) -> Result<&[Value], Trap> {
+        match self.get(v)? {
+            View::Values(v) => Ok(v),
+            _ => Err(Trap::InvalidHandle),
+        }
+    }
+    pub fn host_object(&mut self, types: &Registry, ty: Type, key: u64) -> Result<Value, Trap> {
+        if !matches!(types.descriptor(ty).map(|d| &d.kind), Some(Kind::Opaque)) {
+            return Err(Trap::SignatureMismatch);
+        }
+        self.insert(ty, View::External(key))
+    }
+    pub fn host_key(&self, v: Value) -> Result<u64, Trap> {
+        match self.get(v)? {
+            View::External(n) => Ok(n),
+            _ => Err(Trap::InvalidHandle),
+        }
+    }
+    pub fn equal(&self, a: Value, b: Value) -> Result<bool, Trap> {
+        if a.ty() != b.ty() {
+            return Ok(false);
+        }
+        if matches!(a.ty(), Type::Str | Type::Bytes) {
+            return Ok(self.as_bytes(a)? == self.as_bytes(b)?);
+        }
+        Ok(a == b)
+    }
+    pub fn validate(&self, types: &Registry, v: Value) -> Result<(), Trap> {
+        if !types.valid(v.ty()) || matches!(v,Value::Type(t) if !types.valid(t)) {
+            return Err(Trap::SignatureMismatch);
+        }
+        if matches!(v, Value::Ref(_))
+            && let View::EmptyClosure(site) = self.get(v)?
+            && !matches!(types.descriptor(v.ty()).map(|d|&d.kind),Some(Kind::Closure{captures,..}) if captures.get(site).is_some_and(Vec::is_empty))
+        {
+            return Err(Trap::InvalidHandle);
+        }
+        Ok(())
+    }
+    fn payload(&self) -> usize {
+        self.owned_capacity + self.bytes.len() + self.values.len() * size_of::<Value>()
+    }
+    pub(crate) fn should_collect(&self) -> bool {
+        let growth = self.live() - self.last_live;
+        let objects = (self.limits.objects.saturating_sub(self.last_live) / 2).clamp(1, 32);
+        let bytes = (self.limits.bytes.saturating_sub(self.last_payload) / 4).clamp(1, 16384);
+        growth >= objects || self.payload() - self.last_payload >= bytes
+    }
+    pub fn collections(&self) -> usize {
+        self.collections
+    }
+    pub(crate) fn collection_cost(&self) -> usize {
+        let cells = self.cells.len();
+        let passes = 4 + 2 * cells.max(1).ilog2() as usize;
+        cells
+            .saturating_mul(passes)
+            .saturating_add(self.payload())
+            .saturating_add(self.atoms.len())
+            .saturating_add(self.roots.len())
+    }
+    pub(crate) fn revision(&self) -> (u32, usize) {
+        (self.owner, self.collections)
+    }
+    pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>) {
+        self.collections = self.collections.saturating_add(1);
+        let owner = self.owner;
+        let mark = |v: Value, cells: &mut [Cell<'a>], work: &mut Pool<'_, usize>| {
+            if let Value::Ref(h) = v
+                && h.owner == owner
+                && let Some(c) = cells.get_mut(h.index as usize)
+                && c.generation == h.generation
+                && c.data.is_some()
+                && !c.marked
+            {
+                c.marked = true;
+                work.push(h.index as usize);
+            }
+        };
+        for w in &self.roots {
+            if let Some(v) = w.upgrade() {
+                mark(*v, &mut self.cells, &mut self.work)
+            }
+        }
+        for v in roots.chain(self.atoms.iter().copied()) {
+            mark(v, &mut self.cells, &mut self.work)
+        }
+        while let Some(i) = self.work.pop() {
+            if let Some(Stored::Values(r)) = &self.cells[i].data {
+                for &v in &self.values[r.clone()] {
+                    mark(v, &mut self.cells, &mut self.work)
+                }
+            }
+        }
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            if !c.marked
+                && let Some(data) = c.data.take()
+            {
+                if let Stored::Owned(text) = data {
+                    self.owned_capacity -= text.capacity();
+                }
+                self.free.push(i)
+            }
+            c.marked = false;
+        }
+        self.last_live = self.live();
+        if self.last_live == 0 {
+            self.bytes.clear();
+            self.values.clear();
+            self.last_payload = 0;
+            return;
+        }
+        compact(&mut self.bytes, &mut self.cells, &mut self.work, |d| {
+            if let Stored::Bytes(r) = d {
+                Some(r)
+            } else {
+                None
+            }
+        });
+        compact(&mut self.values, &mut self.cells, &mut self.work, |d| {
+            if let Stored::Values(r) = d {
+                Some(r)
+            } else {
+                None
+            }
+        });
+        self.last_payload = self.payload();
+    }
+}
+
+impl Handle {
+    pub(crate) fn from_bits(bits: u64, owner: u32, ty: Type) -> Self {
+        Self {
+            owner,
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+            ty,
+        }
+    }
+    pub(crate) fn bits(self) -> u64 {
+        (u64::from(self.generation) << 32) | u64::from(self.index)
+    }
+}
+impl<'a> Heap<'a> {
+    pub(crate) fn identity(&self) -> u32 {
+        self.owner
+    }
+    pub(crate) fn resolve(&self, bits: u64, ty: Type) -> Result<Value, Trap> {
+        let v = Value::Ref(Handle::from_bits(bits, self.owner, ty));
+        self.get(v)?;
+        Ok(v)
+    }
+}
+
+impl Heap<'_> {
+    pub(crate) fn close(&mut self, ty: Type, site: usize, args: &[Value]) -> Result<Value, Trap> {
+        if args.is_empty() {
+            if self.owner == 0 || site >= MAX_FUNCTIONS {
+                return Err(Trap::HeapLimit);
+            }
+            return Ok(Value::Ref(Handle {
+                owner: self.owner,
+                generation: 0,
+                index: site as u32 + 1,
+                ty,
+            }));
+        }
+        let room = self.prepare()?;
+        let r = reserve_tail(&mut self.values, args.len() + 1, self.limits.storage, room)?;
+        self.values.push(Value::I64(site as i64));
+        self.values.extend_from_slice(args);
+        Ok(self.publish(ty, Stored::Values(r)))
+    }
+    pub fn array(&mut self, types: &Registry, ty: Type, values: &[Value]) -> Result<Value, Trap> {
+        let Some(Kind::Array(element)) = types.descriptor(ty).map(|d| &d.kind) else {
+            return Err(Trap::SignatureMismatch);
+        };
+        for &value in values {
+            if value.ty() != *element {
+                return Err(Trap::SignatureMismatch);
+            }
+            self.validate(types, value)?;
+        }
+        self.insert(ty, View::Values(values))
+    }
+    pub fn pack(
+        &mut self,
+        types: &Registry,
+        t: Type,
+        tag: usize,
+        fields: &[Value],
+    ) -> Result<Value, Trap> {
+        let v = types.variant(t, tag).ok_or(Trap::InvalidVariant)?;
+        if !(1..=MAX_WIDTH).contains(&types.width(t)) || fields.len() != v.fields.len() {
+            return Err(Trap::SignatureMismatch);
+        }
+        let mut data = [Value::Bool(false); MAX_WIDTH];
+        let vals = &mut data[..types.width(t)];
+        vals[0] = Value::I64(tag as i64);
+        let mut offset = 1;
+        for (&arg, (_, ty)) in fields.iter().zip(&v.fields) {
+            self.validate(types, arg)?;
+            if arg.ty() != *ty {
+                return Err(Trap::SignatureMismatch);
+            }
+            if types.inline(*ty) {
+                let src = self.values(arg)?;
+                vals[offset..offset + src.len()].copy_from_slice(src);
+                offset += src.len()
+            } else {
+                vals[offset] = arg;
+                offset += 1
+            }
+        }
+        self.insert(t, View::Values(vals))
+    }
+}

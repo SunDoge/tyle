@@ -1,0 +1,14 @@
+// The host explicitly grants release.
+import fn release(id: i64);
+
+fn main() -> i64 {
+    let mut id = 1;
+    defer release(id);
+    id = 2;
+    if id == 2 {
+        defer release(id);
+        defer release(3);
+        return 42;
+    }
+    0
+}

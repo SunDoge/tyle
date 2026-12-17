@@ -1,0 +1,17 @@
+[package]
+name = "tyle-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Experimental C interface for embedding Tyle scripts"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+# Only this ABI boundary handles raw C pointers.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[dependencies]
+tyle-compiler.workspace = true
+tyle-vm.workspace = true
