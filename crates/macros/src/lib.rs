@@ -88,7 +88,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
             values.push(quote!(#member fields.read::<#ty>()?));
             ids.push(id);
             decls.push(quote!(
-                format!("{}{}",#prefix,<#ty as ::tyle::Tyle>::name())
+                format!("{}{}{}", if public && !#is_enum { "pub " } else { "" }, #prefix,<#ty as ::tyle::Tyle>::name())
             ));
             metadata.push(quote!{
                 if case.fields[#i].0!=#key || case.fields[#i].1!=<#ty as ::tyle::Tyle>::ty(types)? {return Err(::tyle::Trap::SignatureMismatch);}
@@ -134,7 +134,12 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
         impl #impl_generics ::tyle::Tyle for #name #type_generics {
             fn name()->String{stringify!(#name).into()}
             fn matches_name(name:&str)->bool{name==stringify!(#name)}
-            fn declaration()->String{let cases:[String;#count]=[#(#declarations),*]; #declaration}
+            fn declaration()->String{let public = false; let cases:[String;#count]=[#(#declarations),*]; #declaration}
+            fn public_declaration()->String{
+                let public = true;
+                let cases:[String;#count]=[#(#declarations),*];
+                format!("pub {}", #declaration)
+            }
             fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
                 let _guard=::tyle::SchemaGuard::enter::<#schema_type>()?;
                 let ty=types.lookup(stringify!(#name)).ok_or(::tyle::Trap::SignatureMismatch)?;

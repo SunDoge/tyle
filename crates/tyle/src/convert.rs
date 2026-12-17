@@ -11,6 +11,15 @@ pub trait Tyle: Sized {
     fn declaration() -> String {
         String::new()
     }
+    /// Declare this type for use across module boundaries.
+    fn public_declaration() -> String {
+        let declaration = Self::declaration();
+        if declaration.is_empty() {
+            declaration
+        } else {
+            format!("pub {declaration}")
+        }
+    }
     fn ty(types: &Registry) -> Result<Type, Trap> {
         types.lookup(&Self::name()).ok_or(Bad)
     }

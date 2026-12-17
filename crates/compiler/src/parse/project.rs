@@ -89,6 +89,34 @@ impl Project {
         loader: &mut dyn Loader,
         require_main: bool,
     ) -> Result<VerifiedModule> {
+        self.compile_project(entry, loader, require_main, None)
+    }
+
+    /// Load a host-supplied prelude package. Its exported names are available
+    /// unqualified in the entry and retain their identities across imports.
+    pub fn compile_with_prelude(
+        &mut self,
+        entry: &str,
+        loader: &mut dyn Loader,
+        require_main: bool,
+        prelude: &str,
+    ) -> Result<VerifiedModule> {
+        if entry == prelude {
+            return Err(error(
+                Span::default(),
+                "entry and prelude must be distinct packages",
+            ));
+        }
+        self.compile_project(entry, loader, require_main, Some(prelude))
+    }
+
+    fn compile_project(
+        &mut self,
+        entry: &str,
+        loader: &mut dyn Loader,
+        require_main: bool,
+        prelude: Option<&str>,
+    ) -> Result<VerifiedModule> {
         *self = Self::default();
         let arena = Bump::new();
         let mut graph = Graph {
@@ -98,8 +126,14 @@ impl Project {
             visiting: BTreeSet::new(),
             tokens: 0,
         };
+        if let Some(prelude) = prelude {
+            // The entry implicitly imports the prelude, even without a use.
+            graph.visiting.insert(entry.into());
+            graph.load(self, loader, prelude, Span::default())?;
+            graph.visiting.remove(entry);
+        }
         graph.load(self, loader, entry, Span::default())?;
-        let checked = graph.link(self, entry)?;
+        let checked = graph.link(self, entry, prelude)?;
         self.finish(checked, require_main, Some(entry))
     }
     fn finish(
@@ -387,7 +421,12 @@ impl<'a> Access<'a> {
     }
 }
 impl<'a> Graph<'a> {
-    fn link(mut self, project: &Project, entry: &str) -> Result<Checked<'a>> {
+    fn link(
+        mut self,
+        project: &Project,
+        entry: &str,
+        prelude: Option<&str>,
+    ) -> Result<Checked<'a>> {
         let mut tables = BTreeMap::<String, Symbols>::new();
         let mut reserved = BTreeSet::new();
         let mut imports = BTreeSet::new();
@@ -418,7 +457,10 @@ impl<'a> Graph<'a> {
                 if !valid(t.text) && !t.text.contains("::") {
                     return Err(syntax(t.span));
                 }
-                let full = if u.package == entry || g[0].text == "import" {
+                let full = if u.package == entry
+                    || prelude == Some(u.package.as_str()) && g[0].public
+                    || g[0].text == "import"
+                {
                     t.text
                 } else {
                     self.arena
@@ -437,6 +479,30 @@ impl<'a> Graph<'a> {
                 };
                 if table.insert(t.text, symbol).is_some() {
                     return Err(diag("E200", "duplicate declaration", t.span));
+                }
+            }
+        }
+        if let Some(prelude) = prelude {
+            let exports: Vec<_> = tables[prelude]
+                .iter()
+                .filter(|(_, symbol)| symbol.public)
+                .map(|(&name, &symbol)| (name, symbol))
+                .collect();
+            let root = tables.get_mut(entry).expect("loaded entry package");
+            for (name, symbol) in exports {
+                if root.insert(name, symbol).is_some() {
+                    let span = self
+                        .units
+                        .iter()
+                        .filter(|u| u.package == entry)
+                        .flat_map(|u| &u.groups)
+                        .filter_map(|g| declaration(g).and_then(|i| g.get(i)))
+                        .find(|t| t.text == name)
+                        .map_or(Span::default(), |t| t.span);
+                    return Err(error(
+                        span,
+                        format!("declaration conflicts with prelude {name}"),
+                    ));
                 }
             }
         }

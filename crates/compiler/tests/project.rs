@@ -187,3 +187,36 @@ fn constant_visibility() {
         }
     }
 }
+
+#[test]
+fn a_host_prelude_shares_identity_with_imported_packages() {
+    let mut files = Files::default();
+    files.add(
+        "entry",
+        "main",
+        "use local::rules; fn main()->i64{let n:Input = rules::make(); n.value}",
+    );
+    files.add(
+        "local/rules",
+        "lib",
+        "use sdk; pub fn make()->sdk::Input { sdk::Input{value:42} }",
+    );
+    files.add("sdk", "prelude", "pub struct Input{pub value:i64}");
+    let mut project = Project::default();
+    let module = project
+        .compile_with_prelude("entry", &mut files, true, "sdk")
+        .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
+
+    let mut files = Files::default();
+    files.add("entry", "main", "fn main()->i64{ hidden() }");
+    files.add("sdk", "prelude", "fn hidden()->i64{42}");
+    assert!(
+        project
+            .compile_with_prelude("entry", &mut files, true, "sdk")
+            .is_err()
+    );
+}
