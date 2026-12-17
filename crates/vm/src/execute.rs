@@ -931,8 +931,20 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         fuel = fuel
                             .checked_sub(bytes.len() as u64)
                             .ok_or_else(|| fail(OutOfFuel))?;
-                        slots[d] =
-                            Slot::encode(self.runtime.heap.bytes_value(t, bytes).map_err(fail)?);
+                        slots[d] = Slot::encode(
+                            self.runtime
+                                .heap
+                                .bytecode_literal(
+                                    heap::LiteralSite {
+                                        module: types.owner,
+                                        function: id,
+                                        instruction: here,
+                                    },
+                                    t,
+                                    bytes,
+                                )
+                                .map_err(fail)?,
+                        );
                     }
                     Concat | Indexed => {
                         let Op::Native(_, _, ref regs) = f.code[here].op else {
