@@ -32,9 +32,9 @@ math = { git = "https://git.example.com/team/toolkit.git", tag = "v1.2.0", packa
 
 | 源码 | 仓库中的包目录 |
 | --- | --- |
-| `use "ui" as ui;` | `packages/ui` |
-| `use "ui/widgets" as controls;` | `packages/ui/widgets` |
-| `use "math" as math;` | `packages/math` |
+| `import "ui";` | `packages/ui` |
+| `import "ui/widgets" as controls;` | `packages/ui/widgets` |
+| `import "math";` | `packages/math` |
 
 - 路径用 `/` 分隔，每段是一个合法的 Tyle 标识符。拒绝绝对路径、空段、`.`、`..` 和符号链接。所选目录必须存在且直接包含至少一个 `.tyl` 文件。选择失败时报告依赖别名、提交和目录，不回退到根包。
 - 同一仓库同一提交共用缓存。锁文件分别记录每条依赖的别名和所选目录。仅修改 `package` 时沿用已锁定的提交并重新校验目录。类型身份按仓库内的完整包路径计算，同一包换别名不会产生新类型。
@@ -48,11 +48,11 @@ math = { git = "https://git.example.com/team/toolkit.git", tag = "v1.2.0", packa
 pub fn width() -> i64 { return 320; }
 ```
 
-`main.tyl` 中的 use 在所在文件生效。
+`main.tyl` 中的模块导入在所在文件生效。
 
 ```tyle
-use "local/layout" as layout;
-use "ui/widgets" as controls;
+import "local/layout";
+import "ui/widgets" as controls;
 
 fn main() -> i64 {
     return controls::fit(layout::width());
@@ -62,8 +62,8 @@ fn main() -> i64 {
 ## 名称与边界
 
 - 一个 Git 仓库根对应一个模块，一个目录内的直接子文件 `*.tyl` 组成一个包，共享声明空间。按相对路径排序读取，按包收集签名，拒绝包间循环依赖。根包可以是库，run 要求入口包有零参数 main。
-- 导入使用 `use "specifier" as alias;`，必须显式指定文件内别名。模块标识是非空字符串字面量，支持普通字符串转义，禁止插值和控制字符。用 `alias::name` 访问公开声明。
-- CLI 的 Loader 按 `/` 分割模块标识。`local` 指当前模块根，其他首段是当前清单中的直接依赖别名。`use "ui" as ui;` 引入清单选定的包，`use "ui/widgets" as widgets;` 引入该目录下的子包。禁止通配导入、越过模块根、未声明的传递依赖和重名绑定。
+- `import "specifier";` 默认用路径最后一段作为文件内的包名。遇到重名或末段无法作为标识符时，用 `import "specifier" as alias;` 指定别名。模块标识是非空字符串字面量，支持普通字符串转义，禁止插值和控制字符。用 `alias::name` 访问公开声明。
+- CLI 的 Loader 按 `/` 分割模块标识。`local` 指当前模块根，其他首段是当前清单中的直接依赖别名。`import "ui";` 引入清单选定的包，`import "ui/widgets";` 引入该目录下的子包。禁止通配导入、越过模块根、未声明的传递依赖和重名绑定。
 - 声明默认包内可见，`pub` 显式导出。公开签名不得泄露私有类型。既有内联 module 保持原样。包别名、内联模块和顶层声明发生冲突时给出诊断。类型身份取决于模块路径、包路径和声明名，局部别名不产生新类型。
 - `import fn` 继续只声明宿主能力。引入代码不会自动授予权限，链接时仍由宿主逐项授权。
 

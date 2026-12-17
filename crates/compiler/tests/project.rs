@@ -32,17 +32,17 @@ fn identity_transitive_imports_and_per_file_aliases() {
     files.add(
         "local",
         "main",
-        r#"use "vfs:fixture\u0020with space" as ui; fn main()->i64{ui::scale(width())}"#,
+        r#"import "vfs:fixture\u0020with space" as ui; fn main()->i64{ui::scale(width())}"#,
     );
     files.add(
         "local",
         "helper",
-        "use \"local/base\" as ui; fn width()->ui::Size{ui::Size{value:21}}",
+        "import \"local/base\" as ui; fn width()->ui::Size{ui::Size{value:21}}",
     );
     files.add(
         "local/window",
         "lib",
-        "use \"local/base\" as base; pub fn scale(size:base::Size)->i64{twice(size.value)}",
+        "import \"local/base\"; pub fn scale(size:base::Size)->i64{twice(size.value)}",
     );
     files.add("local/window", "helper", "fn twice(x:i64)->i64{x*2}");
     files.add("local/base", "lib", "pub struct Size{pub value:i64}");
@@ -54,53 +54,83 @@ fn identity_transitive_imports_and_per_file_aliases() {
     assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
 }
 #[test]
-fn module_import_requires_a_literal_and_an_explicit_alias() {
-    for use_statement in [
-        "use local::lib as lib;",
-        r#"use "local/lib";"#,
-        r#"use "local/${"lib"}" as lib;"#,
-        r#"use "" as lib;"#,
-        r#"use "local/\u0000lib" as lib;"#,
+fn module_import_requires_a_literal_and_a_valid_binding() {
+    for statement in [
+        r#"import "local/${"lib"}" as lib;"#,
+        r#"import "" as lib;"#,
+        r#"import "local/\u0000lib" as lib;"#,
+        r#"import "local/lib" as fn;"#,
+        r#"import "local/my-lib";"#,
+        r#"import "local/fn";"#,
+        r#"import "vfs:fixture with space";"#,
     ] {
         let mut files = Files::default();
-        files.add("local", "main", use_statement);
+        files.add("local", "main", statement);
         files.add("local/lib", "lib", "pub fn answer()->i64{42}");
         let err = Project::default()
             .compile("local", &mut files, false)
             .err()
-            .expect(use_statement);
-        assert_eq!(err.code, "E250", "{use_statement}: {err:?}");
-        assert!(files.0.contains_key("local/lib"), "{use_statement}");
+            .expect(statement);
+        assert_eq!(err.code, "E250", "{statement}: {err:?}");
+        assert!(files.0.contains_key("local/lib"), "{statement}");
     }
+}
+#[test]
+fn default_package_bindings_can_be_disambiguated_with_as() {
+    let compile = |second: &str| {
+        let mut files = Files::default();
+        files.add(
+            "local",
+            "main",
+            &format!(
+                r#"import "local/one/lib"; {second} fn main()->i64{{lib::value()+other::value()}}"#
+            ),
+        );
+        files.add("local/one/lib", "lib", "pub fn value()->i64{20}");
+        files.add("local/two/lib", "lib", "pub fn value()->i64{22}");
+        Project::default().compile("local", &mut files, true)
+    };
+    let err = compile(r#"import "local/two/lib";"#)
+        .err()
+        .expect("duplicate name");
+    assert_eq!(err.code, "E250");
+    assert!(err.message.contains("use as"), "{err:?}");
+    let module = compile(r#"import "local/two/lib" as other;"#).unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
 }
 #[test]
 fn invalid_projects() {
     for (root, lib) in [
+        (r#"use "local/lib" as lib; fn main()->i64{0}"#, ""),
+        ("use local::lib; fn main()->i64{0}", ""),
         (
-            "use \"local/lib\" as lib; fn main()->i64{lib::hidden()}",
+            "import \"local/lib\"; fn main()->i64{lib::hidden()}",
             "fn hidden()->i64{1}",
         ),
         (
-            "use \"local/lib\" as lib; fn main()->i64{0}",
-            "use \"local\" as local;",
+            "import \"local/lib\"; fn main()->i64{0}",
+            "import \"local\";",
         ),
         (
-            "use \"local/lib\" as lib; fn main()->i64{0}",
+            "import \"local/lib\"; fn main()->i64{0}",
             "struct S{} pub fn leak()->S{S{}}",
         ),
         (
-            "use \"local/lib\" as lib; fn main()->i64{lib::S{x:1}.x}",
+            "import \"local/lib\"; fn main()->i64{lib::S{x:1}.x}",
             "pub struct S{x:i64}",
         ),
         (
-            "use \"local/lib\" as lib; fn main()->i64{lib::get_value()}",
+            "import \"local/lib\"; fn main()->i64{lib::get_value()}",
             "pub fn get_value()->i64{main()}",
         ),
         (
-            "use \"local/lib\" as lib; use \"local/lib\" as lib; fn main()->i64{0}",
+            "import \"local/lib\"; import \"local/lib\"; fn main()->i64{0}",
             "",
         ),
-        ("use \"local/lib\" as lib; fn lib(){} fn main()->i64{0}", ""),
+        ("import \"local/lib\"; fn lib(){} fn main()->i64{0}", ""),
     ] {
         let mut files = Files::default();
         files.add("local", "main", root);
@@ -119,7 +149,7 @@ fn diagnostic_spans_are_byte_offsets_in_original_file() {
     files.add(
         "local",
         "main",
-        "use \"local/lib\" as lib; fn main()->i64{lib::answer()}",
+        "import \"local/lib\"; fn main()->i64{lib::answer()}",
     );
     let src = "// 🦀\npub fn answer()->i64{missing}";
     files.add("local/lib", "answer", src);
@@ -152,7 +182,7 @@ fn public_methods_can_use_private_state_but_cannot_expose_private_types() {
         files.add(
             "local",
             "main",
-            &format!("use \"local/lib\" as lib;fn main()->i64{{{code}}}"),
+            &format!("import \"local/lib\";fn main()->i64{{{code}}}"),
         );
         files.add("local/lib", "lib", &source);
         let result = Project::default().compile("local", &mut files, true);
@@ -165,13 +195,15 @@ fn libraries_do_not_grant_imports_and_aliases_stay_local() {
     files.add(
         "local",
         "main",
-        "use \"local/lib\" as lib; pub fn run()->i64{lib::answer()}",
+        "import \"local/lib\"; pub fn run()->i64{lib::answer()}",
     );
     files.add(
         "local/lib",
         "lib",
-        "import fn external()->i64; pub fn answer()->i64{external()}",
+        r#"import fn external()->i64; import "local/helper";
+pub fn answer()->i64{external()+helper::offset()}"#,
     );
+    files.add("local/helper", "helper", "pub fn offset()->i64{1}");
     let module = Project::default()
         .compile("local", &mut files, false)
         .unwrap();
@@ -183,7 +215,7 @@ fn libraries_do_not_grant_imports_and_aliases_stay_local() {
     files.add(
         "local",
         "main",
-        "use \"local/lib\" as lib; fn main()->i64{answer()}",
+        "import \"local/lib\"; fn main()->i64{answer()}",
     );
     files.add("local", "helper", "fn answer()->i64{lib::value()}");
     files.add("local/lib", "lib", "pub fn value()->i64{1}");
@@ -204,7 +236,7 @@ fn constant_visibility() {
         files.add(
             "local",
             "main",
-            "use \"local/lib\" as lib; const N=lib::VALUE+1;fn main()->i64{N}",
+            "import \"local/lib\"; const N=lib::VALUE+1;fn main()->i64{N}",
         );
         files.add("local/lib", "lib", decl);
         let result = Project::default().compile("local", &mut files, true);
@@ -228,12 +260,12 @@ fn a_host_prelude_shares_identity_with_imported_packages() {
     files.add(
         "entry",
         "main",
-        "use \"local/rules\" as rules; fn main()->i64{let n:Input = rules::make(); n.value}",
+        "import \"local/rules\"; fn main()->i64{let n:Input = rules::make(); n.value}",
     );
     files.add(
         "local/rules",
         "lib",
-        "use \"sdk\" as sdk; pub fn make()->sdk::Input { sdk::Input{value:42} }",
+        "import \"sdk\"; pub fn make()->sdk::Input { sdk::Input{value:42} }",
     );
     files.add("sdk", "prelude", "pub struct Input{pub value:i64}");
     let mut project = Project::default();

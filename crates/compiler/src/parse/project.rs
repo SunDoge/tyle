@@ -58,6 +58,45 @@ fn valid(name: &str) -> bool {
         && builtin(name).is_none()
         && name.bytes().all(|b| ident(b) || b.is_ascii_digit())
 }
+fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &'a str)> {
+    let start = group[0];
+    if start.attribute.is_some() {
+        return Err(attribute::misplaced(start.span));
+    }
+    let invalid = || error(start.span, r#"expected import "specifier" [as alias];"#);
+    let (literal, alias) = match group {
+        [_, literal, _] => (literal, None),
+        [_, literal, binding, alias, _] if binding.text == "as" && valid(alias.text) => {
+            (literal, Some(alias.text))
+        }
+        _ => return Err(invalid()),
+    };
+    if !literal.text.starts_with('"') {
+        return Err(invalid());
+    }
+    let specifier: String = serde_json::from_str(literal.text)
+        .map_err(|_| error(literal.span, "invalid module specifier string"))?;
+    if specifier.is_empty() || specifier.chars().any(char::is_control) {
+        return Err(error(
+            literal.span,
+            "expected a nonempty module specifier without control characters",
+        ));
+    }
+    let alias = match alias {
+        Some(alias) => alias,
+        None => {
+            let name = specifier.rsplit('/').next().unwrap();
+            if !valid(name) {
+                return Err(error(
+                    literal.span,
+                    "cannot derive a package name from the specifier, add an alias with as",
+                ));
+            }
+            arena.alloc_str(name)
+        }
+    };
+    Ok((specifier, alias))
+}
 impl Project {
     fn file(&self, span: Span) -> Option<&File> {
         let index = self.files.partition_point(|f| f.start <= span.start);
@@ -128,7 +167,7 @@ impl Project {
             tokens: 0,
         };
         if let Some(prelude) = prelude {
-            // The entry implicitly imports the prelude, even without a use.
+            // The entry implicitly imports the prelude.
             graph.visiting.insert(entry.into());
             graph.load(self, loader, prelude, Span::default())?;
             graph.visiting.remove(entry);
@@ -242,37 +281,20 @@ impl<'a> Graph<'a> {
             }
             tokens.pop();
             let mut aliases = BTreeMap::new();
-            let mut i = 0;
-            while tokens.get(i).is_some_and(|t| t.text == "use") {
-                let span = tokens[i].span;
-                let invalid = || error(span, r#"expected use "specifier" as alias;"#);
-                let Some([_, literal, binding, alias, end]) = tokens.get(i..i + 5) else {
-                    return Err(invalid());
-                };
-                if !literal.text.starts_with('"')
-                    || binding.text != "as"
-                    || !valid(alias.text)
-                    || end.text != ";"
-                {
-                    return Err(invalid());
-                }
-                let specifier: String = serde_json::from_str(literal.text)
-                    .map_err(|_| error(literal.span, "invalid module specifier string"))?;
-                if specifier.is_empty() || specifier.chars().any(char::is_control) {
+            let mut groups = project_groups(expand::explicit_results(tokens)?, self.arena)?;
+            for group in groups.extract_if(.., |g| g[0].text == "import" && g[1].text != "fn") {
+                let span = group[0].span;
+                let (specifier, alias) = package_import(&group, self.arena)?;
+                if aliases.contains_key(alias) {
                     return Err(error(
-                        literal.span,
-                        "expected a nonempty module specifier without control characters",
+                        span,
+                        format!("duplicate package binding {alias}, use as to rename the import"),
                     ));
                 }
-                i += 5;
                 let target = loader.resolve(id, &specifier).map_err(|m| error(span, m))?;
-                if aliases.insert(alias.text, (target.clone(), span)).is_some() {
-                    return Err(error(span, "duplicate package binding"));
-                }
                 self.load(project, loader, &target, span)?;
+                aliases.insert(alias, (target, span));
             }
-            tokens.drain(..i);
-            let groups = project_groups(expand::explicit_results(tokens)?, self.arena)?;
             self.units.push(Unit {
                 package: id.to_owned(),
                 aliases,
