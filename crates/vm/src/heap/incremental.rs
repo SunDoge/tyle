@@ -73,7 +73,8 @@ impl Incremental {
         }
     }
 
-    pub(super) fn take_bytes(&mut self, pool: &[u8], len: usize) -> Option<Range<usize>> {
+    #[inline]
+    pub(super) fn take_bytes(&mut self, pool: &[u8], len: usize) -> Option<(Range<usize>, u8)> {
         if len == 0 {
             return None;
         }
@@ -86,8 +87,9 @@ impl Incremental {
         list.head =
             usize::from_ne_bytes(pool[start..start + size_of::<usize>()].try_into().unwrap());
         self.holes -= width;
-        Some(start..start + len)
+        Some((start..start + len, (width - len) as u8))
     }
+    #[inline]
     pub(super) fn take_values(&mut self, pool: &[Value], len: usize) -> Option<Range<usize>> {
         if len == 0 {
             return None;
@@ -139,6 +141,7 @@ fn edges(data: &Stored<'_>) -> Range<usize> {
 }
 
 // Saturation pins a cell until the next full collection. Never wrap an edge count.
+#[inline]
 fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
     let mut saturated = false;
     for &field in fields {
@@ -197,10 +200,10 @@ impl<'a> Heap<'a> {
             match &mut data {
                 Stored::Bytes(r) => {
                     debug_assert_eq!(r.end, self.bytes.len());
-                    if let Some(hole) = gc.take_bytes(&self.bytes, r.len()) {
+                    if let Some((hole, padding)) = gc.take_bytes(&self.bytes, r.len()) {
                         self.bytes.copy_within(r.clone(), hole.start);
                         self.bytes.truncate(r.start);
-                        return self.publish_reused_bytes(ty, hole);
+                        return self.publish_cell(ty, Stored::Bytes(hole), padding);
                     }
                 }
                 Stored::Values(r) | Stored::Collect(r, _) => {
@@ -217,6 +220,7 @@ impl<'a> Heap<'a> {
         self.publish(ty, data)
     }
 
+    #[inline]
     pub(super) fn retain_edges(&mut self, data: &Stored<'_>) {
         adjust(&mut self.cells, self.owner, &self.values[edges(data)], true);
     }

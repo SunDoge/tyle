@@ -415,7 +415,8 @@ impl<'a> Heap<'a> {
         self.ready = total;
         Ok(())
     }
-    #[inline]
+    // Share the growth and generation checks across all builders.
+    #[inline(never)]
     fn prepare_cell(&mut self) -> Result<(), Trap> {
         if self.owner == 0 {
             return Err(Trap::HeapLimit);
@@ -435,59 +436,52 @@ impl<'a> Heap<'a> {
     }
     fn prepare(&mut self) -> Result<usize, Trap> {
         self.prepare_cell()?;
+        self.remaining()
+    }
+
+    fn remaining(&self) -> Result<usize, Trap> {
         self.limits
             .bytes
             .checked_sub(self.reserved())
             .ok_or(Trap::HeapLimit)
     }
-    pub(crate) fn insert(&mut self, ty: Type, data: View<'_>) -> Result<Value, Trap> {
-        if let View::Values([]) = data {
+    pub(crate) fn insert_values(&mut self, ty: Type, values: &[Value]) -> Result<Value, Trap> {
+        if values.is_empty() {
             return self.empty_values(ty);
         }
-        let remaining = self.prepare()?;
-        let stored = match data {
-            View::Bytes(b) => {
-                if let Some(r) = self
-                    .incremental
-                    .as_mut()
-                    .and_then(|gc| gc.take_bytes(&self.bytes, b.len()))
-                {
-                    self.bytes[r.clone()].copy_from_slice(b);
-                    return Ok(self.publish_reused_bytes(ty, r));
-                }
-                let r = reserve_tail(
-                    &mut self.bytes,
-                    b.len(),
-                    self.limits.storage,
-                    remaining,
-                    &mut self.profile,
-                )?;
-                self.bytes.extend_from_slice(b);
-                Stored::Bytes(r)
-            }
-            View::Values(v) => {
-                if let Some(r) = self
-                    .incremental
-                    .as_mut()
-                    .and_then(|gc| gc.take_values(&self.values, v.len()))
-                {
-                    self.values[r.clone()].copy_from_slice(v);
-                    return Ok(self.publish(ty, Stored::Values(r)));
-                }
-                let r = reserve_tail(
-                    &mut self.values,
-                    v.len(),
-                    self.limits.storage,
-                    remaining,
-                    &mut self.profile,
-                )?;
-                self.values.extend_from_slice(v);
-                Stored::Values(r)
-            }
-            View::External(k) => Stored::External(k),
-            View::Pointer | View::EmptyClosure(_) => return Err(Trap::InvalidHandle),
+        let range = self.copy_values(values)?;
+        Ok(self.publish(ty, Stored::Values(range)))
+    }
+
+    #[inline]
+    fn reuse_values(&mut self, n: usize) -> Option<Range<usize>> {
+        self.incremental.as_mut()?.take_values(&self.values, n)
+    }
+
+    #[inline]
+    fn reuse_bytes(&mut self, n: usize) -> Option<(Range<usize>, u8)> {
+        self.incremental.as_mut()?.take_bytes(&self.bytes, n)
+    }
+
+    #[inline]
+    fn copy_values(&mut self, values: &[Value]) -> Result<Range<usize>, Trap> {
+        self.prepare_cell()?;
+        let range = if let Some(r) = self.reuse_values(values.len()) {
+            self.values[r.clone()].copy_from_slice(values);
+            r
+        } else {
+            let remaining = self.remaining()?;
+            let r = reserve_tail(
+                &mut self.values,
+                values.len(),
+                self.limits.storage,
+                remaining,
+                &mut self.profile,
+            )?;
+            self.values.extend_from_slice(values);
+            r
         };
-        Ok(self.publish(ty, stored))
+        Ok(range)
     }
 
     fn empty_values(&mut self, ty: Type) -> Result<Value, Trap> {
@@ -517,10 +511,16 @@ impl<'a> Heap<'a> {
             return self.empty_values(t);
         }
         self.prepare_cell()?;
+        if let Some(r) = self.reuse_values(items.len()) {
+            for (slot, item) in self.values[r.clone()].iter_mut().zip(items) {
+                *slot = item;
+            }
+            return Ok(self.publish(t, Stored::Values(r)));
+        }
         let start = self.values.len();
-        let end = start + items.len();
+        let end = start.checked_add(items.len()).ok_or(Trap::HeapLimit)?;
         if end > self.values.capacity() {
-            let room = self.limits.bytes.saturating_sub(self.reserved());
+            let room = self.remaining()?;
             reserve_tail(
                 &mut self.values,
                 items.len(),
@@ -531,7 +531,7 @@ impl<'a> Heap<'a> {
         }
         let r = start..end;
         self.values.extend(items);
-        Ok(self.publish_tail(t, Stored::Values(r)))
+        Ok(self.publish(t, Stored::Values(r)))
     }
     // Keep source ranges as indices across a possible arena relocation.
     pub(crate) fn copy_bytes(&mut self, ty: Type, inputs: &[Value]) -> Result<Value, Trap> {
@@ -541,29 +541,60 @@ impl<'a> Heap<'a> {
                 .checked_add(self.as_bytes(v)?.len())
                 .ok_or(Trap::HeapLimit)?;
         }
-        let remaining = self.prepare()?;
-        let dest = reserve_tail(
-            &mut self.bytes,
-            n,
-            self.limits.storage,
-            remaining,
-            &mut self.profile,
-        )?;
+        self.prepare_cell()?;
+        let hole = self.reuse_bytes(n);
+        let dest = if let Some((r, _)) = &hole {
+            r.clone()
+        } else {
+            let room = self.remaining()?;
+            reserve_tail(
+                &mut self.bytes,
+                n,
+                self.limits.storage,
+                room,
+                &mut self.profile,
+            )?
+        };
+        let mut at = dest.start;
         for &v in inputs {
-            // All handles were validated above. Only arena data can alias the destination.
-            let Value::Ref(handle) = v else {
-                return Err(Trap::InvalidHandle);
-            };
-            match self.cells[handle.index as usize]
-                .data
-                .as_ref()
-                .ok_or(Trap::InvalidHandle)?
-            {
-                Stored::Bytes(r) => self.bytes.extend_from_within(r.clone()),
-                other => self.bytes.extend_from_slice(other.bytes(&[])?),
+            // Source handles and the total length were checked before
+            // removing a hole. No collection runs during the copy.
+            at += self.write_bytes(v, None, at);
+        }
+        debug_assert_eq!(at, dest.end);
+        Ok(match hole {
+            Some((_, padding)) => self.publish_cell(ty, Stored::Bytes(dest), padding),
+            None => self.publish(ty, Stored::Bytes(dest)),
+        })
+    }
+
+    // Copy a validated slice into a reserved tail or a disjoint free block.
+    // Pool sources are addressed by index even after a reallocation.
+    fn write_bytes(&mut self, v: Value, range: Option<Range<usize>>, at: usize) -> usize {
+        let Value::Ref(h) = v else { unreachable!() };
+        match self.cells[h.index as usize].data.as_ref().unwrap() {
+            Stored::Bytes(src) => {
+                let r =
+                    range.map_or_else(|| src.clone(), |r| src.start + r.start..src.start + r.end);
+                let len = r.len();
+                if at == self.bytes.len() {
+                    self.bytes.extend_from_within(r);
+                } else {
+                    self.bytes.copy_within(r, at);
+                }
+                len
+            }
+            other => {
+                let b = other.bytes(&[]).unwrap();
+                let b = range.map_or(b, |r| &b[r]);
+                if at == self.bytes.len() {
+                    self.bytes.extend_from_slice(b);
+                } else {
+                    self.bytes[at..at + b.len()].copy_from_slice(b);
+                }
+                b.len()
             }
         }
-        Ok(self.publish_tail(ty, Stored::Bytes(dest)))
     }
     pub(crate) fn update(
         &mut self,
@@ -580,21 +611,33 @@ impl<'a> Heap<'a> {
             .len()
             .checked_add(if replace.is_some() { 0 } else { tail.len() })
             .ok_or(Trap::HeapLimit)?;
-        let remaining = self.prepare()?;
-        let dest = reserve_tail(
-            &mut self.values,
-            n,
-            self.limits.storage,
-            remaining,
-            &mut self.profile,
-        )?;
-        self.values.extend_from_within(r);
+        self.prepare_cell()?;
+        let dest = if let Some(dest) = self.reuse_values(n) {
+            let split = dest.start + r.len();
+            self.values.copy_within(r, dest.start);
+            if replace.is_none() {
+                self.values[split..dest.end].copy_from_slice(tail);
+            }
+            dest
+        } else {
+            let room = self.remaining()?;
+            let dest = reserve_tail(
+                &mut self.values,
+                n,
+                self.limits.storage,
+                room,
+                &mut self.profile,
+            )?;
+            self.values.extend_from_within(r);
+            if replace.is_none() {
+                self.values.extend_from_slice(tail);
+            }
+            dest
+        };
         if let Some(i) = replace {
             self.values[dest.start + i + 1] = tail[1];
-        } else {
-            self.values.extend_from_slice(tail);
         }
-        Ok(self.publish_tail(ty, Stored::Values(dest)))
+        Ok(self.publish(ty, Stored::Values(dest)))
     }
     // Iterator collection uses a private immutable chain. Each append stores
     // two values, and only the finished array exposes a contiguous slice.
@@ -616,16 +659,8 @@ impl<'a> Heap<'a> {
             .collect_len(chain)?
             .checked_add(1)
             .ok_or(Trap::HeapLimit)?;
-        let remaining = self.prepare()?;
-        let range = reserve_tail(
-            &mut self.values,
-            2,
-            self.limits.storage,
-            remaining,
-            &mut self.profile,
-        )?;
-        self.values.extend([chain, item]);
-        Ok(self.publish_tail(ty, Stored::Collect(range, len)))
+        let range = self.copy_values(&[chain, item])?;
+        Ok(self.publish(ty, Stored::Collect(range, len)))
     }
 
     pub(crate) fn collect_finish(&mut self, ty: Type, mut chain: Value) -> Result<Value, Trap> {
@@ -670,11 +705,6 @@ impl<'a> Heap<'a> {
         }
         Ok(self.publish_tail(ty, Stored::Values(dest)))
     }
-    fn publish_reused_bytes(&mut self, ty: Type, r: Range<usize>) -> Value {
-        let padding = incremental::byte_width(r.len()) - r.len();
-        self.publish_padded(ty, Stored::Bytes(r), padding as u8)
-    }
-
     fn publish(&mut self, ty: Type, data: Stored<'a>) -> Value {
         // Only pad new tails when the pool has spare capacity. A tight
         // workspace can still publish the original, unpadded range.
@@ -688,21 +718,23 @@ impl<'a> Heap<'a> {
                 padding = extra as u8;
             }
         }
-        self.publish_padded(ty, data, padding)
-    }
-
-    #[inline]
-    fn publish_padded(&mut self, ty: Type, data: Stored<'a>, padding: u8) -> Value {
         if self.incremental.is_some() && matches!(data, Stored::Values(_) | Stored::Collect(..)) {
             self.retain_edges(&data);
         }
-        let index = *self.free.last().unwrap() as usize;
+        self.publish_cell(ty, data, padding)
+    }
+
+    // Publish a prepared cell only after payload accounting and all
+    // heap-to-heap retains are complete. This step cannot fail.
+    #[inline]
+    fn publish_cell(&mut self, ty: Type, data: Stored<'a>, padding: u8) -> Value {
+        let index = self.free.pop().unwrap() as usize;
         let cell = &mut self.cells[index];
         let generation = cell.generation + 1;
-        self.free.pop();
 
         cell.generation = generation;
         cell.padding = padding;
+        assert!(cell.data.is_none(), "free cell is occupied");
         cell.data = Some(data);
         Value::Ref(Handle {
             owner: self.owner,
@@ -711,6 +743,7 @@ impl<'a> Heap<'a> {
             ty,
         })
     }
+    #[inline]
     fn stored(&self, v: Value) -> Result<&Stored<'a>, Trap> {
         let Value::Ref(h) = v else {
             return Err(Trap::InvalidHandle);
@@ -759,9 +792,11 @@ impl<'a> Heap<'a> {
         self.owned_capacity += text.capacity();
         Ok(self.publish(Type::Str, Stored::Owned(text)))
     }
+    #[inline]
     pub fn text(&mut self, s: &str) -> Result<Value, Trap> {
         self.bytes_value(Type::Str, s.as_bytes())
     }
+    #[inline]
     pub fn bytes(&mut self, b: &[u8]) -> Result<Value, Trap> {
         self.bytes_value(Type::Bytes, b)
     }
@@ -786,11 +821,30 @@ impl<'a> Heap<'a> {
         Ok(value)
     }
 
+    #[inline]
     pub(crate) fn bytes_value(&mut self, t: Type, b: &[u8]) -> Result<Value, Trap> {
         if b.len() > self.limits.bytes {
             return Err(Trap::HeapLimit);
         }
-        self.insert(t, View::Bytes(b))
+        self.prepare_cell()?;
+        if let Some((r, padding)) = self.reuse_bytes(b.len()) {
+            self.bytes[r.clone()].copy_from_slice(b);
+            return Ok(self.publish_cell(t, Stored::Bytes(r), padding));
+        }
+        self.append_bytes(t, b)
+    }
+
+    fn append_bytes(&mut self, t: Type, b: &[u8]) -> Result<Value, Trap> {
+        let remaining = self.remaining()?;
+        let r = reserve_tail(
+            &mut self.bytes,
+            b.len(),
+            self.limits.storage,
+            remaining,
+            &mut self.profile,
+        )?;
+        self.bytes.extend_from_slice(b);
+        Ok(self.publish(t, Stored::Bytes(r)))
     }
     pub(crate) fn intern(&mut self, src: Value) -> Result<Value, Trap> {
         let b = self.as_bytes(src)?;
@@ -885,7 +939,8 @@ impl<'a> Heap<'a> {
         if !matches!(types.descriptor(ty).map(|d| &d.kind), Some(Kind::Opaque)) {
             return Err(Trap::SignatureMismatch);
         }
-        self.insert(ty, View::External(key))
+        self.prepare_cell()?;
+        Ok(self.publish(ty, Stored::External(key)))
     }
     pub fn host_key(&self, v: Value) -> Result<u64, Trap> {
         match self.get(v)? {
@@ -902,6 +957,7 @@ impl<'a> Heap<'a> {
         }
         Ok(a == b)
     }
+    #[inline]
     pub fn validate(&self, types: &Registry, v: Value) -> Result<(), Trap> {
         if !types.valid(v.ty()) || matches!(v,Value::Type(t) if !types.valid(t)) {
             return Err(Trap::SignatureMismatch);
@@ -1125,6 +1181,7 @@ impl Heap<'_> {
         self.values.extend_from_slice(args);
         Ok(self.publish_tail(ty, Stored::Values(r)))
     }
+    #[inline]
     pub fn array(&mut self, types: &Registry, ty: Type, values: &[Value]) -> Result<Value, Trap> {
         let Some(Kind::Array(element)) = types.descriptor(ty).map(|d| &d.kind) else {
             return Err(Trap::SignatureMismatch);
@@ -1135,7 +1192,23 @@ impl Heap<'_> {
             }
             self.validate(types, value)?;
         }
-        self.insert(ty, View::Values(values))
+        if values.is_empty() {
+            return self.empty_values(ty);
+        }
+        let range = self.copy_values(values)?;
+        // All handles were checked above. No safe point can intervene.
+        // Count edges only once all fallible operations have succeeded.
+        if self.incremental.is_some() {
+            for &v in values {
+                if let Value::Ref(h) = v
+                    && h.generation != 0
+                {
+                    let c = &mut self.cells[h.index as usize];
+                    c.incoming = c.incoming.saturating_add(1);
+                }
+            }
+        }
+        Ok(self.publish_cell(ty, Stored::Values(range), 0))
     }
     pub fn pack(
         &mut self,
@@ -1166,6 +1239,6 @@ impl Heap<'_> {
                 offset += 1
             }
         }
-        self.insert(t, View::Values(vals))
+        self.insert_values(t, vals)
     }
 }

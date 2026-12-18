@@ -229,3 +229,30 @@ fn aborted_root_scan_restores_the_free_prefix() {
     rt.collect(&[]);
     assert_eq!(rt.heap.live(), 0);
 }
+
+#[test]
+fn rejected_array_never_retains_earlier_fields() {
+    let (types, row, _) = arrays();
+    let mut rt = Runtime::default();
+    rt.heap.enable_incremental_gc();
+    let stale = rt.heap.text("old").unwrap();
+    rt.collect(&[]);
+    let live = rt.heap.text("new").unwrap();
+    let foreign = Runtime::default().heap.text("foreign").unwrap();
+    for bad in [foreign, stale] {
+        assert_eq!(
+            rt.heap.array(&types, row, &[live, live, bad]),
+            Err(Trap::InvalidHandle)
+        );
+    }
+    assert_eq!(
+        rt.heap.array(&types, row, &[live, Value::I64(4)]),
+        Err(Trap::SignatureMismatch)
+    );
+    for _ in 0..96 {
+        rt.heap.text("garbage").unwrap();
+    }
+    assert!(rt.collect_if_needed(&[]));
+    assert_eq!(rt.heap.incremental_steps(), 1);
+    assert_eq!(rt.heap.live(), 0);
+}

@@ -4,7 +4,7 @@
 
 ## 复现
 
-在 Tyle 仓库根目录执行。需要 Rust、Cargo 和 Python 3。只运行堆实验时省略 Anvix 参数即可。可选的 Anvix 实验读取本地源码，调用该仓库已构建的可信 CLI 导出 SDK，未执行规则声明的动作。
+在 Tyle 仓库根目录执行。需要 Rust、Cargo 和 Python 3。默认运行堆和分配测试。传入 --stack 可追加栈测试，--anvix 可追加构建规则测试。可选的 Anvix 实验读取本地源码，调用该仓库已构建的可信 CLI 导出 SDK，未执行规则声明的动作。
 
 ```sh
 cargo fmt --manifest-path experiments/gc/Cargo.toml -- --check
@@ -12,10 +12,10 @@ cargo clippy --manifest-path experiments/gc/Cargo.toml --locked --all-features -
 python3 experiments/gc/run.py --runs 7
 # 如有相邻 Anvix 仓库
 (cd ../anvix && cargo build --locked --release -p anvix --target-dir target)
-taskset -c 3 python3 experiments/gc/run.py --runs 7 --stack --anvix ../anvix
+taskset -c 4 python3 experiments/gc/run.py --runs 7 --stack --anvix ../anvix
 ```
 
-本次环境为 Intel Core Ultra 9 285K，Linux x86_64，rustc 1.100.1，release、thin LTO、单 codegen unit、strip。堆和栈对照使用 b565944，体积对照从首次接入增量 GC 之前的 192f323 起算，Anvix 4c5d859。每项取七个新进程各列中位数，绑定逻辑 CPU 3，不固定 CPU 频率。计时排除编译。独立的内存测量只运行一次，原始表每轮复用同一组内存读数。归档见 [汇总](results/summary.txt)、[堆数据](results/churn.csv)、[Anvix 数据](results/anvix.csv)。复跑写入 target/results。
+本次环境为 Intel Core Ultra 9 285K，Linux x86_64，rustc 1.100.1，release、thin LTO、单 codegen unit、strip。优化前使用 7378a7a，体积对照从首次接入增量 GC 之前的 192f323 起算，Anvix 4c5d859。每项取七个新进程各列中位数，绑定逻辑 CPU 4，不固定 CPU 频率。计时排除编译。独立的内存测量只运行一次，原始表每轮复用同一组内存读数。归档见 [汇总](results/summary.txt)、[堆数据](results/churn.csv)、[Anvix 数据](results/anvix.csv)。复跑写入 target/results。
 
 ## Anvix 单次构建
 
@@ -23,22 +23,33 @@ taskset -c 3 python3 experiments/gc/run.py --runs 7 --stack --anvix ../anvix
 
 | 文件 | 规则 | 默认关闭 P50 / P99 µs | 自动全量 P50 / P99 µs | 自动增量 P50 / P99 µs |
 | --- | ---: | ---: | ---: | ---: |
-| examples/tyle/BUILD.tyl | 3 | 1.45 / 1.58 | 2.08 / 2.35 | 1.53 / 1.58 |
-| release/BUILD.tyl | 1 | 0.86 / 0.98 | 0.88 / 1.00 | 0.91 / 0.94 |
-| BUILD.tyl | 13 | 6.88 / 7.45 | 14.19 / 15.95 | 8.04 / 8.87 |
+| examples/tyle/BUILD.tyl | 3 | 1.43 / 1.58 | 2.04 / 2.30 | 1.49 / 1.68 |
+| release/BUILD.tyl | 1 | 0.84 / 0.94 | 0.86 / 0.97 | 0.89 / 0.95 |
+| BUILD.tyl | 13 | 6.76 / 7.38 | 14.32 / 15.93 | 7.98 / 8.65 |
 
-根包上全量回收 4 次，增量执行 1 步，分别减少了 2 和 3 个对象。三个模式返回时的保留容量依次为 24,784、20,704、24,784 字节。
+根包三种模式返回时的保留容量依次为 24,784、20,704、24,784 字节。
 
-## VM 栈扫描
+## 分配热路径
 
-[stack.rs](src/bin/stack.rs) 递归到第 49 帧，在最深层循环 4,000 次切分、拼接字符串。每个进程预热 4 次，取之后 21 次调用的中位数。每次调用均执行 166 步 GC。下表是 VM 内置计时器记录的单次调用累计回收时间，包含根扫描与清扫，排除编译、初始化和脚本其余执行时间。
+[独立分配测试](src/bin/allocate.rs) 分别创建 64 字节字符串和引用四个已有字符串的数组。预热 16 批，随后测量 1,024 批，每批 256 次分配，每批后执行增量回收。计时只覆盖分配循环，校验和 GC 在计时范围外。表中按总耗时除以 262,144 计算每次分配的平均耗时。
 
-| 每帧额外 i64 参数 | b565944 每帧槽数 | P0 每帧槽数 | [原版](results/stack-b565944.csv) µs | [P0](results/stack.csv) µs |
+| 操作 | [7378a7a](results/allocate-7378a7a.csv) ns | [本次](results/allocate.csv) ns |
+| --- | ---: | ---: |
+| text64 | 11.68 | 11.10 |
+| array4 | 20.13 | 14.63 |
+
+数组在全部验证和内存申请成功后，直接根据已验证的输入记录引用。长度已知的拼接、切片、数组更新可以直接写入合适的空闲块。分配失败时不会留下部分增加的引用计数。
+
+## VM 栈和完整调用
+
+[stack.rs](src/bin/stack.rs) 递归到第 49 帧，在最深层循环 4,000 次切分、拼接字符串。开启 VM profiling，每个进程预热 4 次，取之后 21 次调用的中位数。每次执行 166 步 GC。调用耗时包含 GC，排除编译和 VM 构造。
+
+| 额外 i64 参数 | [原版](results/stack-7378a7a.csv) 调用 µs | [本次](results/stack.csv) 调用 µs | 原版累计 GC µs | 本次累计 GC µs |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 9 | 10 | 158.24 | 159.82 |
-| 96 | 105 | 106 | 1,151.12 | 184.03 |
+| 0 | 1025.19 | 959.93 | 159.50 | 157.80 |
+| 96 | 1064.75 | 994.04 | 184.23 | 182.49 |
 
-分开复用引用和数字临时槽，在本例每帧多用一个槽。数字密集场景的累计 GC 时间下降 84%，无额外参数时变化很小。复测栈基线时，在 b565944 的单独检出目录放入本版的 experiments/gc/Cargo.toml、run.py 和 src/bin/stack.rs，使用相同命令。无 Anvix 仓库时可用 `--stack` 单独追加栈测试。Linux 之外请去掉 taskset 或改用相应平台的 CPU 绑定方式。
+复测旧版时，在 7378a7a 的单独检出目录复制本版 experiments/gc 下的 run.py、src/bin/allocate.rs 和 src/bin/stack.rs，运行相同命令并去掉 --anvix 参数。没有 taskset 时可省略 CPU 绑定。更早的对照见[首轮堆数据](results/churn-b565944.csv)与[栈数据](results/stack-b565944.csv)。
 
 ## 长生命周期堆
 
@@ -53,22 +64,22 @@ taskset -c 3 python3 experiments/gc/run.py --runs 7 --stack --anvix ../anvix
 
 | 模式 | 总耗时 ms | 轮 P99 µs | GC P99 µs | GC 步数 | 峰值字节 | 分配次数 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| current | 623.91 | 171.25 | 170.63 | 4,096 | 949,702 | 53 |
-| adaptive | 10.15 | 167.50 | 179.72 | 47 | 1,579,940 | 59 |
-| incremental | 4.93 | 2.79 | 2.31 | 1,365 | 1,150,632 | 55 |
-| gc-arena | 3.92 | 3.70 | 2.92 | 2,608 | 1,373,048 | 294,924 |
+| current | 623.67 | 171.33 | 170.81 | 4,096 | 949,702 | 53 |
+| adaptive | 9.80 | 166.27 | 180.99 | 47 | 1,579,940 | 59 |
+| [旧版 incremental](results/churn-7378a7a.csv) | 4.95 | 2.80 | 2.31 | 1,365 | 1,150,632 | 55 |
+| incremental | 4.33 | 2.65 | 2.30 | 1,365 | 1,150,632 | 55 |
+| gc-arena | 3.88 | 3.51 | 2.88 | 2,608 | 1,373,048 | 294,924 |
 
-该场景自研方案比 gc-arena 总耗时多 26%，峰值少 16%，GC 步骤 P99 低 21%。分配差异也包含对象布局的影响，Tyle 复用连续池，gc-arena 实验为每串单独分配 Box。
-
-与[同核复测的 b565944](results/churn-b565944.csv) 相比，自研增量模式的 GC P99 从 2.962 降至 2.305 µs，峰值从 1,364,952 降至 1,150,632 字节，分配从 61 次降至 55 次。总耗时从 4.71 上升到 4.93 ms。1.1 MiB、60 次分配和 12 KiB 链接增量目标达成，总耗时 3.8 ms 和 GC P99 2 µs 目标尚未达成。
-
-本轮保留 Cell 本体和完整代际。64 位平台上，每个对象的两份 usize 索引合并为一份 u32，索引开销从 16 降至 4 字节。空闲编号与标记、排序临时表共享预留容量。分页载荷池的几何增长倍率从 1.5 调到约 4/3，减少闲置空间，某些场景需要更多次扩容。该调整也影响全量回收模式。
+增量模式的总耗时比 7378a7a 缩短 12.5%。与 gc-arena 相比，总耗时高 11.5%，峰值内存低 16.2%，GC 步骤 P99 低 20.2%。分配差异包含对象布局的影响，Tyle 复用连续池，gc-arena 实验为每串单独分配 Box。CSV 中 string_bytes 为 0 表示每轮按步长 53 循环取 1～127 字节。
 
 保留 128 行时，结论随负载变化。
 
-- 每批 8 行、1 KiB 字符串，自研方案和 gc-arena 总耗时分别为 6.33 和 9.98 ms。
-- 每批只换 1 行、64 字节字符串，自研方案的 GC P99 为 1.21 µs，gc-arena 为 0.32 µs。
-- CSV 中 string_bytes 为 0 表示每轮按步长 53 循环取 1～127 字节，每批 8 行。自研方案和 gc-arena 的 GC P99 分别为 1.24 和 1.95 µs，峰值分别为 229,158 和 180,600 字节。尺寸分组缓解碎片，内存仍有优化空间。
+| 每批行数和字符串长度（字节） | 自研总耗时 ms | gc-arena 总耗时 ms | 自研 GC P99 µs | gc-arena GC P99 µs |
+| --- | ---: | ---: | ---: | ---: |
+| 1 行，64 | 0.51 | 0.50 | 1.26 | 0.31 |
+| 8 行，64 | 3.25 | 3.38 | 1.18 | 1.77 |
+| 8 行，1024 | 5.80 | 10.07 | 0.79 | 2.19 |
+| 8 行，变长 | 3.38 | 4.01 | 1.27 | 1.92 |
 
 ## 链接体积
 
@@ -81,7 +92,7 @@ wc -c /tmp/tyle-minimal
 size -A /tmp/tyle-minimal | grep '^.text'
 ```
 
-最小宿主 strip 后从 739,144 增至 744,600 字节（+5,456），.text 从 541,552 增至 544,496 字节（+2,944）。独立 churn 实验程序仅含 Tyle 时为 415,736 字节，加入 gc-arena 和测试路径后为 425,248 字节。两组差值都包含链接器和优化影响。
+最小宿主 strip 后从 739,144 增至 750,888 字节（+11,744），.text 从 541,552 增至 548,800 字节（+7,248）。与 7378a7a 的 744,600 字节相比，本轮增加 6,288 字节。独立 churn 实验程序仅含 Tyle 时为 415,536 字节，加入 gc-arena 和测试路径后为 425,040 字节。两组差值都包含链接器和优化影响。
 
 ## 决策边界
 

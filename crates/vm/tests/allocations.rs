@@ -141,9 +141,14 @@ fn no_allocations_during_calls() {
     // requires neither a temporary root list nor any new allocator calls.
     let mut rt = Runtime::default();
     rt.heap.enable_incremental_gc();
+    let mut registry = Registry::new("allocation", 1);
+    let row = registry.declare("Row").unwrap();
+    registry.define(row, Kind::Array(Type::Str)).unwrap();
+    registry.validate().unwrap();
     let mut batch = || {
         for _ in 0..96 {
-            rt.heap.text("allocation").unwrap();
+            let s = rt.heap.text("allocation").unwrap();
+            rt.heap.array(&registry, row, &[s; 4]).unwrap();
         }
         assert!(rt.collect_if_needed(&[]));
     };

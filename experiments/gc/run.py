@@ -67,6 +67,9 @@ bench = build("churn", "arena")
 print(f"stripped bytes: base={baseline} combined={bench.stat().st_size}")
 report("churn", [rows(bench) for _ in range(args.runs)],
        ["mode", "roots", "batch", "string_bytes", "rounds"], memory)
+allocator = build("allocate")
+report("allocate", [rows(allocator) for _ in range(args.runs)],
+       ["payload", "batch", "rounds"])
 if args.anvix:
     repo = args.anvix.resolve()
     print("Anvix", output("git", "-C", repo, "rev-parse", "HEAD").strip())

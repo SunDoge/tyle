@@ -546,7 +546,7 @@ impl<'a> Runtime<'a> {
                 data[at] = value;
             }
         }
-        self.heap.insert(t, View::Values(&data))
+        self.heap.insert_values(t, &data)
     }
     pub fn pack(
         &mut self,
@@ -803,7 +803,7 @@ impl<'a> Runtime<'a> {
                 View::Values(v) => v.len(),
                 _ => return Err(Trap::InvalidHandle),
             } as i64),
-            Array(_) | Map(_) => h.insert(out, View::Values(args))?,
+            Array(_) | Map(_) => h.insert_values(out, args)?,
             Push => h.update(out, args[0], &args[1..], None)?,
             CollectPush => h.collect_push(out, args[0], args[1])?,
             CollectFinish => h.collect_finish(out, args[0])?,

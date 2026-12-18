@@ -1060,11 +1060,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             })
                             .map_err(fail)?;
                         fuel = fuel.checked_sub(cost).ok_or_else(|| fail(OutOfFuel))?;
-                        let array = self
-                            .runtime
-                            .heap
-                            .insert(ty, View::Values(&items))
-                            .map_err(fail)?;
+                        let array = self.runtime.heap.insert_values(ty, &items).map_err(fail)?;
                         slots[d] = Slot::encode(array);
                     }
                     Native => {

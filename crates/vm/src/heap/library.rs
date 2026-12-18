@@ -389,7 +389,11 @@ impl Heap<'_> {
         if self.as_bytes(v)?.get(r.clone()).is_none() {
             return Err(Trap::Bounds);
         }
-        let room = self.limits.bytes.saturating_sub(self.reserved());
+        self.append_validated_range(v, r)
+    }
+
+    fn append_validated_range(&mut self, v: Value, r: Range<usize>) -> Result<(), Trap> {
+        let room = self.remaining()?;
         reserve_tail(
             &mut self.bytes,
             r.len(),
@@ -397,27 +401,20 @@ impl Heap<'_> {
             room,
             &mut self.profile,
         )?;
-        let Value::Ref(h) = v else {
-            return Err(Trap::InvalidHandle);
-        };
-        match self.cells[h.index as usize]
-            .data
-            .as_ref()
-            .ok_or(Trap::InvalidHandle)?
-        {
-            Stored::Bytes(src) => self
-                .bytes
-                .extend_from_within(src.start + r.start..src.start + r.end),
-            other => self.bytes.extend_from_slice(&other.bytes(&[])?[r]),
-        }
+        self.write_bytes(v, Some(r), self.bytes.len());
         Ok(())
     }
 
     fn copy_range(&mut self, v: Value, r: Range<usize>) -> Result<Value, Trap> {
         self.prepare_cell()?;
+        self.as_bytes(v)?.get(r.clone()).ok_or(Trap::Bounds)?;
+        if let Some((dest, padding)) = self.reuse_bytes(r.len()) {
+            self.write_bytes(v, Some(r), dest.start);
+            return Ok(self.publish_cell(v.ty(), Stored::Bytes(dest), padding));
+        }
         let start = self.bytes.len();
-        self.append_range(v, r)?;
-        Ok(self.publish_tail(v.ty(), Stored::Bytes(start..self.bytes.len())))
+        self.append_validated_range(v, r)?;
+        Ok(self.publish(v.ty(), Stored::Bytes(start..self.bytes.len())))
     }
 
     pub(super) fn build_text(
@@ -749,4 +746,60 @@ fn integer_op(op: Library, args: &[Value]) -> Result<Value, Trap> {
     let bits = val & mask;
     ty.integer(if bits > max { bits - mask - 1 } else { bits })
         .ok_or(Trap::Overflow)
+}
+
+#[cfg(test)]
+mod reuse_tests {
+    use super::*;
+
+    #[test]
+    fn known_length_operations_reuse_holes_with_no_tail_capacity() {
+        let mut rt = Runtime::new(Limits {
+            storage: Storage::Fixed,
+            ..Limits::default()
+        });
+        let mut types = Registry::new("test", 1);
+        let ints = types.declare("Ints").unwrap();
+        types.define(ints, Kind::Array(Type::I64)).unwrap();
+        types.validate().unwrap();
+        let heap = &mut rt.heap;
+        heap.enable_incremental_gc();
+        let v = heap.text("abc").unwrap();
+        let borrowed = heap.borrow_text("世界").unwrap();
+        let one = heap.array(&types, ints, &[Value::I64(1)]).unwrap();
+        for _ in 0..96 {
+            heap.text("dead").unwrap();
+            heap.array(&types, ints, &[Value::I64(0); 2]).unwrap();
+        }
+        // Leave holes, then fill both partitions to isolate the reuse paths.
+        assert!(rt.collect_if_needed(&[v, borrowed, one]));
+        assert_eq!(rt.heap.incremental_steps(), 1);
+        let heap = &mut rt.heap;
+        let bytes = heap.bytes.capacity() - heap.bytes.len();
+        let fields = heap.values.capacity() - heap.values.len();
+        heap.bytes(&vec![0; bytes]).unwrap();
+        heap.array(&types, ints, &vec![Value::I64(0); fields])
+            .unwrap();
+        assert_eq!(heap.bytes.capacity(), heap.bytes.len());
+        assert_eq!(heap.values.capacity(), heap.values.len());
+        let joined = heap.copy_bytes(Type::Str, &[v, borrowed, v]).unwrap();
+        let slice = heap.copy_range(joined, 3..9).unwrap();
+        let pushed = heap.update(ints, one, &[Value::I64(2)], None).unwrap();
+        let scalar = heap
+            .scalar_array(ints, [Value::I64(3), Value::I64(4)].into_iter())
+            .unwrap();
+        assert_eq!(heap.as_str(v), Ok("abc"));
+        assert_eq!(heap.values(one).unwrap(), &[Value::I64(1)]);
+        rt.collect(&[joined, slice, pushed, scalar]);
+        assert_eq!(rt.heap.as_str(joined), Ok("abc世界abc"));
+        assert_eq!(rt.heap.as_str(slice), Ok("世界"));
+        assert_eq!(
+            rt.heap.values(pushed).unwrap(),
+            &[Value::I64(1), Value::I64(2)]
+        );
+        assert_eq!(
+            rt.heap.values(scalar).unwrap(),
+            &[Value::I64(3), Value::I64(4)]
+        );
+    }
 }
