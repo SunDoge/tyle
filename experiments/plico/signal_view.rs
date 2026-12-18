@@ -101,9 +101,14 @@ impl SignalView {
             assert_eq!(labels.len(), 1000);
             *target.borrow_mut() = tree;
             for revision in 0.. {
+                // Include maintenance in show time. The first signal is persisted,
+                // and ReactiveVm holds all registered nodes through GC roots.
+                if vm.heap().compaction_pending() {
+                    vm.collect(&[]).unwrap();
+                }
                 if revision > 0 {
                     assert_eq!(
-                        vm.call("change", &[*first], 10_000_000),
+                        vm.call("change", &[*first], 1_000_000),
                         Ok(Value::I64(revision))
                     );
                 }

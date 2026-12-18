@@ -238,13 +238,26 @@ impl<'a> Heap<'a> {
         }
     }
 
+    /// A sweep requested a full trace or left enough holes to require compaction.
+    /// A host with a separate maintenance budget can call Runtime::collect with
+    /// all live roots between invocations. Allocation pressure can still force
+    /// a full collection inside a call even if this currently returns false.
+    pub fn compaction_pending(&self) -> bool {
+        self.incremental.as_ref().is_some_and(|gc| {
+            gc.force_full
+                || gc.holes
+                    >= (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
+        })
+    }
+
     pub(super) fn can_step(&self) -> bool {
         self.incremental.as_ref().is_some_and(|gc| {
-            !gc.force_full
-                && self.live().saturating_add(gc.window(self.live() - self.last_live)) < self.limits.objects
+            !self.compaction_pending()
+                && self
+                    .live()
+                    .saturating_add(gc.window(self.live() - self.last_live))
+                    < self.limits.objects
                 && self.has_headroom()
-                // Bound fragmentation even when exact-size reuse rarely hits.
-                && gc.holes < (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
         })
     }
 

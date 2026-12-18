@@ -144,6 +144,28 @@ fn fragmentation_triggers_compaction_then_steps_resume() {
 }
 
 #[test]
+fn host_can_compact_between_calls_before_the_next_scheduled_collection() {
+    let mut rt = Runtime::default();
+    assert!(!rt.heap.compaction_pending());
+    rt.heap.enable_incremental_gc();
+    let keep = rt.heap.text("keep").unwrap();
+    let mut compactions = 0;
+    for n in 0..40 {
+        rt.heap.bytes(&vec![n; 16384 + usize::from(n)]).unwrap();
+        assert!(rt.collect_if_needed(&[keep]));
+        if rt.heap.compaction_pending() {
+            rt.collect(&[keep]);
+            compactions += 1;
+            assert!(!rt.heap.compaction_pending());
+        }
+        assert_eq!(rt.heap.as_str(keep), Ok("keep"));
+    }
+    assert!(compactions > 0);
+    assert_eq!(rt.heap.incremental_steps(), 40);
+    assert_eq!(rt.heap.collections(), 40 + compactions);
+}
+
+#[test]
 fn short_byte_classes_preserve_lengths_across_compaction() {
     let mut rt = Runtime::default();
     rt.heap.enable_incremental_gc();

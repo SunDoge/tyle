@@ -125,7 +125,7 @@ fn only_the_changed_row_is_evaluated_after_mount() {
         first
     }
     fn change(first:Signal<i64>)->i64{
-        first.set(1001);
+        first.update([] |n| n+1);
         first.get()
     }
     "#,
@@ -135,8 +135,14 @@ fn only_the_changed_row_is_evaluated_after_mount() {
             assert_eq!(*log.lock().unwrap(), (0..1000).collect::<Vec<_>>());
             log.lock().unwrap().clear();
             vm.collect(&[first]).unwrap();
-            assert_eq!(vm.call("change", &[first], 100_000), Ok(Value::I64(1001)));
-            assert_eq!(*log.lock().unwrap(), [1001]);
+            let first = vm.persist(first).unwrap();
+            for n in 1..=1000 {
+                if vm.heap().compaction_pending() {
+                    vm.collect(&[]).unwrap();
+                }
+                assert_eq!(vm.call("change", &[*first], 1_000_000), Ok(Value::I64(n)));
+            }
+            assert_eq!(*log.lock().unwrap(), (1..=1000).collect::<Vec<_>>());
         },
     );
 }
