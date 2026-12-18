@@ -56,7 +56,7 @@ fn project_diagnostics_and_stack_positions() {
     fs::create_dir(root.join("lib")).unwrap();
     fs::write(
         root.join("main.tyl"),
-        "use local::lib;\nfn main()->i64{lib::load()}",
+        "import \"local/lib\";\nfn main()->i64{lib::load()}",
     )
     .unwrap();
     let path = root.join("lib/error.tyl");
@@ -91,7 +91,7 @@ fn selected_packages_share_one_verified_offline_snapshot() {
     fs::write(repo.join("common/helper.tyl"), "pub fn width()->i64{40}").unwrap();
     fs::write(
         repo.join("packages/ui/calc.tyl"),
-        "use local::common; pub fn measure()->i64{common::width()}",
+        "import \"local/common\"; pub fn measure()->i64{common::width()}",
     )
     .unwrap();
     fs::write(
@@ -135,7 +135,7 @@ fn selected_packages_share_one_verified_offline_snapshot() {
     let lock = fs::read_to_string(app.join("tyle.lock")).unwrap();
     assert_eq!(lock.matches(&first).count(), 2);
     let main = app.join("main.tyl");
-    fs::write(&main,"use ui; use ui::widgets as bar; use math; fn main()->i64{ui::measure()+bar::margin()+math::measure()}").unwrap();
+    fs::write(&main,"import \"ui\"; import \"ui/widgets\" as bar; import \"math\"; fn main()->i64{ui::measure()+bar::margin()+math::measure()}").unwrap();
     let invoke = || run(&app, &["run", "."], 0).stdout;
     assert_eq!(invoke(), b"49\n");
     fs::write(repo.join("common/helper.tyl"), "pub fn width()->i64{999}").unwrap();
@@ -145,7 +145,7 @@ fn selected_packages_share_one_verified_offline_snapshot() {
     assert_eq!(fs::read_to_string(app.join("tyle.lock")).unwrap(), lock);
     fs::rename(&repo, dir.0.join("offline")).unwrap();
     assert_eq!(invoke(), b"49\n");
-    fs::write(&main, "use ui; fn main()->i64{ui::measure()}").unwrap();
+    fs::write(&main, "import \"ui\"; fn main()->i64{ui::measure()}").unwrap();
     fs::write(
         app.join("tyle.toml"),
         manifest.replace("packages/ui", "packages/math"),
@@ -167,11 +167,27 @@ fn local_packages_reject_symlink_traversal() {
     run(&dir.0, &["init", "localtest"], 0);
     fs::write(
         dir.0.join("main.tyl"),
-        "use local::alias; fn main()->i64{1}",
+        "import \"local/alias\"; fn main()->i64{1}",
     )
     .unwrap();
     std::os::unix::fs::symlink("..", dir.0.join("alias")).unwrap();
     run(&dir.0, &["check", "."], 1);
+}
+
+#[test]
+fn cli_rejects_invalid_module_paths() {
+    let dir = temp("module-paths");
+    run(&dir.0, &["init", "localtest"], 0);
+    for path in ["/local/lib", "local//lib", "local/../lib", "local/lib/"] {
+        fs::write(
+            dir.0.join("main.tyl"),
+            format!(r#"import "{path}" as lib; fn main()->i64{{1}}"#),
+        )
+        .unwrap();
+        let result = run(&dir.0, &["check", "."], 1);
+        let err = String::from_utf8(result.stderr).unwrap();
+        assert!(err.contains("invalid module specifier"), "{path}: {err}");
+    }
 }
 
 #[test]
@@ -187,7 +203,7 @@ fn test_runner_finds_root_tests_and_isolates_traps() {
     .unwrap();
     fs::write(
         d.join("a.tyl"),
-        "use local::helper as lib; #[test] fn value()->bool{lib::answer()==42}",
+        "import \"local/helper\" as lib; #[test] fn value()->bool{lib::answer()==42}",
     )
     .unwrap();
     fs::write(d.join("b.tyl"), "#[test] fn another()->bool{true}").unwrap();

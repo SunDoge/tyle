@@ -1,6 +1,6 @@
 //! Typed Rust bindings. The low-level VM remains usable without this crate.
 use std::{marker::PhantomData, sync::Arc};
-pub use tyle_compiler::Diagnostic;
+pub use tyle_compiler::{Diagnostic, Loader, MAX_BYTES, Project, Sources};
 pub use tyle_macros::{Tyle, export};
 pub use tyle_vm::{
     self as vm, Failure, Heap, HostPtr, Kind, Persistent, Profile, Registry, Runtime, Trap, Type,
@@ -32,6 +32,11 @@ impl Module {
             .map(|(name, _)| name.clone())
             .collect();
         Ok((Self(Arc::new(module)), tests))
+    }
+
+    /// Wrap a project module that has already passed bytecode verification.
+    pub fn from_verified(module: vm::VerifiedModule) -> Self {
+        Self(Arc::new(module))
     }
 
     pub fn function<A: Arguments, R: Tyle>(&self, name: &str) -> Result<Callback<A, R>, Trap> {
@@ -143,6 +148,7 @@ impl<A: Arguments, T: Tyle> Callback<A, Vec<T>> {
     {
         let values = self.prepare(vm, args)?;
         let value = vm.call_index(self.id, values.as_ref(), fuel)?;
+        let _schemas = convert::SchemaCacheScope::new(self.module.registry());
         let input = Input::new(&self.module, &vm.runtime.heap, value);
         let inputs = input.array_inputs::<T>().map_err(failure)?;
         let bytes = inputs

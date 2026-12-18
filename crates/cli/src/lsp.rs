@@ -1,9 +1,10 @@
-//! Full-sync stdio server. Only opened buffers are read. No execution, disk
-//! writes, dependency downloads or client-supplied paths on the server.
+//! Full-sync stdio server with in-memory overlays for read-only project loading.
+mod project;
 use serde_json::{Value as Json, json};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, Read, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 use tyle_compiler::{MAX_BYTES, compile, source_spans};
@@ -142,10 +143,140 @@ fn preludes(value: &Json) -> Result<BTreeMap<String, String>, String> {
 struct Server {
     preludes: BTreeMap<String, String>,
     docs: BTreeMap<String, (i64, String)>,
+    cwd: PathBuf,
+    host: Option<project::HostPrelude>,
+    queued: Vec<Json>,
+    project_errors: BTreeMap<PathBuf, String>,
     initialized: bool,
     shutdown: bool,
 }
 impl Server {
+    fn entrypoint(&self, uri: &str) -> Option<(PathBuf, bool)> {
+        let path = project::path(&self.cwd, uri)?;
+        project::entrypoint(&self.cwd, &path, self.host.as_ref(), &self.docs)
+    }
+
+    fn analyze(
+        &self,
+        root: &Path,
+        host: bool,
+    ) -> Result<(tyle_compiler::Project, Option<tyle_compiler::Diagnostic>), String> {
+        project::analyze(
+            &self.cwd,
+            root,
+            self.host.as_ref().filter(|_| host),
+            &self.docs,
+        )
+    }
+
+    fn diagnostics(&mut self, root: PathBuf, host: bool, uri: &str) -> Vec<Json> {
+        let failure = match self.analyze(&root, host) {
+            Ok((project, Some(diagnostic))) => {
+                let location = project::location(&project, diagnostic.span);
+                let target = location
+                    .as_ref()
+                    .and_then(|loc| loc["uri"].as_str())
+                    .unwrap_or(uri)
+                    .to_owned();
+                let range = location.map_or_else(|| range("", 0, 0), |loc| loc["range"].clone());
+                Some((
+                    target,
+                    json!({"range":range,"severity":1,"source":"tyle","code":diagnostic.code,"message":diagnostic.message}),
+                ))
+            }
+            Ok((_, None)) => None,
+            Err(message) => Some((
+                uri.to_owned(),
+                json!({"range":range("",0,0),"severity":1,"source":"tyle","code":"E401","message":message}),
+            )),
+        };
+        if let Some(previous) = self.project_errors.remove(&root)
+            && previous != uri
+            && failure
+                .as_ref()
+                .is_none_or(|(target, _)| *target != previous)
+        {
+            self.queued.push(publish(&previous, vec![]));
+        }
+        if let Some((target, diagnostic)) = failure {
+            self.project_errors.insert(root, target.clone());
+            if target == uri {
+                return vec![diagnostic];
+            }
+            self.queued.push(publish(&target, vec![diagnostic]));
+        }
+        vec![]
+    }
+
+    fn symbol(&self, uri: &str, position: &Json, complete: bool) -> Json {
+        let empty = if complete { json!([]) } else { Json::Null };
+        let Some((_, text)) = self.docs.get(uri) else {
+            return empty;
+        };
+        let Some((scope, prefix, member)) = project::context(text, position) else {
+            return empty;
+        };
+        let Some((root, host)) = self.entrypoint(uri) else {
+            return empty;
+        };
+        let Some(file) = project::path(&self.cwd, uri) else {
+            return empty;
+        };
+        let Ok((project, _)) = self.analyze(&root, host) else {
+            return empty;
+        };
+        let Some(index) = project.index() else {
+            return empty;
+        };
+        let file = file.to_string_lossy();
+        let (exports, kind) = match scope {
+            project::Scope::Prelude => (index.prelude_exports(&file), None),
+            project::Scope::Namespace(qualifier) => {
+                let exports = index.exports(&file, qualifier);
+                if exports.is_empty() {
+                    (index.variants(&file, qualifier), Some(20))
+                } else {
+                    (exports, None)
+                }
+            }
+            project::Scope::Constructor { name, chain } => {
+                let methods = index.constructor_methods(&file, &name);
+                if chain
+                    .iter()
+                    .any(|step| !methods.iter().any(|(name, _)| name == step))
+                {
+                    return empty;
+                }
+                (methods, Some(2))
+            }
+        };
+        if complete {
+            let mut names: Vec<_> = exports
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+                .map(|(name, _)| name)
+                .collect();
+            names.sort_unstable();
+            return Json::Array(
+                names
+                    .into_iter()
+                    .take(2048)
+                    .map(|name| {
+                        kind.map_or_else(
+                            || json!({"label":name}),
+                            |kind| json!({"label":name,"kind":kind}),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        exports
+            .iter()
+            .find(|(name, _)| name == member)
+            .and_then(|(_, span)| project::location(&project, *span))
+            .unwrap_or(Json::Null)
+    }
+
     fn respond(&mut self, msg: &Json) -> Option<Json> {
         let id = &msg["id"];
         let method = msg["method"].as_str().unwrap_or("");
@@ -162,18 +293,26 @@ impl Server {
                     Ok(map) => map,
                     Err(message) => return Some(error(id, -32602, &message)),
                 };
+                self.host =
+                    match project::HostPrelude::read(&p["initializationOptions"]["projectPrelude"])
+                    {
+                        Ok(host) => host,
+                        Err(message) => return Some(error(id, -32602, &message)),
+                    };
                 self.initialized = true;
-                json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"documentFormattingProvider":true,"documentSymbolProvider":true},"serverInfo":{"name":"tyle"}})
+                json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"documentFormattingProvider":true,"documentSymbolProvider":true,"completionProvider":{"triggerCharacters":[":","."]},"definitionProvider":true},"serverInfo":{"name":"tyle"}})
             }
             "shutdown" if request => {
                 self.shutdown = true;
                 Json::Null
             }
             "textDocument/didClose" if !request => {
+                let root = self.entrypoint(uri);
                 self.docs.remove(uri)?;
-                return Some(
-                    json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"diagnostics":[]}}),
-                );
+                if let Some((root, host)) = root {
+                    self.diagnostics(root, host, uri);
+                }
+                return Some(publish(uri, vec![]));
             }
             "textDocument/didOpen" | "textDocument/didChange" if !request => {
                 let version = doc["version"].as_i64()?;
@@ -210,22 +349,29 @@ impl Server {
                     diagnostics.push(json!({"range":range("",0,0),"severity":1,"source":"tyle","code":"E002","message":"language server document limit exceeded"}))
                 } else {
                     self.docs.insert(uri.into(), (version, text.into()));
-                    let source;
-                    let input = if prefix.is_empty() {
-                        text
+                    if let Some((root, host)) = self.entrypoint(uri) {
+                        diagnostics = self.diagnostics(root, host, uri);
                     } else {
-                        source = format!("{prefix}{text}");
-                        &source
-                    };
-                    if let Err(d) = compile(input.as_bytes()) {
-                        let start = d.span.start.saturating_sub(prefix.len());
-                        let end = d.span.end.saturating_sub(prefix.len());
-                        diagnostics.push(json!({"range":range(text,start,end),"severity":1,"source":"tyle","code":d.code,"message":d.message}))
+                        let source;
+                        let input = if prefix.is_empty() {
+                            text
+                        } else {
+                            source = format!("{prefix}{text}");
+                            &source
+                        };
+                        if let Err(d) = compile(input.as_bytes()) {
+                            let start = d.span.start.saturating_sub(prefix.len());
+                            let end = d.span.end.saturating_sub(prefix.len());
+                            diagnostics.push(json!({"range":range(text,start,end),"severity":1,"source":"tyle","code":d.code,"message":d.message}))
+                        }
                     }
                 }
                 return Some(
                     json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"version":version,"diagnostics":diagnostics}}),
                 );
+            }
+            "textDocument/completion" | "textDocument/definition" if request => {
+                self.symbol(uri, &p["position"], method == "textDocument/completion")
             }
             "textDocument/formatting" | "textDocument/documentSymbol" if request => {
                 let Some((_, src)) = self.docs.get(uri) else {
@@ -246,8 +392,14 @@ impl Server {
         Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
     }
 }
+fn publish(uri: &str, diagnostics: Vec<Json>) -> Json {
+    json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"diagnostics":diagnostics}})
+}
 fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
-    let mut server = Server::default();
+    let mut server = Server {
+        cwd: std::env::current_dir()?.canonicalize()?,
+        ..Server::default()
+    };
     while let Some(bytes) = message(&mut input)? {
         let Ok(msg) = serde_json::from_slice::<Json>(&bytes) else {
             send(&mut output, error(&Json::Null, -32700, "invalid JSON"))?;

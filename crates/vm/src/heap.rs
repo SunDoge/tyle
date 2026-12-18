@@ -181,6 +181,15 @@ struct Cell<'a> {
     marked: bool,
     data: Option<Stored<'a>>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LiteralSite {
+    pub(crate) module: u32,
+    pub(crate) function: usize,
+    pub(crate) instruction: usize,
+}
+
+const LITERAL_CACHE_SIZE: usize = 64;
+
 pub struct Heap<'a> {
     roots: Vec<std::sync::Weak<Value>>,
     collections: usize,
@@ -195,6 +204,8 @@ pub struct Heap<'a> {
     free: Pool<'a, usize>,
     bytes: Pool<'a, u8>,
     values: Pool<'a, Value>,
+    empty_values: [Option<Value>; 8],
+    literals: [Option<(LiteralSite, Value)>; LITERAL_CACHE_SIZE],
     atoms: Pool<'a, Value>,
     atom_bytes: usize,
     owned_capacity: usize,
@@ -230,6 +241,8 @@ impl<'a> Heap<'a> {
             free: Vec::new_in(alloc),
             bytes: Vec::new_in(alloc),
             values: Vec::new_in(alloc),
+            empty_values: [None; 8],
+            literals: [None; LITERAL_CACHE_SIZE],
             atoms: Vec::new_in(alloc),
             atom_bytes: 0,
             owned_capacity: 0,
@@ -419,6 +432,9 @@ impl<'a> Heap<'a> {
             .ok_or(Trap::HeapLimit)
     }
     pub(crate) fn insert(&mut self, ty: Type, data: View<'_>) -> Result<Value, Trap> {
+        if let View::Values([]) = data {
+            return self.empty_values(ty);
+        }
         let remaining = self.prepare()?;
         let stored = match data {
             View::Bytes(b) => {
@@ -448,6 +464,23 @@ impl<'a> Heap<'a> {
         };
         Ok(self.publish(ty, stored))
     }
+
+    fn empty_values(&mut self, ty: Type) -> Result<Value, Trap> {
+        if let Some(value) = self
+            .empty_values
+            .iter()
+            .flatten()
+            .find(|value| value.ty() == ty)
+        {
+            return Ok(*value);
+        }
+        self.prepare_cell()?;
+        let value = self.publish(ty, Stored::Values(0..0));
+        if let Some(slot) = self.empty_values.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(value);
+        }
+        Ok(value)
+    }
     // Homogeneous scalar arguments have already been verified. Write them
     // directly to their destination without building a second argument list.
     pub(crate) fn scalar_array(
@@ -455,6 +488,9 @@ impl<'a> Heap<'a> {
         t: Type,
         items: impl ExactSizeIterator<Item = Value>,
     ) -> Result<Value, Trap> {
+        if items.len() == 0 {
+            return self.empty_values(t);
+        }
         self.prepare_cell()?;
         let start = self.values.len();
         let end = start + items.len();
@@ -679,6 +715,27 @@ impl<'a> Heap<'a> {
     pub fn bytes(&mut self, b: &[u8]) -> Result<Value, Trap> {
         self.bytes_value(Type::Bytes, b)
     }
+    /// Reuse an immutable literal at a verified bytecode site until the next collection.
+    pub(crate) fn bytecode_literal(
+        &mut self,
+        site: LiteralSite,
+        ty: Type,
+        bytes: &[u8],
+    ) -> Result<Value, Trap> {
+        let index = site
+            .instruction
+            .wrapping_add(site.function.wrapping_mul(37))
+            % LITERAL_CACHE_SIZE;
+        if let Some((cached, value)) = self.literals[index]
+            && cached == site
+        {
+            return Ok(value);
+        }
+        let value = self.bytes_value(ty, bytes)?;
+        self.literals[index] = Some((site, value));
+        Ok(value)
+    }
+
     pub(crate) fn bytes_value(&mut self, t: Type, b: &[u8]) -> Result<Value, Trap> {
         if b.len() > self.limits.bytes {
             return Err(Trap::HeapLimit);
@@ -858,6 +915,9 @@ impl<'a> Heap<'a> {
 
     fn collect_inner(&mut self, roots: impl Iterator<Item = Value>) {
         self.collections = self.collections.saturating_add(1);
+        // This cache does not keep values alive across collection.
+        self.empty_values.fill(None);
+        self.literals.fill(None);
         let owner = self.owner;
         let mark = |v: Value, cells: &mut [Cell<'a>], work: &mut Pool<'_, usize>| {
             if let Value::Ref(h) = v

@@ -3,12 +3,14 @@
 use super::*;
 use bumpalo::Bump;
 use std::collections::{BTreeMap, BTreeSet};
+mod syntax;
 
 pub type Sources = Vec<(String, Vec<u8>)>;
-/// Resolve a file-local import to a canonical package identity. A loader
-/// decides which packages are accessible. The compiler performs no I/O.
+/// Resolve a file-local specifier to a canonical package identity. The loader
+/// defines the specifier syntax and decides which packages are accessible.
+/// The compiler performs no I/O.
 pub trait Loader {
-    fn resolve(&mut self, from: &str, path: &[&str]) -> std::result::Result<String, String>;
+    fn resolve(&mut self, from: &str, specifier: &str) -> std::result::Result<String, String>;
     fn load(&mut self, id: &str) -> std::result::Result<Sources, String>;
 }
 #[derive(Default)]
@@ -16,6 +18,134 @@ pub struct Project {
     files: Vec<File>,
     tests: Vec<(String, Span)>,
     end: usize,
+    syntax_cache: Option<syntax::Cache>,
+    index: Option<ProjectIndex>,
+}
+
+/// Public names and file-local module bindings from the most recent analysis.
+#[derive(Default)]
+pub struct ProjectIndex {
+    exports: BTreeMap<String, Vec<(String, Span)>>,
+    aliases: BTreeMap<String, BTreeMap<String, String>>,
+    prelude: Option<String>,
+    entry_files: BTreeSet<String>,
+    variants: BTreeMap<String, BTreeMap<String, Vec<(String, Span)>>>,
+    methods: BTreeMap<String, BTreeMap<String, Vec<(String, Span)>>>,
+    returns: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl ProjectIndex {
+    pub fn exports(&self, file: &str, alias: &str) -> &[(String, Span)] {
+        self.aliases
+            .get(file)
+            .and_then(|scope| scope.get(alias))
+            .and_then(|package| self.exports.get(package))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn prelude_exports(&self, file: &str) -> &[(String, Span)] {
+        self.package(file, "")
+            .and_then(|id| self.exports.get(id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn variants(&self, file: &str, qualifier: &str) -> &[(String, Span)] {
+        let (alias, name) = qualifier.rsplit_once("::").unwrap_or(("", qualifier));
+        self.package(file, alias)
+            .and_then(|id| self.variants.get(id))
+            .and_then(|types| types.get(name))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Complete methods on a known package constructor's return type.
+    pub fn constructor_methods(&self, file: &str, constructor: &str) -> &[(String, Span)] {
+        let (alias, name) = constructor.rsplit_once("::").unwrap_or(("", constructor));
+        let Some(id) = self.package(file, alias) else {
+            return &[];
+        };
+        self.returns
+            .get(id)
+            .and_then(|functions| functions.get(name))
+            .and_then(|ty| self.methods.get(id)?.get(ty))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn package<'a>(&'a self, file: &str, alias: &str) -> Option<&'a str> {
+        if alias.is_empty() {
+            return self
+                .prelude
+                .as_deref()
+                .filter(|_| self.entry_files.contains(file));
+        }
+        self.aliases.get(file)?.get(alias).map(String::as_str)
+    }
+
+    fn declaration(&mut self, package: &str, group: &[Token<'_>]) {
+        let head = group[0];
+        let name = group[1];
+        if head.text == "impl" {
+            let mut depth = 0;
+            for (i, token) in group.iter().enumerate().skip(2) {
+                match token.text {
+                    "{" => depth += 1,
+                    "}" => depth -= 1,
+                    "fn" if depth == 1 && token.public => {
+                        let method = group[i + 1];
+                        self.methods
+                            .entry(package.into())
+                            .or_default()
+                            .entry(name.text.into())
+                            .or_default()
+                            .push((method.text.into(), method.span));
+                    }
+                    _ => {}
+                }
+            }
+        } else if head.text == "enum" && head.public {
+            let Some(start) = group.iter().position(|token| token.text == "{") else {
+                return;
+            };
+            let mut depth = 0;
+            let mut next = true;
+            for token in &group[start + 1..] {
+                match token.text {
+                    "}" if depth == 0 => break,
+                    "{" | "(" | "[" => depth += 1,
+                    "}" | ")" | "]" => depth -= 1,
+                    "," if depth == 0 => next = true,
+                    spelling if next && depth == 0 && valid(spelling) => {
+                        self.variants
+                            .entry(package.into())
+                            .or_default()
+                            .entry(name.text.into())
+                            .or_default()
+                            .push((spelling.into(), token.span));
+                        next = false;
+                    }
+                    _ => {}
+                }
+            }
+        } else if head.text == "fn" && head.public {
+            let mut parens = 0;
+            for (i, token) in group.iter().enumerate().skip(2) {
+                match token.text {
+                    "(" => parens += 1,
+                    ")" => parens -= 1,
+                    "->" if parens == 0 => {
+                        if let Some(result) = group.get(i + 1).filter(|token| valid(token.text)) {
+                            self.returns
+                                .entry(package.into())
+                                .or_default()
+                                .insert(name.text.into(), result.text.into());
+                        }
+                        break;
+                    }
+                    "{" => break,
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 struct File {
     path: String,
@@ -25,6 +155,7 @@ struct File {
 }
 struct Unit<'a> {
     package: String,
+    file_index: usize,
     aliases: BTreeMap<&'a str, (String, Span)>,
     groups: Vec<Vec<Token<'a>>>,
 }
@@ -34,6 +165,7 @@ struct Graph<'a> {
     loaded: BTreeSet<String>,
     visiting: BTreeSet<String>,
     tokens: usize,
+    entry: &'a str,
 }
 fn error(s: Span, msg: impl Into<String>) -> Diagnostic {
     Diagnostic {
@@ -57,7 +189,80 @@ fn valid(name: &str) -> bool {
         && builtin(name).is_none()
         && name.bytes().all(|b| ident(b) || b.is_ascii_digit())
 }
+fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &'a str)> {
+    let start = group[0];
+    if start.attribute.is_some() {
+        return Err(attribute::misplaced(start.span));
+    }
+    let invalid = || error(start.span, r#"expected import "specifier" [as alias];"#);
+    let (literal, alias) = match group {
+        [_, literal, _] => (literal, None),
+        [_, literal, binding, alias, _] if binding.text == "as" && valid(alias.text) => {
+            (literal, Some(alias.text))
+        }
+        _ => return Err(invalid()),
+    };
+    if !literal.text.starts_with('"') {
+        return Err(invalid());
+    }
+    let specifier: String = serde_json::from_str(literal.text)
+        .map_err(|_| error(literal.span, "invalid module specifier string"))?;
+    if specifier.is_empty() || specifier.chars().any(char::is_control) {
+        return Err(error(
+            literal.span,
+            "expected a nonempty module specifier without control characters",
+        ));
+    }
+    let alias = match alias {
+        Some(alias) => alias,
+        None => {
+            let name = specifier.rsplit('/').next().unwrap();
+            if !valid(name) {
+                return Err(error(
+                    literal.span,
+                    "cannot derive a package name from the specifier, add an alias with as",
+                ));
+            }
+            arena.alloc_str(name)
+        }
+    };
+    Ok((specifier, alias))
+}
 impl Project {
+    pub fn enable_index(&mut self) {
+        self.index = Some(ProjectIndex::default());
+    }
+
+    pub fn index(&self) -> Option<&ProjectIndex> {
+        self.index.as_ref()
+    }
+
+    /// Keep a bounded, in-memory cache of the syntax of imported source files.
+    /// Every compilation still resolves imports and checks their types.
+    pub fn with_syntax_cache() -> Self {
+        Self {
+            syntax_cache: Some(syntax::Cache::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Number of imported source files reused during the last compilation.
+    pub fn syntax_cache_hits(&self) -> usize {
+        self.syntax_cache.as_ref().map_or(0, |cache| cache.hits)
+    }
+
+    fn reset(&mut self) {
+        self.files.clear();
+        self.tests.clear();
+        self.end = 0;
+        if let Some(index) = &mut self.index {
+            *index = ProjectIndex::default();
+        }
+        if let Some(cache) = &mut self.syntax_cache {
+            cache.hits = 0;
+        }
+    }
+
     fn file(&self, span: Span) -> Option<&File> {
         let index = self.files.partition_point(|f| f.start <= span.start);
         self.files.get(index.checked_sub(1)?)
@@ -78,7 +283,7 @@ impl Project {
         &self.tests
     }
     pub fn compile_file(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedModule> {
-        *self = Self::default();
+        self.reset();
         let arena = Bump::new();
         let checked = crate::parse_file(bytes, &arena, Registry::default())?;
         self.finish(checked, require_main, None)
@@ -89,7 +294,35 @@ impl Project {
         loader: &mut dyn Loader,
         require_main: bool,
     ) -> Result<VerifiedModule> {
-        *self = Self::default();
+        self.compile_project(entry, loader, require_main, None)
+    }
+
+    /// Load a host-supplied prelude package. Its exported names are available
+    /// unqualified in the entry and retain their identities across imports.
+    pub fn compile_with_prelude(
+        &mut self,
+        entry: &str,
+        loader: &mut dyn Loader,
+        require_main: bool,
+        prelude: &str,
+    ) -> Result<VerifiedModule> {
+        if entry == prelude {
+            return Err(error(
+                Span::default(),
+                "entry and prelude must be distinct packages",
+            ));
+        }
+        self.compile_project(entry, loader, require_main, Some(prelude))
+    }
+
+    fn compile_project(
+        &mut self,
+        entry: &str,
+        loader: &mut dyn Loader,
+        require_main: bool,
+        prelude: Option<&str>,
+    ) -> Result<VerifiedModule> {
+        self.reset();
         let arena = Bump::new();
         let mut graph = Graph {
             arena: &arena,
@@ -97,9 +330,16 @@ impl Project {
             loaded: BTreeSet::new(),
             visiting: BTreeSet::new(),
             tokens: 0,
+            entry,
         };
+        if let Some(prelude) = prelude {
+            // The entry implicitly imports the prelude.
+            graph.visiting.insert(entry.into());
+            graph.load(self, loader, prelude, Span::default())?;
+            graph.visiting.remove(entry);
+        }
         graph.load(self, loader, entry, Span::default())?;
-        let checked = graph.link(self, entry)?;
+        let checked = graph.link(self, entry, prelude)?;
         self.finish(checked, require_main, Some(entry))
     }
     fn finish(
@@ -171,80 +411,37 @@ impl<'a> Graph<'a> {
             if project.files.len() >= 1024 {
                 return Err(limit(at));
             }
+            let file_index = project.files.len();
             project.files.push(File {
                 path,
                 bytes,
                 start,
                 package: id.into(),
             });
-            let bytes = &project.files.last().unwrap().bytes;
-            let source = std::str::from_utf8(bytes).map_err(|e| {
-                let n = start + e.valid_up_to();
-                diag(
-                    "E001",
-                    "invalid UTF-8",
-                    Span {
-                        start: n,
-                        end: n + e.error_len().unwrap_or(bytes.len() - e.valid_up_to()),
-                    },
-                )
-            })?;
-            let offset = |s: &mut Span| {
-                s.start += start;
-                s.end += start;
+            let file = project.files.last().unwrap();
+            let cache = if id == self.entry {
+                None
+            } else {
+                project.syntax_cache.as_mut()
             };
-            let mut tokens =
-                tokenize(self.arena.alloc_str(source), Some(self.arena)).map_err(|mut e| {
-                    offset(&mut e.span);
-                    e
-                })?;
-            self.tokens += tokens.len();
-            if self.tokens > MAX_TOKENS {
-                return Err(limit(at));
-            }
-            for t in &mut tokens {
-                offset(&mut t.span);
-            }
-            tokens.pop();
+            let mut groups = self.groups(file, cache, at)?;
             let mut aliases = BTreeMap::new();
-            let mut i = 0;
-            while tokens.get(i).is_some_and(|t| t.text == "use") {
-                let span = tokens[i].span;
-                let invalid = || error(span, "expected use path [as alias];");
-                i += 1;
-                let mut path = vec![];
-                loop {
-                    let t = tokens.get(i).ok_or_else(invalid)?;
-                    if !valid(t.text) || path.len() >= 32 {
-                        return Err(invalid());
-                    }
-                    path.push(t.text);
-                    i += 1;
-                    if tokens.get(i).is_none_or(|t| t.text != "::") {
-                        break;
-                    }
-                    i += 1;
+            for group in groups.extract_if(.., |g| g[0].text == "import" && g[1].text != "fn") {
+                let span = group[0].span;
+                let (specifier, alias) = package_import(&group, self.arena)?;
+                if aliases.contains_key(alias) {
+                    return Err(error(
+                        span,
+                        format!("duplicate package binding {alias}, use as to rename the import"),
+                    ));
                 }
-                let alias = if tokens.get(i).is_some_and(|t| t.text == "as") {
-                    i += 2;
-                    tokens.get(i - 1).ok_or_else(invalid)?.text
-                } else {
-                    *path.last().unwrap()
-                };
-                if !valid(alias) || tokens.get(i).is_none_or(|t| t.text != ";") {
-                    return Err(invalid());
-                }
-                i += 1;
-                let target = loader.resolve(id, &path).map_err(|m| error(span, m))?;
-                if aliases.insert(alias, (target.clone(), span)).is_some() {
-                    return Err(error(span, "duplicate package binding"));
-                }
+                let target = loader.resolve(id, &specifier).map_err(|m| error(span, m))?;
                 self.load(project, loader, &target, span)?;
+                aliases.insert(alias, (target, span));
             }
-            tokens.drain(..i);
-            let groups = project_groups(expand::explicit_results(tokens)?, self.arena)?;
             self.units.push(Unit {
                 package: id.to_owned(),
+                file_index,
                 aliases,
                 groups,
             });
@@ -252,6 +449,56 @@ impl<'a> Graph<'a> {
         self.visiting.remove(id);
         self.loaded.insert(id.into());
         Ok(())
+    }
+
+    fn groups(
+        &mut self,
+        file: &File,
+        mut cache: Option<&mut syntax::Cache>,
+        at: Span,
+    ) -> Result<Vec<Vec<Token<'a>>>> {
+        if let Some(cache) = cache.as_mut()
+            && let Some((count, groups)) =
+                cache.get(file, self.arena, MAX_TOKENS - self.tokens, at)?
+        {
+            self.tokens += count;
+            return Ok(groups);
+        }
+        let source = std::str::from_utf8(&file.bytes).map_err(|e| {
+            let n = file.start + e.valid_up_to();
+            diag(
+                "E001",
+                "invalid UTF-8",
+                Span {
+                    start: n,
+                    end: n + e.error_len().unwrap_or(file.bytes.len() - e.valid_up_to()),
+                },
+            )
+        })?;
+        let relocate = |mut diagnostic: Diagnostic| {
+            syntax::shift_span(&mut diagnostic.span, file.start);
+            diagnostic
+        };
+        let mut tokens =
+            tokenize(self.arena.alloc_str(source), Some(self.arena)).map_err(relocate)?;
+        let count = tokens.len();
+        if count > MAX_TOKENS - self.tokens {
+            return Err(limit(at));
+        }
+        self.tokens += count;
+        tokens.pop();
+        let mut groups = expand::explicit_results(tokens)
+            .and_then(|tokens| project_groups(tokens, self.arena))
+            .map_err(relocate)?;
+        if let Some(cache) = cache
+            && count <= syntax::MAX_FILE_TOKENS
+        {
+            cache.insert(file, count, &groups);
+        }
+        for token in groups.iter_mut().flatten() {
+            syntax::shift_token(token, file.start, self.arena);
+        }
+        Ok(groups)
     }
 }
 
@@ -387,11 +634,32 @@ impl<'a> Access<'a> {
     }
 }
 impl<'a> Graph<'a> {
-    fn link(mut self, project: &Project, entry: &str) -> Result<Checked<'a>> {
+    fn link(
+        mut self,
+        project: &mut Project,
+        entry: &str,
+        prelude: Option<&str>,
+    ) -> Result<Checked<'a>> {
         let mut tables = BTreeMap::<String, Symbols>::new();
         let mut reserved = BTreeSet::new();
         let mut imports = BTreeSet::new();
+        if let Some(index) = &mut project.index {
+            index.prelude = prelude.map(str::to_owned);
+        }
         for u in &mut self.units {
+            if let Some(index) = &mut project.index {
+                let path = project.files[u.file_index].path.clone();
+                if u.package == entry {
+                    index.entry_files.insert(path.clone());
+                }
+                index.aliases.insert(
+                    path,
+                    u.aliases
+                        .iter()
+                        .map(|(&name, (id, _))| (name.to_owned(), id.clone()))
+                        .collect(),
+                );
+            }
             let table = tables.entry(u.package.clone()).or_default();
             let mut modules = BTreeSet::new();
             u.groups = expand::modules(
@@ -411,6 +679,9 @@ impl<'a> Graph<'a> {
                 reserved.extend(modules)
             }
             for g in &u.groups {
+                if let Some(index) = &mut project.index {
+                    index.declaration(&u.package, g);
+                }
                 let Some(index) = declaration(g) else {
                     continue;
                 };
@@ -418,7 +689,10 @@ impl<'a> Graph<'a> {
                 if !valid(t.text) && !t.text.contains("::") {
                     return Err(syntax(t.span));
                 }
-                let full = if u.package == entry || g[0].text == "import" {
+                let full = if u.package == entry
+                    || prelude == Some(u.package.as_str()) && g[0].public
+                    || g[0].text == "import"
+                {
                     t.text
                 } else {
                     self.arena
@@ -435,8 +709,41 @@ impl<'a> Graph<'a> {
                         "enum" | "struct" | "interface" | "opaque" | "type"
                     ),
                 };
+                if symbol.public
+                    && let Some(index) = &mut project.index
+                {
+                    index
+                        .exports
+                        .entry(u.package.clone())
+                        .or_default()
+                        .push((t.text.to_owned(), t.span));
+                }
                 if table.insert(t.text, symbol).is_some() {
                     return Err(diag("E200", "duplicate declaration", t.span));
+                }
+            }
+        }
+        if let Some(prelude) = prelude {
+            let exports: Vec<_> = tables[prelude]
+                .iter()
+                .filter(|(_, symbol)| symbol.public)
+                .map(|(&name, &symbol)| (name, symbol))
+                .collect();
+            let root = tables.get_mut(entry).expect("loaded entry package");
+            for (name, symbol) in exports {
+                if root.insert(name, symbol).is_some() {
+                    let span = self
+                        .units
+                        .iter()
+                        .filter(|u| u.package == entry)
+                        .flat_map(|u| &u.groups)
+                        .filter_map(|g| declaration(g).and_then(|i| g.get(i)))
+                        .find(|t| t.text == name)
+                        .map_or(Span::default(), |t| t.span);
+                    return Err(error(
+                        span,
+                        format!("declaration conflicts with prelude {name}"),
+                    ));
                 }
             }
         }

@@ -185,3 +185,53 @@ fn small_pages_do_not_require_one_reservation_per_page() {
     assert!(vm.profile().unwrap().heap_growths < 100);
     assert!(vm.runtime.heap.reserved() <= Limits::default().bytes);
 }
+
+#[test]
+fn repeated_empty_arrays_share_storage_without_surviving_collection() {
+    let module = compile(
+        br#"
+        fn strings()->Array<str> { Array<str>() }
+        fn numbers()->Array<i64> { Array<i64>() }
+    "#,
+    )
+    .unwrap();
+    let mut slots = [Slot::default(); 32];
+    let mut frames = [Frame::default(); 4];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    let strings = vm.call("strings", &[], 100).unwrap();
+    let numbers = vm.call("numbers", &[], 100).unwrap();
+    for _ in 0..64 {
+        assert_eq!(vm.call("strings", &[], 100), Ok(strings));
+        assert_eq!(vm.call("numbers", &[], 100), Ok(numbers));
+    }
+    assert_ne!(strings.ty(), numbers.ty());
+    assert!(vm.runtime.heap.values(strings).unwrap().is_empty());
+    vm.runtime.collect(&[numbers]);
+    assert_eq!(vm.runtime.heap.values(strings), Err(Trap::InvalidHandle));
+    assert!(vm.runtime.heap.values(numbers).unwrap().is_empty());
+    let fresh = vm.call("strings", &[], 100).unwrap();
+    assert_ne!(strings, fresh);
+    assert!(vm.runtime.heap.values(fresh).unwrap().is_empty());
+}
+
+#[test]
+fn bytecode_literals_reuse_storage_without_retaining_it_after_collection() {
+    let module = compile(br#"fn alpha()->str{"alpha"} fn beta()->str{"beta"}"#).unwrap();
+    let mut slots = [Slot::default(); 16];
+    let mut frames = [Frame::default(); 2];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    let alpha = vm.call("alpha", &[], 100).unwrap();
+    let beta = vm.call("beta", &[], 100).unwrap();
+    for _ in 0..64 {
+        assert_eq!(vm.call("alpha", &[], 100), Ok(alpha));
+        assert_eq!(vm.call("beta", &[], 100), Ok(beta));
+    }
+    assert_eq!(vm.runtime.heap.as_str(alpha), Ok("alpha"));
+    assert_eq!(vm.runtime.heap.as_str(beta), Ok("beta"));
+    assert_eq!(vm.call("alpha", &[], 1).unwrap_err().trap, Trap::OutOfFuel);
+    vm.runtime.collect(&[]);
+    assert_eq!(vm.runtime.heap.as_str(alpha), Err(Trap::InvalidHandle));
+    let fresh = vm.call("alpha", &[], 100).unwrap();
+    assert_ne!(fresh, alpha);
+    assert_eq!(vm.runtime.heap.as_str(fresh), Ok("alpha"));
+}

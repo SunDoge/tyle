@@ -125,7 +125,7 @@ fn parse(src: &str, local: bool) -> Result<Manifest> {
     }
     Ok(m)
 }
-fn read_file(path: &Path, max: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, max: usize) -> Result<Vec<u8>> {
     if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
         return Err(format!("expected regular file {}", path.display()));
     }
@@ -217,6 +217,37 @@ impl Packages {
     pub fn open(root: &Path) -> Result<Self> {
         let manifest = parse(&text(&root.join("tyle.toml"))?, true)?;
         Self::build(root, manifest, false)
+    }
+    pub fn local(root: &Path) -> Self {
+        let name = "editor";
+        Self {
+            root: root.to_owned(),
+            entry: format!("{name}//"),
+            repos: BTreeMap::from([(
+                name.into(),
+                Repository {
+                    manifest: Manifest {
+                        package: Package { name: name.into() },
+                        dependencies: BTreeMap::new(),
+                    },
+                    files: None,
+                    origin: None,
+                },
+            )]),
+            edges: BTreeMap::new(),
+            old: Lock::default(),
+            fetch: false,
+            remaining: 0,
+        }
+    }
+
+    pub fn local_dir(&self, id: &str) -> Result<Option<PathBuf>> {
+        let (owner, dir) = id.split_once("//").ok_or("invalid package identity")?;
+        let repo = self.repos.get(owner).ok_or("unknown module")?;
+        if repo.files.is_some() {
+            return Ok(None);
+        }
+        directory(&self.root, dir).map(Some)
     }
     fn build(root: &Path, manifest: Manifest, fetch: bool) -> Result<Self> {
         let lock = root.join("tyle.lock");
@@ -378,15 +409,22 @@ impl Packages {
     }
 }
 impl Loader for Packages {
-    fn resolve(&mut self, from: &str, path: &[&str]) -> Result<String> {
+    fn resolve(&mut self, from: &str, specifier: &str) -> Result<String> {
         let (owner, _) = from.split_once("//").ok_or("invalid package identity")?;
-        let (alias, tail) = path.split_first().ok_or("empty use")?;
-        let (module, base) = if *alias == "local" {
+        let mut segments = specifier.split('/');
+        let alias = segments
+            .next()
+            .filter(|name| ident(name))
+            .ok_or("invalid module specifier")?;
+        if !segments.clone().all(ident) {
+            return Err("invalid module specifier".into());
+        }
+        let (module, base) = if alias == "local" {
             (owner, "")
         } else {
             let edge = self
                 .edges
-                .get(&(owner.into(), (*alias).into()))
+                .get(&(owner.into(), alias.into()))
                 .ok_or_else(|| format!("undeclared dependency {alias}"))?;
             (
                 edge.module.as_str(),
@@ -394,7 +432,7 @@ impl Loader for Packages {
             )
         };
         let dir = std::iter::once(base)
-            .chain(tail.iter().copied())
+            .chain(segments)
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("/");

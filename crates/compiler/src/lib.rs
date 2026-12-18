@@ -2,7 +2,7 @@ mod constants;
 mod literals;
 mod lower;
 mod parse;
-pub use parse::project::{Loader, Project, Sources};
+pub use parse::project::{Loader, Project, ProjectIndex, Sources};
 pub use parse::source_spans;
 mod pure;
 pub mod reload;

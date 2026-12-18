@@ -483,7 +483,26 @@ fn mapped_array_checks_element_schema_once() {
         }
     }
 
-    let module = Module::compile("pub fn numbers() -> Array<i64> { (0..100).collect() }").unwrap();
+    #[derive(Tyle)]
+    struct Nested {
+        count: Counted,
+    }
+
+    #[derive(Tyle)]
+    struct Row {
+        item: Nested,
+    }
+
+    let module = Module::compile(
+        r#"
+        struct Nested { count:i64 }
+        struct Row { item:Nested }
+        fn row(n:i64)->Row { Row{item:Nested{count:n}} }
+        pub fn rows()->Array<Row> { (0..100).map(row).collect() }
+        pub fn numbers()->Array<i64> { (0..100).collect() }
+    "#,
+    )
+    .unwrap();
     let numbers = module.function::<(), Vec<Counted>>("numbers").unwrap();
     machine!(module, vm);
     CHECKS.store(0, Ordering::Relaxed);
@@ -494,4 +513,16 @@ fn mapped_array_checks_element_schema_once() {
         .unwrap();
     assert_eq!(values, (0..100).collect::<Vec<_>>());
     assert_eq!(CHECKS.load(Ordering::Relaxed), 1);
+
+    let rows = module.function::<(), Vec<Row>>("rows").unwrap();
+    CHECKS.store(0, Ordering::Relaxed);
+    let values = rows
+        .map_array(&mut vm, (), 20_000, |row| {
+            Ok::<_, tyle::Failure>(row.item.count.0)
+        })
+        .unwrap();
+    assert_eq!(values, (0..100).collect::<Vec<_>>());
+    // Counted's custom reader checks each value. The nested derived schema
+    // needs just one additional check for the whole array.
+    assert_eq!(CHECKS.load(Ordering::Relaxed), 1 + values.len());
 }

@@ -268,6 +268,13 @@ impl<'mem> Task<'_, '_, 'mem> {
         if self.used.group.waiting {
             return Some(Ok(Step::Waiting));
         }
+        let started = self
+            .vm
+            .runtime
+            .heap
+            .profile
+            .as_ref()
+            .map(|_| std::time::Instant::now());
         // Grants cannot change while the task borrows the VM.
         let links = if self.used.paused.is_none() {
             self.vm.runtime.check_links(self.vm.module)
@@ -285,6 +292,11 @@ impl<'mem> Task<'_, '_, 'mem> {
             self.vm
                 .finish(&mut self.used, self.checkpoint, result.is_err());
             self.done = true;
+        }
+        if let (Some(started), Some(profile)) = (started, &mut self.vm.runtime.heap.profile) {
+            profile.execution_time += started.elapsed();
+            profile.calls += u64::from(self.done);
+            profile.failed_calls += u64::from(result.is_err());
         }
         Some(result)
     }
@@ -395,8 +407,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
         self.runtime.heap.profile = enabled.then(Profile::default);
     }
 
-    /// Snapshot counters without resetting them. Call timings cover the
-    /// synchronous `call` and `call_index` entry points.
+    /// Snapshot counters without resetting them. Execution time includes
+    /// synchronous calls and active task slices. Task calls count on completion.
     pub fn profile(&self) -> Option<Profile> {
         self.runtime.heap.profile
     }
@@ -687,6 +699,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             | Indexed
                             | IntegerSlice
                             | ScalarArray
+                            | SmallArray
                             | Native
                             | Yield
                             | Return
@@ -919,8 +932,20 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         fuel = fuel
                             .checked_sub(bytes.len() as u64)
                             .ok_or_else(|| fail(OutOfFuel))?;
-                        slots[d] =
-                            Slot::encode(self.runtime.heap.bytes_value(t, bytes).map_err(fail)?);
+                        slots[d] = Slot::encode(
+                            self.runtime
+                                .heap
+                                .bytecode_literal(
+                                    heap::LiteralSite {
+                                        module: types.owner,
+                                        function: id,
+                                        instruction: here,
+                                    },
+                                    t,
+                                    bytes,
+                                )
+                                .map_err(fail)?,
+                        );
                     }
                     Concat | Indexed => {
                         let Op::Native(_, _, ref regs) = f.code[here].op else {
@@ -1002,6 +1027,39 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         });
                         slots[d] =
                             Slot::encode(self.runtime.heap.scalar_array(ty, items).map_err(fail)?);
+                    }
+                    SmallArray => {
+                        let Op::Native(_, crate::Native::Array(ty), ref regs) = f.code[here].op
+                        else {
+                            unreachable!()
+                        };
+                        for &reg in regs {
+                            charge(&mut fuel, width(reg))?;
+                        }
+                        let mut items = arrayvec::ArrayVec::<_, 4>::new();
+                        for &reg in regs {
+                            items.push(
+                                load_value(&mut self.runtime, types, slots, at(reg), f.regs[reg])
+                                    .map_err(fail)?,
+                            );
+                        }
+                        // Word selection already checked the array's signature.
+                        // Charge the same argument payloads as generic dispatch.
+                        let cost = items
+                            .iter()
+                            .try_fold(1u64, |total, &item| {
+                                total
+                                    .checked_add(native::argument_cost(&self.runtime.heap, item)?)
+                                    .ok_or(OutOfFuel)
+                            })
+                            .map_err(fail)?;
+                        fuel = fuel.checked_sub(cost).ok_or_else(|| fail(OutOfFuel))?;
+                        let array = self
+                            .runtime
+                            .heap
+                            .insert(ty, View::Values(&items))
+                            .map_err(fail)?;
+                        slots[d] = Slot::encode(array);
                     }
                     Native => {
                         let Op::Native(target, ref n, ref regs) = f.code[here].op else {
