@@ -69,8 +69,7 @@ fn module_import_requires_a_literal_and_a_valid_binding() {
         files.add("local/lib", "lib", "pub fn answer()->i64{42}");
         let err = Project::default()
             .compile("local", &mut files, false)
-            .err()
-            .expect(statement);
+            .expect_err(statement);
         assert_eq!(err.code, "E250", "{statement}: {err:?}");
         assert!(files.0.contains_key("local/lib"), "{statement}");
     }
@@ -90,9 +89,7 @@ fn default_package_bindings_can_be_disambiguated_with_as() {
         files.add("local/two/lib", "lib", "pub fn value()->i64{22}");
         Project::default().compile("local", &mut files, true)
     };
-    let err = compile(r#"import "local/two/lib";"#)
-        .err()
-        .expect("duplicate name");
+    let err = compile(r#"import "local/two/lib";"#).expect_err("duplicate name");
     assert_eq!(err.code, "E250");
     assert!(err.message.contains("use as"), "{err:?}");
     let module = compile(r#"import "local/two/lib" as other;"#).unwrap();
