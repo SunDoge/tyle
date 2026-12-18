@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust checks and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+      - name: Test default features
+        run: cargo test --workspace --locked
+      - name: Test all features
+        run: cargo test --workspace --all-features --locked
+
+  release:
+    name: Release tests, C/C++ and CLI archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cargo test --workspace --all-features --release --locked
+      - run: ./scripts/test-ffi.sh
+      # The archive smoke test rebuilds the CLI offline using the dependencies above.
+      - run: ./scripts/release.sh
+
+  web:
+    name: WebAssembly, Node.js and Chrome
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo fmt --manifest-path web/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path web/Cargo.toml --target wasm32-unknown-unknown --locked -- -D warnings
+      - name: Install matching wasm-bindgen CLI
+        run: |
+          version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' web/Cargo.toml)
+          cargo install --locked wasm-bindgen-cli --version "=${version}"
+      - run: ./web/build.sh
+      - run: node --test web/tests/runtime.mjs
+      - name: Test the playground in Chrome
+        run: |
+          npm install --prefix web --no-save --package-lock=false --ignore-scripts playwright@1.66.1
+          python3 -m http.server 8723 --bind 127.0.0.1 --directory web/dist &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --retry 5 --retry-connrefused --silent --show-error http://127.0.0.1:8723/ >/dev/null
+          CHROME=$(command -v google-chrome) node web/tests/browser.cjs
