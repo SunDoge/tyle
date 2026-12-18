@@ -74,4 +74,4 @@ if args.anvix:
     sdk.write_text(info["projectPrelude"]["source"])
     host = build("anvix", "anvix")
     report("anvix", [rows(host, repo, sdk) for _ in range(args.runs)],
-           ["file", "auto_gc", "rules"])
+           ["file", "mode", "rules"])

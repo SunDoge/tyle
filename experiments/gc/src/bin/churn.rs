@@ -5,6 +5,23 @@ use std::{hint::black_box, time::Instant};
 const FIELDS: usize = 4;
 const ROUNDS: usize = 4096;
 
+// Empty input selects a deterministic mixed-length trace (1..=127 bytes).
+fn batch(text: &str, round: usize) -> &str {
+    if text.is_empty() {
+        const MIXED: &str = concat!(
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        );
+        &MIXED[..1 + (round * 53) % 127]
+    } else {
+        text
+    }
+}
+
+fn expected(text: &str, index: usize, retain: usize, rows: usize) -> &str {
+    batch(text, ROUNDS - retain / rows + index / rows)
+}
+
 struct Samples {
     steps: Vec<u64>,
     pauses: Vec<u64>,
@@ -43,12 +60,16 @@ fn run(mode: &str, retain: usize, rows: usize, text: &str, samples: &mut Samples
         objects: 1 << 19,
         ..Limits::default()
     });
+    if mode == "incremental" {
+        rt.heap.enable_incremental_gc();
+    }
     let mut roots = vec![Value::Bool(false); retain];
     let adaptive = mode == "adaptive";
     let mut next = 256;
     let mut bytes_since_gc = 0;
-    let batch_bytes = rows * FIELDS * (text.len() + size_of::<Value>());
+
     for round in 0..ROUNDS {
+        let text = batch(text, round);
         let start = Instant::now();
         for i in 0..rows {
             let fields: [_; FIELDS] =
@@ -56,7 +77,7 @@ fn run(mode: &str, retain: usize, rows: usize, text: &str, samples: &mut Samples
             let value = rt.heap.array(&types, row, &fields).unwrap();
             roots[(round * rows + i) % retain] = value;
         }
-        bytes_since_gc += batch_bytes;
+        bytes_since_gc += rows * FIELDS * (text.len() + size_of::<Value>());
         let objects = rt.heap.live();
         let gc = Instant::now();
         let ran = if !adaptive {
@@ -75,7 +96,8 @@ fn run(mode: &str, retain: usize, rows: usize, text: &str, samples: &mut Samples
     }
     rt.collect(&roots);
     assert_eq!(rt.heap.live(), retain * (FIELDS + 1));
-    for r in roots {
+    for (i, r) in roots.into_iter().enumerate() {
+        let text = expected(text, i, retain, rows);
         for &field in rt.heap.values(r).unwrap() {
             assert_eq!(rt.heap.as_str(field).unwrap(), text);
         }
@@ -88,6 +110,7 @@ fn arena_run(_: &str, retain: usize, rows: usize, text: &str, samples: &mut Samp
     type Row<'gc> = Gc<'gc, [Gc<'gc, Box<str>>; FIELDS]>;
     let mut arena = Arena::<Rootable![Vec<Option<Row<'_>>>]>::new(|_| vec![None; retain]);
     for round in 0..ROUNDS {
+        let text = batch(text, round);
         let start = Instant::now();
         arena.mutate_root(|mc, roots| {
             for i in 0..rows {
@@ -109,7 +132,8 @@ fn arena_run(_: &str, retain: usize, rows: usize, text: &str, samples: &mut Samp
     arena.finish_cycle();
     assert_eq!(arena.metrics().total_gc_count(), retain * (FIELDS + 1));
     arena.mutate(|_, roots| {
-        for row in roots {
+        for (i, row) in roots.iter().enumerate() {
+            let text = expected(text, i, retain, rows);
             for field in row.unwrap().iter() {
                 assert_eq!(field.as_ref().as_ref(), text);
             }
@@ -134,6 +158,7 @@ fn main() {
     let modes: &[(&str, Bench)] = &[
         ("current", run),
         ("adaptive", run),
+        ("incremental", run),
         #[cfg(feature = "arena")]
         ("gc-arena", arena_run),
     ];
@@ -143,7 +168,9 @@ fn main() {
         (128, 8, 64),
         (1024, 8, 64),
         (128, 8, 1024),
+        (128, 8, 0),
     ] {
+        assert_eq!((ROUNDS * rows) % retain, 0);
         let text = "x".repeat(len);
         for &(mode, run) in modes {
             let mut data = Samples::new();

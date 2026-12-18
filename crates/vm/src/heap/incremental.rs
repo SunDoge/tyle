@@ -1,0 +1,281 @@
+//! Deferred reclamation for immutable object graphs. Only heap-to-heap edges
+//! are counted. At a safe point we protect transient roots in the sweep window.
+//! A skipped parent keeps its children alive until that parent is reclaimed.
+//! Explicit full collections also reclaim cycles and coalesce all free ranges.
+use super::*;
+
+const WINDOW: usize = 256;
+const EDGES: usize = 1024;
+const BINS: usize = 8;
+
+// Free lists are intrusive: their next link lives inside a dead payload.
+// A size collision merely leaves a hole until the next compacting collection.
+#[derive(Default)]
+struct Bin {
+    len: usize,
+    head: usize, // one-based pool index, zero is empty
+}
+
+#[derive(Default)]
+pub(super) struct Incremental {
+    cursor: usize,
+    pub(super) steps: usize,
+    holes: usize,
+    bytes: [Bin; BINS],
+    values: [Bin; BINS],
+    force_full: bool,
+}
+
+fn bin(bins: &mut [Bin; BINS], len: usize) -> &mut Bin {
+    &mut bins[len.ilog2() as usize % BINS]
+}
+
+pub(super) fn byte_width(len: usize) -> usize {
+    if len <= 128 {
+        len.next_multiple_of(16)
+    } else {
+        len
+    }
+}
+
+fn byte_bin(bins: &mut [Bin; BINS], width: usize) -> &mut Bin {
+    if width <= 128 {
+        &mut bins[width / 16 - 1]
+    } else {
+        bin(bins, width)
+    }
+}
+
+impl Incremental {
+    pub(super) fn default_with_steps(steps: usize) -> Self {
+        Self {
+            steps,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn take_bytes(&mut self, pool: &[u8], len: usize) -> Option<Range<usize>> {
+        if len == 0 {
+            return None;
+        }
+        let width = byte_width(len);
+        let list = byte_bin(&mut self.bytes, width);
+        if list.head == 0 || list.len != width {
+            return None;
+        }
+        let start = list.head - 1;
+        list.head =
+            usize::from_ne_bytes(pool[start..start + size_of::<usize>()].try_into().unwrap());
+        self.holes -= width;
+        Some(start..start + len)
+    }
+    pub(super) fn take_values(&mut self, pool: &[Value], len: usize) -> Option<Range<usize>> {
+        if len == 0 {
+            return None;
+        }
+        let list = bin(&mut self.values, len);
+        if list.head == 0 || list.len != len {
+            return None;
+        }
+        let start = list.head - 1;
+        let Value::I64(next) = pool[start] else {
+            unreachable!()
+        };
+        list.head = next as usize;
+        self.holes -= len * size_of::<Value>();
+        Some(start..start + len)
+    }
+
+    fn release_bytes(&mut self, pool: &mut [u8], r: Range<usize>) {
+        self.holes += r.len();
+        if r.is_empty() || byte_width(r.len()) != r.len() {
+            return;
+        }
+        let list = byte_bin(&mut self.bytes, r.len());
+        if list.head == 0 || list.len == r.len() {
+            pool[r.start..r.start + size_of::<usize>()].copy_from_slice(&list.head.to_ne_bytes());
+            list.len = r.len();
+            list.head = r.start + 1;
+        }
+    }
+    fn release_values(&mut self, pool: &mut [Value], r: Range<usize>) {
+        if r.is_empty() {
+            return;
+        }
+        self.holes += r.len() * size_of::<Value>();
+        let list = bin(&mut self.values, r.len());
+        if list.head == 0 || list.len == r.len() {
+            pool[r.start] = Value::I64(list.head as i64);
+            list.len = r.len();
+            list.head = r.start + 1;
+        }
+    }
+}
+
+fn edges(data: &Stored<'_>) -> Range<usize> {
+    match data {
+        Stored::Values(r) | Stored::Collect(r, _) => r.clone(),
+        _ => 0..0,
+    }
+}
+
+// Saturation pins a cell until the next full collection. Never wrap an edge count.
+fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
+    let mut saturated = false;
+    for &field in fields {
+        if let Value::Ref(h) = field
+            && h.owner == owner
+            && h.generation != 0
+            && let Some(c) = cells.get_mut(h.index as usize)
+            && c.generation == h.generation
+            && c.data.is_some()
+        {
+            if add {
+                c.incoming = c.incoming.saturating_add(1);
+            } else if c.incoming != u16::MAX {
+                c.incoming -= 1;
+            } else {
+                saturated = true;
+            }
+        }
+    }
+    saturated
+}
+
+impl<'a> Heap<'a> {
+    /// Enable incremental safe points for a long-lived heap. This scans existing
+    /// edges once. Explicit Runtime::collect always performs a full collection.
+    pub fn enable_incremental_gc(&mut self) {
+        if self.incremental.is_none() {
+            self.incremental = Some(Incremental::default());
+            self.rebuild_edges();
+        }
+    }
+
+    /// Number of incremental passes included in collections().
+    pub fn incremental_steps(&self) -> usize {
+        self.incremental.as_ref().map_or(0, |gc| gc.steps)
+    }
+
+    pub(super) fn rebuild_edges(&mut self) {
+        for c in &mut self.cells {
+            c.incoming = 0;
+            // A compacting trace copies only the logical bytes.
+            c.padding = 0;
+        }
+        for i in 0..self.cells.len() {
+            if let Some(r) = self.cells[i].data.as_ref().map(edges) {
+                adjust(&mut self.cells, self.owner, &self.values[r], true);
+            }
+        }
+    }
+
+    // Builders need a contiguous scratch tail while constructing an object.
+    // Move only a finished, newly appended tail. Nested JSON decoding reserves
+    // parent ranges before children and therefore uses publish() directly.
+    pub(super) fn publish_tail(&mut self, ty: Type, mut data: Stored<'a>) -> Value {
+        if let Some(gc) = &mut self.incremental {
+            match &mut data {
+                Stored::Bytes(r) => {
+                    debug_assert_eq!(r.end, self.bytes.len());
+                    if let Some(hole) = gc.take_bytes(&self.bytes, r.len()) {
+                        self.bytes.copy_within(r.clone(), hole.start);
+                        self.bytes.truncate(r.start);
+                        return self.publish_reused_bytes(ty, hole);
+                    }
+                }
+                Stored::Values(r) | Stored::Collect(r, _) => {
+                    debug_assert_eq!(r.end, self.values.len());
+                    if let Some(hole) = gc.take_values(&self.values, r.len()) {
+                        self.values.copy_within(r.clone(), hole.start);
+                        self.values.truncate(r.start);
+                        *r = hole;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        self.publish(ty, data)
+    }
+
+    pub(super) fn retain_edges(&mut self, data: &Stored<'_>) {
+        adjust(&mut self.cells, self.owner, &self.values[edges(data)], true);
+    }
+
+    pub(super) fn can_step(&self) -> bool {
+        self.incremental.as_ref().is_some_and(|gc| {
+            !gc.force_full
+                && self.live().saturating_add(WINDOW) < self.limits.objects
+                && self.reserved() < self.limits.bytes - self.limits.bytes / 4
+                // Bound fragmentation even when exact-size reuse rarely hits.
+                && gc.holes < (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
+        })
+    }
+
+    pub(super) fn step_cost(&self) -> usize {
+        self.cells.len().min(WINDOW) * 2 + self.values.len().min(EDGES)
+    }
+
+    pub(super) fn step(&mut self, roots: impl Iterator<Item = Value>) {
+        let gc = self.incremental.as_mut().unwrap();
+        gc.steps = gc.steps.saturating_add(1);
+        let start = gc.cursor;
+        let end = start.saturating_add(WINDOW).min(self.cells.len());
+        gc.cursor = if end == self.cells.len() { 0 } else { end };
+        let window = &mut self.cells[start..end];
+        let mut protect = |v: Value| {
+            if let Value::Ref(h) = v
+                && h.owner == self.owner
+                && let Some(c) = window.get_mut((h.index as usize).wrapping_sub(start))
+                && c.generation == h.generation
+            {
+                c.marked = true;
+            }
+        };
+        for w in &self.roots {
+            if let Some(v) = w.upgrade() {
+                protect(*v);
+            }
+        }
+        for v in roots.chain(self.atoms.iter().copied()) {
+            protect(v);
+        }
+        let mut remaining = EDGES;
+        // New parents often follow their children. Walk backwards to free both.
+        for i in (start..end).rev() {
+            let c = &mut self.cells[i];
+            if std::mem::take(&mut c.marked) || c.incoming != 0 {
+                continue;
+            }
+            let Some(data) = c.data.as_ref() else {
+                continue;
+            };
+            let fields = edges(data);
+            if fields.len() > remaining {
+                gc.force_full |= fields.len() > EDGES;
+                continue;
+            }
+            remaining -= fields.len();
+            let data = c.data.take().unwrap();
+            match data {
+                Stored::Values(r) | Stored::Collect(r, _) => {
+                    gc.force_full |=
+                        adjust(&mut self.cells, self.owner, &self.values[r.clone()], false);
+                    gc.release_values(&mut self.values, r);
+                }
+                Stored::Bytes(r) => {
+                    gc.release_bytes(&mut self.bytes, r.start..r.end + usize::from(c.padding))
+                }
+                Stored::Owned(text) => self.owned_capacity -= text.capacity(),
+                _ => {}
+            }
+            self.free.push(i);
+        }
+        self.last_live = self.live();
+        self.last_payload = self.active_payload();
+    }
+
+    pub(super) fn active_payload(&self) -> usize {
+        self.payload() - self.incremental.as_ref().map_or(0, |gc| gc.holes)
+    }
+}

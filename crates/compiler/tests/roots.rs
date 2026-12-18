@@ -75,3 +75,49 @@ fn long_calls_preserve_parked_lane_and_host_roots() {
         Trap::OutOfFuel
     );
 }
+
+#[test]
+fn incremental_steps_preserve_suspended_frames_and_heap_views() {
+    let m = compile(
+        br#"
+        #[suspend] import fn wait()->str;
+        fn churn(){
+            for i in 0..2000 {
+                let words = "alpha123,beta1234".split(",");
+                let _ = words.get(0) + words.get(1);
+                let _ = json::decode(Array<Array<str>>, "[[\"some text\",\"more text\"],[]]");
+            }
+        }
+        fn main()->str {
+            let view = "preserve".to_uppercase().bytes();
+            let items = Array<bytes>(view);
+            task churn();
+            let extra = wait();
+            str.from_utf8(items.get(0)).unwrap_or("bad") + extra
+        }
+    "#,
+    )
+    .unwrap();
+    let mut slots = vec![Slot::default(); m.slots_for_depth(16).unwrap()];
+    let mut frames = [Frame::default(); 16];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    vm.runtime.heap.enable_incremental_gc();
+    vm.set_auto_gc(true);
+    vm.runtime
+        .grant_suspend("wait", &[], Type::Str, 1, |_, _, _| Ok(HostResult::Pending));
+    let mut task = vm.task("main", &[], 100_000_000);
+    let Step::Pending(id) = task.next().unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(task.next(), Some(Ok(Step::Waiting)));
+    assert!(task.runtime().heap.incremental_steps() > 100);
+    let extra = task.text("!").unwrap();
+    task.complete(id, Ok(extra)).unwrap();
+    let Step::Returned(result) = task.next().unwrap().unwrap() else {
+        panic!()
+    };
+    drop(task);
+    assert_eq!(vm.runtime.heap.as_str(result), Ok("PRESERVE!"));
+    vm.runtime.collect(&[result]);
+    assert_eq!(vm.runtime.heap.as_str(result), Ok("PRESERVE!"));
+}

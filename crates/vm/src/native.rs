@@ -233,7 +233,7 @@ impl<'a> Runtime<'a> {
         if !self.heap.should_collect() {
             return false;
         }
-        self.collect(roots);
+        self.collect_scheduled(roots.iter().copied());
         true
     }
     // Conservatively scan the entire used workspace, including suspended
@@ -259,7 +259,7 @@ impl<'a> Runtime<'a> {
         let candidates = slots
             .iter()
             .map(|s| Value::Ref(Handle::from_bits(s.0, owner, Type::Bytes)));
-        self.collect_roots(
+        self.collect_scheduled(
             args.iter()
                 .copied()
                 .chain(result)
@@ -273,8 +273,16 @@ impl<'a> Runtime<'a> {
     }
     /// Include long-lived state and transient host roots without a temporary list.
     pub fn collect_roots(&mut self, roots: impl Iterator<Item = Value>) {
-        self.heap
-            .collect(roots.chain(self.providers.values().flatten().copied()))
+        self.heap.collect(
+            roots.chain(self.providers.values().flatten().copied()),
+            false,
+        )
+    }
+    fn collect_scheduled(&mut self, roots: impl Iterator<Item = Value>) {
+        self.heap.collect(
+            roots.chain(self.providers.values().flatten().copied()),
+            true,
+        )
     }
     // Handles must also invalidate when an embedder replaces the entire
     // Runtime. Exhaustion disables specialization instead of wrapping.

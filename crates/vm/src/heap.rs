@@ -1,6 +1,8 @@
 //! Stable handles and compacting payload storage. Collection runs at safe points where no
 //! interpreter borrows survive. Host values must be rooted across collections.
 use super::*;
+mod incremental;
+use incremental::Incremental;
 mod json;
 mod library;
 pub use library::{Format, Library, Math};
@@ -179,6 +181,8 @@ fn compact<'a, T: Copy>(
 struct Cell<'a> {
     generation: u32,
     marked: bool,
+    incoming: u16,
+    padding: u8,
     data: Option<Stored<'a>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -209,6 +213,7 @@ pub struct Heap<'a> {
     atoms: Pool<'a, Value>,
     atom_bytes: usize,
     owned_capacity: usize,
+    incremental: Option<Incremental>,
     last_live: usize,
     last_payload: usize,
 }
@@ -246,6 +251,7 @@ impl<'a> Heap<'a> {
             atoms: Vec::new_in(alloc),
             atom_bytes: 0,
             owned_capacity: 0,
+            incremental: None,
             last_live: 0,
             last_payload: 0,
         }
@@ -438,6 +444,14 @@ impl<'a> Heap<'a> {
         let remaining = self.prepare()?;
         let stored = match data {
             View::Bytes(b) => {
+                if let Some(r) = self
+                    .incremental
+                    .as_mut()
+                    .and_then(|gc| gc.take_bytes(&self.bytes, b.len()))
+                {
+                    self.bytes[r.clone()].copy_from_slice(b);
+                    return Ok(self.publish_reused_bytes(ty, r));
+                }
                 let r = reserve_tail(
                     &mut self.bytes,
                     b.len(),
@@ -449,6 +463,14 @@ impl<'a> Heap<'a> {
                 Stored::Bytes(r)
             }
             View::Values(v) => {
+                if let Some(r) = self
+                    .incremental
+                    .as_mut()
+                    .and_then(|gc| gc.take_values(&self.values, v.len()))
+                {
+                    self.values[r.clone()].copy_from_slice(v);
+                    return Ok(self.publish(ty, Stored::Values(r)));
+                }
                 let r = reserve_tail(
                     &mut self.values,
                     v.len(),
@@ -506,7 +528,7 @@ impl<'a> Heap<'a> {
         }
         let r = start..end;
         self.values.extend(items);
-        Ok(self.publish(t, Stored::Values(r)))
+        Ok(self.publish_tail(t, Stored::Values(r)))
     }
     // Keep source ranges as indices across a possible arena relocation.
     pub(crate) fn copy_bytes(&mut self, ty: Type, inputs: &[Value]) -> Result<Value, Trap> {
@@ -538,7 +560,7 @@ impl<'a> Heap<'a> {
                 other => self.bytes.extend_from_slice(other.bytes(&[])?),
             }
         }
-        Ok(self.publish(ty, Stored::Bytes(dest)))
+        Ok(self.publish_tail(ty, Stored::Bytes(dest)))
     }
     pub(crate) fn update(
         &mut self,
@@ -569,7 +591,7 @@ impl<'a> Heap<'a> {
         } else {
             self.values.extend_from_slice(tail);
         }
-        Ok(self.publish(ty, Stored::Values(dest)))
+        Ok(self.publish_tail(ty, Stored::Values(dest)))
     }
     // Iterator collection uses a private immutable chain. Each append stores
     // two values, and only the finished array exposes a contiguous slice.
@@ -600,7 +622,7 @@ impl<'a> Heap<'a> {
             &mut self.profile,
         )?;
         self.values.extend([chain, item]);
-        Ok(self.publish(ty, Stored::Collect(range, len)))
+        Ok(self.publish_tail(ty, Stored::Collect(range, len)))
     }
 
     pub(crate) fn collect_finish(&mut self, ty: Type, mut chain: Value) -> Result<Value, Trap> {
@@ -624,7 +646,7 @@ impl<'a> Heap<'a> {
             self.values.push(self.values[range.start + 1]);
         }
         self.values[dest.clone()].reverse();
-        Ok(self.publish(ty, Stored::Values(dest)))
+        Ok(self.publish_tail(ty, Stored::Values(dest)))
     }
 
     pub(crate) fn keys(&mut self, ty: Type, src: Value) -> Result<Value, Trap> {
@@ -643,16 +665,41 @@ impl<'a> Heap<'a> {
         for i in r.step_by(2) {
             self.values.push(self.values[i]);
         }
-        Ok(self.publish(ty, Stored::Values(dest)))
+        Ok(self.publish_tail(ty, Stored::Values(dest)))
     }
-    #[inline]
+    fn publish_reused_bytes(&mut self, ty: Type, r: Range<usize>) -> Value {
+        let padding = incremental::byte_width(r.len()) - r.len();
+        self.publish_padded(ty, Stored::Bytes(r), padding as u8)
+    }
+
     fn publish(&mut self, ty: Type, data: Stored<'a>) -> Value {
+        // Only pad new tails when the pool has spare capacity. A tight
+        // workspace can still publish the original, unpadded range.
+        let mut padding = 0;
+        if self.incremental.is_some()
+            && let Stored::Bytes(r) = &data
+        {
+            let extra = incremental::byte_width(r.len()) - r.len();
+            if extra != 0 && r.end == self.bytes.len() && extra <= self.bytes.capacity() - r.end {
+                self.bytes.resize(r.end + extra, 0);
+                padding = extra as u8;
+            }
+        }
+        self.publish_padded(ty, data, padding)
+    }
+
+    #[inline]
+    fn publish_padded(&mut self, ty: Type, data: Stored<'a>, padding: u8) -> Value {
+        if self.incremental.is_some() {
+            self.retain_edges(&data);
+        }
         let index = *self.free.last().unwrap();
         let cell = &mut self.cells[index];
         let generation = cell.generation + 1;
         self.free.pop();
 
         cell.generation = generation;
+        cell.padding = padding;
         cell.data = Some(data);
         Value::Ref(Handle {
             owner: self.owner,
@@ -885,16 +932,24 @@ impl<'a> Heap<'a> {
     }
     pub(crate) fn should_collect(&self) -> bool {
         let growth = self.live() - self.last_live;
-        let objects = (self.limits.objects.saturating_sub(self.last_live) / 2).clamp(1, 32);
+        let threshold = if self.incremental.is_some() { 96 } else { 32 };
+        let objects = (self.limits.objects.saturating_sub(self.last_live) / 2).clamp(1, threshold);
         let bytes = (self.limits.bytes.saturating_sub(self.last_payload) / 4).clamp(1, 16384);
-        growth >= objects || self.payload() - self.last_payload >= bytes
+        growth >= objects || self.active_payload() - self.last_payload >= bytes
     }
     pub fn collections(&self) -> usize {
         self.collections
     }
     pub(crate) fn collection_cost(&self) -> usize {
         let cells = self.cells.len();
-        let passes = 4 + 2 * cells.max(1).ilog2() as usize;
+        if self.can_step() {
+            return self
+                .step_cost()
+                .saturating_add(self.atoms.len())
+                .saturating_add(self.roots.len());
+        }
+        let passes =
+            4 + usize::from(self.incremental.is_some()) * 2 + 2 * cells.max(1).ilog2() as usize;
         cells
             .saturating_mul(passes)
             .saturating_add(self.payload())
@@ -904,9 +959,20 @@ impl<'a> Heap<'a> {
     pub(crate) fn revision(&self) -> (u32, usize) {
         (self.owner, self.collections)
     }
-    pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>) {
+    pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>, scheduled: bool) {
         let started = self.profile.as_ref().map(|_| Instant::now());
-        self.collect_inner(roots);
+        self.collections = self.collections.saturating_add(1);
+        self.empty_values.fill(None);
+        self.literals.fill(None);
+        if scheduled && self.can_step() {
+            self.step(roots);
+        } else {
+            self.collect_inner(roots);
+            if let Some(gc) = &mut self.incremental {
+                *gc = Incremental::default_with_steps(gc.steps);
+                self.rebuild_edges();
+            }
+        }
         if let (Some(started), Some(profile)) = (started, &mut self.profile) {
             profile.collections += 1;
             profile.collection_time += started.elapsed();
@@ -914,10 +980,6 @@ impl<'a> Heap<'a> {
     }
 
     fn collect_inner(&mut self, roots: impl Iterator<Item = Value>) {
-        self.collections = self.collections.saturating_add(1);
-        // This cache does not keep values alive across collection.
-        self.empty_values.fill(None);
-        self.literals.fill(None);
         let owner = self.owner;
         let mark = |v: Value, cells: &mut [Cell<'a>], work: &mut Pool<'_, usize>| {
             if let Value::Ref(h) = v
@@ -1029,7 +1091,7 @@ impl Heap<'_> {
         )?;
         self.values.push(Value::I64(site as i64));
         self.values.extend_from_slice(args);
-        Ok(self.publish(ty, Stored::Values(r)))
+        Ok(self.publish_tail(ty, Stored::Values(r)))
     }
     pub fn array(&mut self, types: &Registry, ty: Type, values: &[Value]) -> Result<Value, Trap> {
         let Some(Kind::Array(element)) = types.descriptor(ty).map(|d| &d.kind) else {

@@ -51,7 +51,7 @@ impl Heap<'_> {
             self.bytes.truncate(start);
             return Err(e);
         }
-        Ok(self.publish(Type::Str, Stored::Bytes(start..self.bytes.len())))
+        Ok(self.publish_tail(Type::Str, Stored::Bytes(start..self.bytes.len())))
     }
     fn quoted(&mut self, text: &str) -> Result<(), Trap> {
         self.append(b"\"")?;

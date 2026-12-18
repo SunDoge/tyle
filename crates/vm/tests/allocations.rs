@@ -136,4 +136,26 @@ fn no_allocations_during_calls() {
         (stats.allocations, stats.reallocations, stats.deallocations),
         (0, 0, 0)
     );
+
+    // Once the pools have warmed up, reclaiming and reusing the same ranges
+    // requires neither a temporary root list nor any new allocator calls.
+    let mut rt = Runtime::default();
+    rt.heap.enable_incremental_gc();
+    let mut batch = || {
+        for _ in 0..96 {
+            rt.heap.text("allocation").unwrap();
+        }
+        assert!(rt.collect_if_needed(&[]));
+    };
+    batch();
+    let region = Region::new(ALLOC);
+    for _ in 0..100 {
+        batch();
+    }
+    assert_eq!(rt.heap.incremental_steps(), 101);
+    let stats = region.change();
+    assert_eq!(
+        (stats.allocations, stats.reallocations, stats.deallocations),
+        (0, 0, 0)
+    );
 }

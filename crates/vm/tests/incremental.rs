@@ -1,0 +1,170 @@
+use tyle_vm::*;
+
+fn arrays() -> (Registry, Type, Type) {
+    let mut types = Registry::new("gc", 1);
+    let row = types.declare("Row").unwrap();
+    types.define(row, Kind::Array(Type::Str)).unwrap();
+    let table = types.declare("Table").unwrap();
+    types.define(table, Kind::Array(row)).unwrap();
+    types.validate().unwrap();
+    (types, row, table)
+}
+
+#[test]
+fn a_late_parent_protects_an_earlier_window_and_duplicate_edges() {
+    let (types, row, table) = arrays();
+    let mut rt = Runtime::default();
+    let s = rt.heap.text("shared payload").unwrap();
+    let r = rt.heap.array(&types, row, &[s, s]).unwrap();
+    for _ in 0..600 {
+        rt.heap.text("garbage").unwrap();
+    }
+    let outer = rt.heap.array(&types, table, &[r, r]).unwrap();
+    rt.heap.enable_incremental_gc();
+    rt.heap.enable_incremental_gc();
+    let root = rt.heap.persist(outer).unwrap();
+    assert!(rt.collect_if_needed(&[]));
+    assert!(rt.heap.live() > 3); // One window, not a full trace.
+    for cycle in 0..16 {
+        for _ in 0..96 {
+            rt.heap.text("more garbage").unwrap();
+        }
+        assert!(rt.collect_if_needed(&[]));
+        if cycle == 7 {
+            rt.collect(&[]);
+            assert_eq!(rt.heap.live(), 3);
+        }
+        assert_eq!(rt.heap.values(*root).unwrap(), &[r, r]);
+        assert_eq!(rt.heap.values(r).unwrap(), &[s, s]);
+        assert_eq!(rt.heap.as_str(s), Ok("shared payload"));
+    }
+    drop(root);
+    for _ in 0..20 {
+        for _ in 0..96 {
+            rt.heap.text("garbage").unwrap();
+        }
+        rt.collect_if_needed(&[]);
+    }
+    assert_eq!(rt.heap.as_str(s), Err(Trap::InvalidHandle));
+    assert_eq!(rt.heap.values(outer), Err(Trap::InvalidHandle));
+}
+
+#[test]
+fn reuse_is_generational_and_preserves_unequal_payload_sizes() {
+    let (types, row, _) = arrays();
+    let mut rt = Runtime::default();
+    rt.heap.enable_incremental_gc();
+    let mut roots = [Value::Bool(false); 257];
+    let mut expected = vec![String::new(); roots.len()];
+    let mut seed = 123456u32;
+    let mut stale = Vec::new();
+    for i in 0..24000 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let slot = (seed as usize) % roots.len();
+        let text = format!("{i:08}-{}", "x".repeat((seed >> 24) as usize));
+        let v = rt.heap.text(&text).unwrap();
+        let a = rt.heap.array(&types, row, &[v, v]).unwrap();
+        if matches!(roots[slot], Value::Ref(_)) {
+            stale.push(roots[slot]);
+        }
+        roots[slot] = a;
+        expected[slot] = text;
+        if rt.collect_if_needed(&roots) {
+            for (&root, want) in roots.iter().zip(&expected) {
+                if want.is_empty() {
+                    continue;
+                }
+                let fields = rt.heap.values(root).unwrap();
+                assert_eq!(fields[0], fields[1]);
+                assert_eq!(rt.heap.as_str(fields[0]).unwrap(), want);
+            }
+        }
+        if i % 3001 == 0 {
+            rt.collect(&roots);
+        }
+    }
+    rt.collect(&roots);
+    for old in stale {
+        assert_eq!(rt.heap.values(old), Err(Trap::InvalidHandle));
+    }
+    assert_eq!(rt.heap.live(), 2 * roots.len());
+}
+
+#[test]
+fn oversized_edges_and_saturation_fall_back_to_a_full_trace() {
+    let (types, row, _) = arrays();
+    let mut rt = Runtime::new(Limits {
+        bytes: 16 << 20,
+        ..Limits::default()
+    });
+    rt.heap.enable_incremental_gc();
+    let text = rt.heap.text("still rooted").unwrap();
+    let wide = rt.heap.array(&types, row, &vec![text; 65537]).unwrap();
+    assert!(rt.collect_if_needed(&[]));
+    assert_eq!(rt.heap.values(wide).unwrap().len(), 65537);
+    for _ in 0..96 {
+        rt.heap.text("discard").unwrap();
+    }
+    assert!(rt.collect_if_needed(&[text]));
+    assert_eq!(rt.heap.live(), 1);
+    assert_eq!(rt.heap.as_str(text), Ok("still rooted"));
+    assert_eq!(rt.heap.values(wide), Err(Trap::InvalidHandle));
+}
+
+#[test]
+fn small_budgets_keep_the_full_collection_path() {
+    let mut rt = Runtime::new(Limits {
+        objects: 16,
+        ..Limits::default()
+    });
+    rt.heap.enable_incremental_gc();
+    for _ in 0..100 {
+        for _ in 0..8 {
+            rt.heap.text("temporary").unwrap();
+        }
+        assert!(rt.collect_if_needed(&[]));
+        assert_eq!(rt.heap.live(), 0);
+    }
+}
+
+#[test]
+fn fragmentation_triggers_compaction_then_steps_resume() {
+    let mut rt = Runtime::default();
+    rt.heap.enable_incremental_gc();
+    let keep = rt.heap.text("keep").unwrap();
+    let mut full = 0;
+    for n in 0..40 {
+        rt.heap.bytes(&vec![n; 16384 + usize::from(n)]).unwrap();
+        assert!(rt.collect_if_needed(&[keep]));
+        assert_eq!(rt.heap.as_str(keep), Ok("keep"));
+        full = rt.heap.collections() - rt.heap.incremental_steps();
+    }
+    assert!((1..4).contains(&full));
+    assert!(rt.heap.incremental_steps() > 30);
+}
+
+#[test]
+fn short_byte_classes_preserve_lengths_across_compaction() {
+    let mut rt = Runtime::default();
+    rt.heap.enable_incremental_gc();
+    let mut roots = Vec::new();
+    for cycle in 0..20 {
+        roots.clear();
+        for n in 0..=128 {
+            let len = (n + cycle * 13) % 129;
+            let s = rt.heap.text(&"z".repeat(len)).unwrap();
+            roots.push(s);
+        }
+        assert!(rt.collect_if_needed(&roots));
+        if cycle % 4 == 1 {
+            rt.collect(&roots);
+        }
+        for (n, &s) in roots.iter().enumerate() {
+            assert_eq!(
+                rt.heap.as_str(s).unwrap(),
+                "z".repeat((n + cycle * 13) % 129)
+            );
+        }
+    }
+    assert_eq!(rt.heap.incremental_steps(), 20);
+}

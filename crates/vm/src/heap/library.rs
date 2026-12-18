@@ -417,7 +417,7 @@ impl Heap<'_> {
         self.prepare_cell()?;
         let start = self.bytes.len();
         self.append_range(v, r)?;
-        Ok(self.publish(v.ty(), Stored::Bytes(start..self.bytes.len())))
+        Ok(self.publish_tail(v.ty(), Stored::Bytes(start..self.bytes.len())))
     }
 
     pub(super) fn build_text(
@@ -430,7 +430,7 @@ impl Heap<'_> {
             self.bytes.truncate(start);
             return Err(e);
         }
-        Ok(self.publish(Type::Str, Stored::Bytes(start..self.bytes.len())))
+        Ok(self.publish_tail(Type::Str, Stored::Bytes(start..self.bytes.len())))
     }
 
     fn debug_text(&mut self, v: Value, fuel: &mut u64) -> Result<Value, Trap> {
@@ -492,7 +492,7 @@ impl Heap<'_> {
             at = end + n;
         }
         self.prepare_cell()?;
-        Ok(self.publish(out, Stored::Values(start..self.values.len())))
+        Ok(self.publish_tail(out, Stored::Values(start..self.values.len())))
     }
 
     fn next_separator(&self, v: Value, start: usize, sep: Value) -> Result<Option<usize>, Trap> {
@@ -718,7 +718,7 @@ impl Heap<'_> {
                 _ => a.as_integer().cmp(&b.as_integer()),
             });
         }
-        Ok(self.publish(out, Stored::Values(dest)))
+        Ok(self.publish_tail(out, Stored::Values(dest)))
     }
 }
 

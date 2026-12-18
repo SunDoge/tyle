@@ -47,7 +47,7 @@ fn main() {
         sdk: env::args().nth(2).unwrap().into(),
         entry: "",
     };
-    println!("file,auto_gc,rules,objects,reserved_bytes,collections,p50_ns,p99_ns");
+    println!("file,mode,rules,objects,reserved_bytes,collections,steps,p50_ns,p99_ns");
     for file in ["examples/tyle/BUILD.tyl", "release/BUILD.tyl", "BUILD.tyl"] {
         files.entry = file;
         let module = Project::default()
@@ -56,9 +56,9 @@ fn main() {
         let mut frames = [Frame::default(); 64];
         let mut slots = vec![Slot::default(); module.slots_for_depth(64).unwrap().min(1 << 20)];
         let mut count = None;
-        for auto in [false, true] {
+        for mode in ["off", "current", "incremental"] {
             let mut samples = Vec::with_capacity(1000);
-            let mut stats = (0, 0, 0);
+            let mut stats = (0, 0, 0, 0);
             for i in 0..1100 {
                 let start = Instant::now();
                 let runtime = Runtime::new(Limits {
@@ -67,22 +67,30 @@ fn main() {
                     ..Limits::default()
                 });
                 let mut vm = Vm::with_runtime(&module, &mut slots, &mut frames, runtime);
-                vm.set_auto_gc(auto);
+                if mode == "incremental" {
+                    vm.runtime.heap.enable_incremental_gc();
+                }
+                vm.set_auto_gc(mode != "off");
                 let rules = vm.call("workload", &[], 16_000_000).unwrap();
                 let heap = &vm.runtime.heap;
                 let n = black_box(heap.values(rules).unwrap()).len();
                 assert!(n > 0);
                 assert_eq!(*count.get_or_insert(n), n);
-                stats = (heap.live(), heap.reserved(), heap.collections());
+                stats = (
+                    heap.live(),
+                    heap.reserved(),
+                    heap.collections(),
+                    heap.incremental_steps(),
+                );
                 drop(vm);
                 if i >= 100 {
                     samples.push(start.elapsed().as_nanos());
                 }
             }
             samples.sort_unstable();
-            let (live, reserved, gc) = stats;
+            let (live, reserved, gc, steps) = stats;
             println!(
-                "{file},{auto},{},{live},{reserved},{gc},{},{}",
+                "{file},{mode},{},{live},{reserved},{gc},{steps},{},{}",
                 count.unwrap(),
                 samples[499],
                 samples[989]
