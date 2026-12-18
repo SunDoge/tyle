@@ -236,12 +236,9 @@ impl<'a> Runtime<'a> {
         self.collect_scheduled(roots.iter().copied());
         true
     }
-    // Conservatively scan the entire used workspace, including suspended
-    // lanes and inline aggregates. A scalar may retain an object but can
-    // never grant access. Marking checks owner, generation and cell index.
     pub(crate) fn collect_stack(
         &mut self,
-        slots: &[Slot],
+        stack: StackRoots<'_>,
         args: &[Value],
         result: Option<Value>,
         cleanups: &Cleanups,
@@ -250,15 +247,14 @@ impl<'a> Runtime<'a> {
         let cost = self
             .heap
             .collection_cost()
-            .saturating_add(slots.len())
+            .saturating_add(stack.cost())
             .saturating_add(args.len())
             .saturating_add(cleanups.entries.len() * MAX_DEFER_ARGS)
             .saturating_add(self.providers.len());
         *fuel = fuel.checked_sub(cost as u64).ok_or(Trap::OutOfFuel)?;
         let owner = self.heap.identity();
-        let candidates = slots
-            .iter()
-            .map(|s| Value::Ref(Handle::from_bits(s.0, owner, Type::Bytes)));
+        let mut pending = arrayvec::ArrayVec::new();
+        let candidates = stack.values(owner, &mut pending);
         self.collect_scheduled(
             args.iter()
                 .copied()

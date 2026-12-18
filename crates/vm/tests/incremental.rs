@@ -211,3 +211,21 @@ fn fixed_partitions_reuse_space_and_compact_under_pressure() {
     assert_eq!(rt.heap.as_str(keep), Ok("retained"));
     assert_eq!(buffer.current_offset(), reserved);
 }
+
+#[test]
+fn aborted_root_scan_restores_the_free_prefix() {
+    let mut rt = Runtime::default();
+    rt.heap.enable_incremental_gc();
+    let keep = rt.heap.text("live").unwrap();
+    rt.heap.text("discard").unwrap();
+    rt.collect(&[keep]);
+    let roots = std::iter::once(keep).chain(std::iter::from_fn(|| panic!("host iterator")));
+    let failure =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.collect_roots(roots)));
+    assert!(failure.is_err());
+    assert_eq!(rt.heap.live(), 1);
+    rt.heap.text("reuse").unwrap();
+    assert_eq!(rt.heap.as_str(keep), Ok("live"));
+    rt.collect(&[]);
+    assert_eq!(rt.heap.live(), 0);
+}

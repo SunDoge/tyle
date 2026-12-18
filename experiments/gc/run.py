@@ -52,6 +52,7 @@ def report(name, runs, keys, memory=None):
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--anvix", type=Path, help="Anvix checkout with target/release/anvix")
+parser.add_argument("--stack", action="store_true", help="measure VM stack scanning")
 parser.add_argument("--runs", type=int, default=7)
 args = parser.parse_args()
 if args.runs <= 0:
@@ -75,3 +76,7 @@ if args.anvix:
     host = build("anvix", "anvix")
     report("anvix", [rows(host, repo, sdk) for _ in range(args.runs)],
            ["file", "mode", "rules"])
+if args.stack:
+    stack = build("stack", "stack")
+    report("stack", [rows(stack) for _ in range(args.runs)],
+           ["params", "depth", "frame_size", "collections"])

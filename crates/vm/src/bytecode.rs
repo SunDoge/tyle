@@ -162,8 +162,11 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
         }
     }
     intervals.sort_unstable();
-    let mut active = BinaryHeap::new();
+    // A recycled slot must have the same GC classification at every PC.
+    // Inline records containing references are wide and always pinned.
+    let mut classes = [BinaryHeap::new(), BinaryHeap::new()];
     for (start, end, r) in intervals {
+        let active = &mut classes[usize::from(types.references(f.regs[r]))];
         let slot = if let Some(&Reverse((last, slot))) = active.peek()
             && last < start
         {
@@ -176,8 +179,16 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
         offsets[r] = slot;
         active.push(Reverse((end, slot)));
     }
+    let mut seen = vec![false; size];
+    let mut roots = Vec::new();
+    for (r, &ty) in f.regs.iter().enumerate() {
+        if types.references(ty) && !std::mem::replace(&mut seen[offsets[r]], true) {
+            roots.push(r as u16);
+        }
+    }
     (
         Layout {
+            roots: roots.into(),
             offsets: offsets.into(),
             size,
         },

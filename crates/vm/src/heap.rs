@@ -94,8 +94,8 @@ impl Stored<'_> {
 // this cap. It only limits speculative growth.
 const MAX_GROWTH_SLACK_BYTES: usize = 256 << 10;
 
-fn geometric_step(capacity: usize, baseline: usize, element_bytes: usize) -> usize {
-    baseline.max((capacity / 2).min(MAX_GROWTH_SLACK_BYTES / element_bytes))
+fn geometric_step(capacity: usize, baseline: usize, element_bytes: usize, divisor: usize) -> usize {
+    baseline.max((capacity / divisor).min(MAX_GROWTH_SLACK_BYTES / element_bytes))
 }
 
 // Fixed pools still reserve their full partitions up front.
@@ -144,7 +144,9 @@ fn reserve_tail<T>(
         if linear < missing {
             return Err(Trap::HeapLimit);
         }
-        let extra = geometric_step(pool.capacity(), linear, size_of::<T>()).min(room);
+        // Payload pools grow independently. Reserve a third of their size
+        // as slack, keeping the larger half-step for paired cell metadata.
+        let extra = geometric_step(pool.capacity(), linear, size_of::<T>(), 3).min(room);
         let capacity = pool.capacity();
         match reserve(pool, capacity + extra, profile) {
             Err(Trap::OutOfMemory) if extra > linear => reserve(pool, capacity + linear, profile)?,
@@ -157,24 +159,29 @@ fn reserve_tail<T>(
 fn compact<'a, T: Copy>(
     pool: &mut Pool<'_, T>,
     cells: &mut [Cell<'a>],
-    work: &mut Pool<'_, usize>,
+    work: &mut Pool<'_, u32>,
     range: for<'b> fn(&'b mut Stored<'a>) -> Option<&'b mut Range<usize>>,
 ) {
+    let start = work.len();
     for (i, c) in cells.iter_mut().enumerate() {
         if c.data.as_mut().and_then(range).is_some() {
-            work.push(i)
+            work.push(i as u32)
         }
     }
-    work.sort_unstable_by_key(|&i| range(cells[i].data.as_mut().unwrap()).unwrap().start);
+    work[start..].sort_unstable_by_key(|&i| {
+        range(cells[i as usize].data.as_mut().unwrap())
+            .unwrap()
+            .start
+    });
     let mut next = 0;
-    for &i in work.iter() {
-        let block = range(cells[i].data.as_mut().unwrap()).unwrap();
+    for &i in &work[start..] {
+        let block = range(cells[i as usize].data.as_mut().unwrap()).unwrap();
         let len = block.len();
         pool.copy_within(block.clone(), next);
         *block = next..next + len;
         next += len;
     }
-    work.clear();
+    work.truncate(start);
     pool.truncate(next);
 }
 #[derive(Default)]
@@ -204,8 +211,10 @@ pub struct Heap<'a> {
     records: Log<'a, String>,
     ready: usize,
     cells: Pool<'a, Cell<'a>>,
-    work: Pool<'a, usize>,
-    free: Pool<'a, usize>,
+    // Free indices form the prefix. Marking, compaction and JSON key
+    // sorting borrow the remaining capacity, at most one entry per live
+    // cell. Cell count is bounded by u32::MAX in both growth paths.
+    free: Pool<'a, u32>,
     bytes: Pool<'a, u8>,
     values: Pool<'a, Value>,
     empty_values: [Option<Value>; 8],
@@ -242,7 +251,6 @@ impl<'a> Heap<'a> {
             records: Log::new(alloc),
             ready: 0,
             cells: Vec::new_in(alloc),
-            work: Vec::new_in(alloc),
             free: Vec::new_in(alloc),
             bytes: Vec::new_in(alloc),
             values: Vec::new_in(alloc),
@@ -282,7 +290,7 @@ impl<'a> Heap<'a> {
             + self.bytes.capacity()
             + self.values.capacity() * size_of::<Value>()
             + self.cells.capacity() * size_of::<Cell>()
-            + (self.work.capacity() + self.free.capacity()) * size_of::<usize>()
+            + self.free.capacity() * size_of::<u32>()
             + self.atoms.capacity() * size_of::<Value>()
     }
     pub(crate) fn intern_cost(&self) -> u64 {
@@ -304,25 +312,20 @@ impl<'a> Heap<'a> {
     }
     fn reserve_cells(&mut self, total: usize) -> Result<(), Trap> {
         reserve(&mut self.cells, total, &mut self.profile)?;
-        reserve(&mut self.work, total, &mut self.profile)?;
         reserve(&mut self.free, total, &mut self.profile)
     }
 
     fn paged_cell_targets(&self, page: usize) -> Result<(usize, usize), Trap> {
         const CELL_BYTES: usize = size_of::<Cell<'static>>();
-        const INDEX_BYTES: usize = size_of::<usize>();
-        const BYTES_PER_CELL: usize = CELL_BYTES + 2 * INDEX_BYTES;
+        const INDEX_BYTES: usize = size_of::<u32>();
+        const BYTES_PER_CELL: usize = CELL_BYTES + INDEX_BYTES;
         let current = self.cells.len();
         if page == 0 || page.checked_mul(64).is_none() {
             return Err(Trap::HeapLimit);
         }
         let object_limit = self.limits.objects.min(u32::MAX as usize);
-        let capacities = [
-            self.cells.capacity(),
-            self.work.capacity(),
-            self.free.capacity(),
-        ];
-        let widths = [CELL_BYTES, INDEX_BYTES, INDEX_BYTES];
+        let capacities = [self.cells.capacity(), self.free.capacity()];
+        let widths = [CELL_BYTES, INDEX_BYTES];
         let used: usize = capacities.into_iter().zip(widths).map(|(n, w)| n * w).sum();
         let budget = self
             .limits
@@ -332,7 +335,7 @@ impl<'a> Heap<'a> {
         let uniform_limit = object_limit.min(budget / BYTES_PER_CELL);
         let mut linear = current.saturating_add(page).min(uniform_limit);
         let mut target = current
-            .saturating_add(geometric_step(current, page, BYTES_PER_CELL))
+            .saturating_add(geometric_step(current, page, BYTES_PER_CELL, 2))
             .min(uniform_limit);
 
         // A denied reservation may have grown some pools. Before trying again,
@@ -381,7 +384,7 @@ impl<'a> Heap<'a> {
         }
         let atoms = total.min(self.limits.atoms);
         let metadata = total
-            .checked_mul(size_of::<Cell>() + 2 * size_of::<usize>())
+            .checked_mul(size_of::<Cell>() + size_of::<u32>())
             .and_then(|b| b.checked_add(atoms.checked_mul(size_of::<Value>())?))
             .ok_or(Trap::HeapLimit)?;
         self.limits
@@ -408,7 +411,7 @@ impl<'a> Heap<'a> {
         reserve(&mut self.records.data, log, &mut self.profile)?;
         self.room(0)?;
         // Do not touch unused pages or scan never-used cells during GC.
-        // All three metadata pools have room for this many descriptors.
+        // Both metadata pools have room for this many descriptors.
         self.ready = total;
         Ok(())
     }
@@ -421,10 +424,10 @@ impl<'a> Heap<'a> {
             if self.cells.len() == self.ready {
                 self.grow()?;
             }
-            self.free.push(self.cells.len());
+            self.free.push(self.cells.len() as u32);
             self.cells.push(Cell::default());
         }
-        self.cells[*self.free.last().unwrap()]
+        self.cells[*self.free.last().unwrap() as usize]
             .generation
             .checked_add(1)
             .ok_or(Trap::HeapLimit)?;
@@ -690,10 +693,10 @@ impl<'a> Heap<'a> {
 
     #[inline]
     fn publish_padded(&mut self, ty: Type, data: Stored<'a>, padding: u8) -> Value {
-        if self.incremental.is_some() {
+        if self.incremental.is_some() && matches!(data, Stored::Values(_) | Stored::Collect(..)) {
             self.retain_edges(&data);
         }
-        let index = *self.free.last().unwrap();
+        let index = *self.free.last().unwrap() as usize;
         let cell = &mut self.cells[index];
         let generation = cell.generation + 1;
         self.free.pop();
@@ -990,7 +993,7 @@ impl<'a> Heap<'a> {
 
     fn collect_inner(&mut self, roots: impl Iterator<Item = Value>) {
         let owner = self.owner;
-        let mark = |v: Value, cells: &mut [Cell<'a>], work: &mut Pool<'_, usize>| {
+        let mark = |v: Value, cells: &mut [Cell<'a>], work: &mut Pool<'_, u32>| {
             if let Value::Ref(h) = v
                 && h.owner == owner
                 && let Some(c) = cells.get_mut(h.index as usize)
@@ -999,21 +1002,41 @@ impl<'a> Heap<'a> {
                 && !c.marked
             {
                 c.marked = true;
-                work.push(h.index as usize);
+                work.push(h.index);
             }
         };
-        for w in &self.roots {
-            if let Some(v) = w.upgrade() {
-                mark(*v, &mut self.cells, &mut self.work)
+        // The host root iterator can unwind. Never let a queued live
+        // index become a free slot if the host catches that panic.
+        struct RootScan<'h, 'a> {
+            heap: &'h mut Heap<'a>,
+            prefix: usize,
+        }
+        impl Drop for RootScan<'_, '_> {
+            fn drop(&mut self) {
+                for &i in &self.heap.free[self.prefix..] {
+                    self.heap.cells[i as usize].marked = false;
+                }
+                self.heap.free.truncate(self.prefix);
             }
         }
-        for v in roots.chain(self.atoms.iter().copied()) {
-            mark(v, &mut self.cells, &mut self.work)
+        let prefix = self.free.len();
+        let mut scan = RootScan { heap: self, prefix };
+        let heap = &mut *scan.heap;
+        for w in &heap.roots {
+            if let Some(v) = w.upgrade() {
+                mark(*v, &mut heap.cells, &mut heap.free)
+            }
         }
-        while let Some(i) = self.work.pop() {
+        for v in roots.chain(heap.atoms.iter().copied()) {
+            mark(v, &mut heap.cells, &mut heap.free)
+        }
+        scan.prefix = scan.heap.free.len();
+        drop(scan);
+        while self.free.len() > prefix {
+            let i = self.free.pop().unwrap() as usize;
             if let Some(Stored::Values(r) | Stored::Collect(r, _)) = &self.cells[i].data {
                 for &v in &self.values[r.clone()] {
-                    mark(v, &mut self.cells, &mut self.work)
+                    mark(v, &mut self.cells, &mut self.free)
                 }
             }
         }
@@ -1024,7 +1047,7 @@ impl<'a> Heap<'a> {
                 if let Stored::Owned(text) = data {
                     self.owned_capacity -= text.capacity();
                 }
-                self.free.push(i)
+                self.free.push(i as u32)
             }
             c.marked = false;
         }
@@ -1035,14 +1058,14 @@ impl<'a> Heap<'a> {
             self.last_payload = 0;
             return;
         }
-        compact(&mut self.bytes, &mut self.cells, &mut self.work, |d| {
+        compact(&mut self.bytes, &mut self.cells, &mut self.free, |d| {
             if let Stored::Bytes(r) = d {
                 Some(r)
             } else {
                 None
             }
         });
-        compact(&mut self.values, &mut self.cells, &mut self.work, |d| {
+        compact(&mut self.values, &mut self.cells, &mut self.free, |d| {
             if let Stored::Values(r) | Stored::Collect(r, _) = d {
                 Some(r)
             } else {
