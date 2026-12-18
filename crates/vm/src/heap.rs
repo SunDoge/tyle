@@ -932,6 +932,15 @@ impl<'a> Heap<'a> {
     }
     pub(crate) fn should_collect(&self) -> bool {
         let growth = self.live() - self.last_live;
+        // A fixed partition can fill before aggregate payload growth
+        // reaches the normal threshold. Request compaction while it fits.
+        if growth != 0
+            && self.incremental.is_some()
+            && matches!(self.limits.storage, Storage::Fixed)
+            && !self.has_headroom()
+        {
+            return true;
+        }
         let threshold = if self.incremental.is_some() { 96 } else { 32 };
         let objects = (self.limits.objects.saturating_sub(self.last_live) / 2).clamp(1, threshold);
         let bytes = (self.limits.bytes.saturating_sub(self.last_payload) / 4).clamp(1, 16384);

@@ -4,7 +4,7 @@
 //! Explicit full collections also reclaim cycles and coalesce all free ranges.
 use super::*;
 
-const WINDOW: usize = 256;
+const WINDOW: usize = 512;
 const EDGES: usize = 1024;
 const BINS: usize = 8;
 
@@ -202,11 +202,24 @@ impl<'a> Heap<'a> {
         adjust(&mut self.cells, self.owner, &self.values[edges(data)], true);
     }
 
+    pub(super) fn has_headroom(&self) -> bool {
+        let below_pressure = |used: usize, limit: usize| used < limit - limit / 4;
+        match self.limits.storage {
+            Storage::Pages(_) => below_pressure(self.reserved(), self.limits.bytes),
+            // Fixed heaps reserve both partitions at creation. Check each
+            // high-water mark including holes that compaction can reclaim.
+            Storage::Fixed => {
+                below_pressure(self.bytes.len(), self.bytes.capacity())
+                    && below_pressure(self.values.len(), self.values.capacity())
+            }
+        }
+    }
+
     pub(super) fn can_step(&self) -> bool {
         self.incremental.as_ref().is_some_and(|gc| {
             !gc.force_full
                 && self.live().saturating_add(WINDOW) < self.limits.objects
-                && self.reserved() < self.limits.bytes - self.limits.bytes / 4
+                && self.has_headroom()
                 // Bound fragmentation even when exact-size reuse rarely hits.
                 && gc.holes < (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
         })

@@ -313,7 +313,7 @@ cargo test --locked -p tyle-compiler --test host_allocator --test allocator_edge
 
 固定缓冲区不会自动回退到系统堆。上限或固定分区耗尽返回 `HeapLimit`，分配器拒绝申请返回 `OutOfMemory`。编译、验证、模块、宿主注册表与回调、可选 Wasmi 引擎有独立的内存需求。[运行时文档](RUNTIME.md#内存和回收协议) 说明分区、日志和计量边界。
 
-重复调用时，宿主可在每次调用后执行 `vm.runtime.collect_if_needed(&roots)`，将仍需持有的值列为根。若要立即回收，使用 `collect(&roots)`。具体阈值与句柄寿命见[运行时文档](RUNTIME.md)。
+重复调用时，宿主可在每次调用后执行 `vm.runtime.collect_if_needed(&roots)`，将仍需持有的值列为根。长期复用 VM 时，可先调用一次 `vm.runtime.heap.enable_incremental_gc()` 启用分步回收。需要在脚本执行期间自动回收时，另用 `vm.set_auto_gc(true)`，并用 `vm.persist(value)` 保留宿主还要使用的堆对象。显式 `collect(&roots)` 始终执行全量回收。详见[运行时文档](RUNTIME.md#内存和回收协议)和[GC 测量记录](experiments/gc/README.md)。
 
 宿主通过 `Runtime::grant` 为 `import fn inc(x:i64)->i64;` 这样的声明提供签名、预扣成本和 Rust 函数。通过 `provide` 绑定供 `dep::get(T)` 查询的 Provider，`allow_missing` 授权查询不存在的 Provider，`allow_actions` 授权脚本通过 `build::action(name, input)` 声明动作。link 和调用入口检查整个模块，执行操作时再次检查。错误终止会回滚本次动作声明。宿主回调自身的外部副作用不能回滚。enable_recording 记录成功的宿主调用和 Provider 查询，记录使用外部类型标识、内容及宿主键。确定性执行要求宿主提供稳定的输入和对象键。
 

@@ -168,3 +168,46 @@ fn short_byte_classes_preserve_lengths_across_compaction() {
     }
     assert_eq!(rt.heap.incremental_steps(), 20);
 }
+
+#[test]
+fn fixed_partitions_reuse_space_and_compact_under_pressure() {
+    let buffer = &FixedBuffer::<131072>::new();
+    let mut rt = Runtime::from_buffer(
+        Limits {
+            objects: 1024,
+            atoms: 0,
+            ..Limits::default()
+        },
+        &buffer,
+    )
+    .unwrap();
+    let reserved = buffer.current_offset();
+    rt.heap.enable_incremental_gc();
+    let keep = rt.heap.text("retained").unwrap();
+    let batch = |rt: &mut Runtime| {
+        for _ in 0..96 {
+            rt.heap.text("short").unwrap();
+        }
+        assert!(rt.collect_if_needed(&[keep]));
+    };
+    for _ in 0..50 {
+        batch(&mut rt);
+    }
+    assert_eq!(rt.heap.incremental_steps(), 50);
+    // Fill the byte partition past the pressure threshold. The values
+    // partition still has room, but cannot satisfy a byte allocation.
+    let mut roots = vec![keep];
+    for _ in 0..64 {
+        roots.push(rt.heap.bytes(&[42; 1024]).unwrap());
+        if rt.collect_if_needed(&roots) && rt.heap.collections() > rt.heap.incremental_steps() {
+            break;
+        }
+    }
+    assert_eq!(rt.heap.collections(), rt.heap.incremental_steps() + 1);
+    rt.collect(&[keep]);
+    let steps = rt.heap.incremental_steps();
+    batch(&mut rt);
+    assert_eq!(rt.heap.incremental_steps(), steps + 1);
+    assert_eq!(rt.heap.as_str(keep), Ok("retained"));
+    assert_eq!(buffer.current_offset(), reserved);
+}
