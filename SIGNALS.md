@@ -31,7 +31,7 @@ fn increment(count:Signal<i64>) {
 
 ## 实现
 
-[依赖图、动态订阅、失效传播和调度](crates/tyle/src/signals/graph.tyl)以及[值操作](crates/tyle/src/signals/graph_typed.tyl)都由 Tyle 实现。节点是 `Cell<RxRecord>`，节点的输入和订阅者保存在 Tyle 数组里。批次结束时按注册编号排序，依次调用订阅。大规模广播时，复制数组和重建依赖仍有开销。
+[依赖图、动态订阅、失效传播和调度](crates/tyle/src/signals/graph.tyl)以及[值操作](crates/tyle/src/signals/graph_typed.tyl)都由 Tyle 实现。节点是 `Cell<RxRecord>`，只有一条输入边时，下一次求值的首次读取若命中原输入即可保留该边。首次读取改变或整次没有读取都会移除旧边。多输入仍按读取重建。第二个订阅者加入后，订阅列表改用可变数组 Cell。待通知队列按整数编号去重，批末排序执行。大规模广播仍有线性查找、快照复制和排序开销。
 
 通用 [Cell<T>](examples/cells.tyl) 在普通脚本里也可用，无需开启 signals。复制或捕获 Cell 会共享同一份状态。`get()` 和 `set(x)` 本身不触发依赖追踪或通知。VM 负责类型验证、GC 和可选的写入回滚。[宿主注册表](crates/tyle/src/signals/pool.rs)维护句柄、根、节点额度和生命周期。见[基准记录](experiments/signals/README.md)。
 

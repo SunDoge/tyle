@@ -17,6 +17,8 @@ Rust 嵌入可直接使用 [tyle 强类型绑定](BINDINGS.md)，支持 `pub fn`
 
 [Cell<T> 示例](examples/cells.tyl)演示如何在闭包和调用方之间共享可变状态。普通脚本可直接使用 `let n = Cell<i64>(0);` 和 `n.set(n.get() + 1);`。复制 Cell 会共享同一份状态，`set` 接受同型值并返回 `void`。创建、读取和写入都不能用于 `#[pure]` 函数。普通 VM 中已经执行的写入在 Trap 后仍然生效。
 
+`Cell<Array<T>>` 支持 `push(x)`，成功追加后返回 `true`。`Cell<Array<i64>>` 还支持 `insert_unique(x)` 和 `remove_value(x)`，返回是否发生修改。前者仅在值不存在时追加，后者移除首次匹配并保留其余顺序。两者都线性查找。普通数组仍按值使用，`get()` 取到的快照不会随后续写入变化。连续编辑可复用容量，取快照和事务内首次写入可能复制整个数组。
+
 [可选 Signal 库](SIGNALS.md)支持按读取追踪依赖、惰性计算、订阅和批量更新。运行 `cargo run -p tyle --features signals --example signals`。
 
 [Plico 桌面示例](gui/README.md)由 Tyle 定义设置面板与点击回调。运行 `cargo run --locked --manifest-path gui/Cargo.toml`。追加 `-- --permissions` 可打开[权限计算器](gui/README.md#unix-权限计算器)。

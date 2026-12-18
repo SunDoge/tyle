@@ -1,6 +1,7 @@
 //! Stable handles and compacting payload storage. Collection runs at safe points where no
 //! interpreter borrows survive. Host values must be rooted across collections.
 use super::*;
+mod buffer;
 mod incremental;
 use incremental::Incremental;
 mod json;
@@ -72,6 +73,8 @@ enum Stored<'a> {
     Bytes(Range<usize>),
     Values(Range<usize>),
     Collect(Range<usize>, usize),
+    // Private array or aggregate storage. Never a script value.
+    Buffer(Range<usize>, usize),
     External(u64),
     Shared(std::sync::Arc<dyn std::any::Any + Send + Sync>),
     Pointer(Option<&'a (dyn std::any::Any + Send + Sync)>),
@@ -740,7 +743,12 @@ impl<'a> Heap<'a> {
                 padding = extra as u8;
             }
         }
-        if self.incremental.is_some() && matches!(data, Stored::Values(_) | Stored::Collect(..)) {
+        if self.incremental.is_some()
+            && matches!(
+                data,
+                Stored::Values(_) | Stored::Collect(..) | Stored::Buffer(..)
+            )
+        {
             self.retain_edges(&data);
         }
         self.publish_cell(ty, data, padding)
@@ -793,7 +801,12 @@ impl<'a> Heap<'a> {
             Stored::Values(r) => View::Values(&self.values[r.clone()]),
             Stored::External(k) => View::External(*k),
             Stored::Shared(_) | Stored::Pointer(Some(_)) => View::Pointer,
-            Stored::Pointer(None) | Stored::Collect(..) => return Err(Trap::InvalidHandle),
+            // The host recorder can inspect the initialized prefix. validate()
+            // rejects this internal handle at every public argument boundary.
+            Stored::Buffer(r, len) => View::Values(&self.values[r.start..r.start + len]),
+            Stored::Pointer(None) | Stored::Collect(..) => {
+                return Err(Trap::InvalidHandle);
+            }
         })
     }
     /// Borrow immutable UTF-8 for the heap lifetime. The host retains the storage.
@@ -986,7 +999,7 @@ impl<'a> Heap<'a> {
         }
         if matches!(v, Value::Ref(h) if h.generation != 0) {
             return match self.stored(v)? {
-                Stored::Pointer(None) => Err(Trap::InvalidHandle),
+                Stored::Pointer(None) | Stored::Buffer(..) => Err(Trap::InvalidHandle),
                 // A collector travels in an array register. Only CollectFinish
                 // can materialize it as a contiguous array.
                 Stored::Collect(..)
@@ -1121,7 +1134,9 @@ impl<'a> Heap<'a> {
         drop(scan);
         while self.free.len() > prefix {
             let i = self.free.pop().unwrap() as usize;
-            if let Some(Stored::Values(r) | Stored::Collect(r, _)) = &self.cells[i].data {
+            if let Some(Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _)) =
+                &self.cells[i].data
+            {
                 for &v in &self.values[r.clone()] {
                     mark(v, &mut self.cells, &mut self.free)
                 }
@@ -1153,7 +1168,7 @@ impl<'a> Heap<'a> {
             }
         });
         compact(&mut self.values, &mut self.cells, &mut self.free, |d| {
-            if let Stored::Values(r) | Stored::Collect(r, _) = d {
+            if let Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _) = d {
                 Some(r)
             } else {
                 None
@@ -1188,6 +1203,24 @@ impl<'a> Heap<'a> {
 }
 
 impl Heap<'_> {
+    #[inline]
+    pub(crate) fn closure_is(&self, closure: Value, site: usize) -> Result<bool, Trap> {
+        match self.get(closure)? {
+            View::EmptyClosure(tag) => Ok(tag == site),
+            View::Values(env) => Ok(env.first() == Some(&Value::I64(site as i64))),
+            _ => Err(Trap::InvalidHandle),
+        }
+    }
+    #[inline]
+    pub(crate) fn capture(&self, closure: Value, site: usize, index: usize) -> Result<Value, Trap> {
+        let View::Values(env) = self.get(closure)? else {
+            return Err(Trap::InvalidVariant);
+        };
+        if env.first() != Some(&Value::I64(site as i64)) {
+            return Err(Trap::InvalidVariant);
+        }
+        env.get(1 + index).copied().ok_or(Trap::InvalidVariant)
+    }
     pub(crate) fn close(&mut self, ty: Type, site: usize, args: &[Value]) -> Result<Value, Trap> {
         if args.is_empty() {
             if self.owner == 0 || site >= MAX_FUNCTIONS {
@@ -1199,6 +1232,14 @@ impl Heap<'_> {
                 index: site as u32 + 1,
                 ty,
             }));
+        }
+        // Small capture lists can claim a recycled range directly, avoiding
+        // growing the tail and moving the environment after publication.
+        if let [one] = args {
+            return self.insert_values(ty, &[Value::I64(site as i64), *one]);
+        }
+        if let [one, two] = args {
+            return self.insert_values(ty, &[Value::I64(site as i64), *one, *two]);
         }
         let room = self.prepare()?;
         let r = reserve_tail(

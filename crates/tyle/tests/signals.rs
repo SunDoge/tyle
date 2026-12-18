@@ -284,3 +284,79 @@ fn disposed_and_collected_handles_do_not_alias_new_nodes() {
         },
     );
 }
+
+#[test]
+fn a_single_dependency_can_change_disappear_or_become_multiple() {
+    probe(
+        r#"
+        fn main(){
+            let a=signal(1);
+            let b=signal(10);
+            let mode=Cell<i64>(0);
+            let _=effect([a,b,mode] || {
+                if mode.get()==0 {let _=emit(a.get());}
+                if mode.get()==1 {let _=emit(b.get());}
+                if mode.get()==2 {let _=emit(b.get()+a.get());}
+                if mode.get()==3 {let _=emit(99);}
+            });
+            mode.set(1);
+            a.set(2);
+            a.set(3);
+            mode.set(2);
+            b.set(20);
+            a.set(4);
+            mode.set(0);
+            b.set(30);
+            mode.set(3);
+            a.set(5);
+            a.set(6);
+        }
+    "#,
+        8,
+        |vm, log| {
+            vm.call("main", &[], 100000).unwrap();
+            assert_eq!(*log.lock().unwrap(), [1, 10, 23, 24, 4, 99]);
+        },
+    );
+}
+
+#[test]
+fn shared_subscribers_keep_order_after_disposal_and_rollback() {
+    probe(
+        r#"
+        fn setup()->Signal<i64>{
+            let s=signal(0);
+            let _=effect([s] || {let _=emit(s.get()+10);});
+            let _=effect([s] || {let _=emit(s.get()+20);});
+            s
+        }
+        fn abort(s:Signal<i64>){
+            batch([s] || {
+                let _=effect([s] || {let _=emit(s.get()+30);});
+                s.set(1);
+                let _=1/0;
+            });
+        }
+        fn change(s:Signal<i64>){
+            let e=effect([s] || {let _=emit(s.get()+40);});
+            batch([s,e] || {
+                s.set(2);
+                let _=dispose(e);
+                s.set(3);
+            });
+            s.set(4);
+        }
+    "#,
+        8,
+        |vm, log| {
+            let s = vm.call("setup", &[], 100000).unwrap();
+            assert_eq!(
+                vm.call("abort", &[s], 100000).unwrap_err().trap,
+                Trap::DivisionByZero
+            );
+            vm.collect(&[s]).unwrap();
+            vm.call("change", &[s], 100000).unwrap();
+            assert_eq!(*log.lock().unwrap(), [10, 20, 40, 13, 23, 14, 24]);
+        },
+    );
+}

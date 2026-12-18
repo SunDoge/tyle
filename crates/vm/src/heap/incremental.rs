@@ -135,14 +135,14 @@ impl Incremental {
 
 fn edges(data: &Stored<'_>) -> Range<usize> {
     match data {
-        Stored::Values(r) | Stored::Collect(r, _) => r.clone(),
+        Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _) => r.clone(),
         _ => 0..0,
     }
 }
 
 // Saturation pins a cell until the next full collection. Never wrap an edge count.
 #[inline]
-fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
+pub(super) fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
     let mut saturated = false;
     for &field in fields {
         if let Value::Ref(h) = field
@@ -206,7 +206,7 @@ impl<'a> Heap<'a> {
                         return self.publish_cell(ty, Stored::Bytes(hole), padding);
                     }
                 }
-                Stored::Values(r) | Stored::Collect(r, _) => {
+                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _) => {
                     debug_assert_eq!(r.end, self.values.len());
                     if let Some(hole) = gc.take_values(&self.values, r.len()) {
                         self.values.copy_within(r.clone(), hole.start);
@@ -319,7 +319,7 @@ impl<'a> Heap<'a> {
             remaining -= fields.len();
             let data = c.data.take().unwrap();
             match data {
-                Stored::Values(r) | Stored::Collect(r, _) => {
+                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _) => {
                     gc.force_full |=
                         adjust(&mut self.cells, self.owner, &self.values[r.clone()], false);
                     gc.release_values(&mut self.values, r);
@@ -356,17 +356,21 @@ impl Heap<'_> {
         if let (Some(undo), Value::Ref(h)) = (&mut self.undo, cell) {
             undo.entry(h.bits()).or_insert((cell, self.values[i]));
         }
+        self.replace_fields(i..i + 1, std::slice::from_ref(&value));
+        Ok(())
+    }
+
+    pub(super) fn replace_fields(&mut self, range: Range<usize>, data: &[Value]) {
         if let Some(gc) = &mut self.incremental {
-            gc.force_full |= adjust(&mut self.cells, self.owner, &self.values[i..=i], false);
-            adjust(
+            gc.force_full |= adjust(
                 &mut self.cells,
                 self.owner,
-                std::slice::from_ref(&value),
-                true,
+                &self.values[range.clone()],
+                false,
             );
+            adjust(&mut self.cells, self.owner, data, true);
         }
-        self.values[i] = value;
-        Ok(())
+        self.values[range].copy_from_slice(data);
     }
 }
 

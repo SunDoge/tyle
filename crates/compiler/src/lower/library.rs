@@ -97,7 +97,20 @@ impl<'a> Builder<'a> {
                     self.emit(Op::Pack(unit, 0, Box::new([])), s);
                     Ok(Some(unit))
                 }
-                ("get" | "set", _) => Err(arity(s)),
+                ("push" | "insert_unique" | "remove_value", [value]) => {
+                    let Some(Kind::Array(item)) = self.types.descriptor(*element).map(|d| &d.kind)
+                    else {
+                        return Err(mismatch(s));
+                    };
+                    let x = self.contextual(value, Some(Annotation::plain(*item)))?;
+                    let op = match name.text {
+                        "push" => Native::CellPush,
+                        "insert_unique" => Native::CellInsertUnique,
+                        _ => Native::CellRemoveValue,
+                    };
+                    self.native(op, vec![r, x], s).map(Some)
+                }
+                ("get" | "set" | "push" | "insert_unique" | "remove_value", _) => Err(arity(s)),
                 _ => Ok(None),
             };
         }

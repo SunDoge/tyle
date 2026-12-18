@@ -15,6 +15,10 @@ fn aliases_and_closures_share_the_same_cell() {
 fn check_cell_types_and_effects() {
     for source in [
         "fn f(){let _=Cell<i64>();}",
+        "fn f(c:Cell<Array<i64>>){let _=c.push(true);}",
+        "fn f(c:Cell<Array<bool>>){let _=c.insert_unique(true);}",
+        "fn f(c:Cell<i64>){let _=c.remove_value(1);}",
+        "#[pure] fn f(c:Cell<Array<i64>>)->bool{c.insert_unique(1)}",
         "fn f(){let _=Cell<i64>(true);}",
         "fn f(c:Cell<i64>){c.set(false);}",
         "fn f(c:Cell<i64>)->bool{c.get()}",
@@ -86,4 +90,110 @@ fn trace_edits_across_gc_and_collect_unrooted_cycles() {
     assert_eq!(dead.get(&vm), None);
     assert_eq!(weak.get(&vm), None);
     assert_eq!(vm.call("read", &[c], 10000).unwrap(), new);
+}
+
+#[test]
+fn array_edits_preserve_snapshots_and_rollback_across_collections() {
+    let m=compile(br#"
+        fn make()->Cell<Array<i64>>{
+            let original=Array<i64>(1,2);
+            let c=Cell<Array<i64>>(original);
+            let _=c.push(3);
+            let before=c.get();
+            let _=c.push(4);
+            if !c.remove_value(2) || c.remove_value(2) || c.insert_unique(3) {let _=1/0;}
+            if !c.insert_unique(5) || original.len()!=2 || before.len()!=3 || before.get(1)!=2 {let _=1/0;}
+            c
+        }
+        fn grow(c:Cell<Array<i64>>){
+            let _=c.remove_value(1);
+            for i in 6..256 {let _=c.push(i);}
+        }
+        fn read(c:Cell<Array<i64>>)->Array<i64>{c.get()}
+    "#).unwrap();
+    let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    vm.runtime.heap.enable_incremental_gc();
+    let c = vm.call("make", &[], 10000).unwrap();
+    let root = vm.persist(c).unwrap();
+    let saved = vm.call("read", &[c], 10000).unwrap();
+    let snapshot = vm.persist(saved).unwrap();
+    let expected = [1, 3, 4, 5].map(Value::I64);
+    for commit in [false, true] {
+        vm.runtime.heap.begin_cell_edits().unwrap();
+        vm.call("grow", &[*root], 100000).unwrap();
+        vm.runtime.collect(&[]);
+        vm.runtime.heap.finish_cell_edits(commit).unwrap();
+        vm.runtime.collect(&[]);
+        let now = vm.call("read", &[c], 10000).unwrap();
+        assert_eq!(vm.runtime.heap.values(*snapshot).unwrap(), expected);
+        let values = vm.runtime.heap.values(now).unwrap();
+        if commit {
+            assert_eq!(values.len(), 253);
+            assert_eq!(values.last(), Some(&Value::I64(255)));
+        } else {
+            assert_eq!(values, expected);
+        }
+    }
+    let mut fuel = 5;
+    assert_eq!(
+        vm.runtime.invoke(
+            m.registry(),
+            &Native::CellRemoveValue,
+            &[c, Value::I64(3)],
+            &mut fuel
+        ),
+        Err(Trap::OutOfFuel)
+    );
+    let now = vm.call("read", &[c], 10000).unwrap();
+    assert_eq!(vm.runtime.heap.values(now).unwrap()[0], Value::I64(3));
+}
+
+#[test]
+fn reused_struct_and_array_payloads_trace_references_and_bound_allocations() {
+    let m = compile(
+        br#"
+        struct Row { title:str }
+        fn make()->Cell<Row>{Cell<Row>(Row{title:"initial"})}
+        fn write(c:Cell<Row>,s:str)->bool{c.set(Row{title:s});true}
+        fn title(c:Cell<Row>)->str{c.get().title}
+        fn rows()->Cell<Array<Row>>{
+            let c=Cell<Array<Row>>(Array<Row>());
+            for i in 0..128 {let _=c.push(Row{title:"row ${i}"});}
+            c
+        }
+        fn last(c:Cell<Array<Row>>)->str{c.get().get(127).title}
+    "#,
+    )
+    .unwrap();
+    let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    vm.runtime.heap.enable_incremental_gc();
+    let c = vm.call("make", &[], 10000).unwrap();
+    let _root = vm.persist(c).unwrap();
+    let old = vm.runtime.heap.text("old").unwrap();
+    let new = vm.runtime.heap.text("new").unwrap();
+    vm.call("write", &[c, old], 10000).unwrap();
+    let snapshot = vm
+        .runtime
+        .invoke(m.registry(), &Native::CellGet, &[c], &mut 1000)
+        .unwrap();
+    let before = vm.runtime.heap.live();
+    for _ in 0..100 {
+        vm.call("write", &[c, new], 10000).unwrap();
+    }
+    assert_eq!(vm.runtime.heap.live(), before);
+    assert_eq!(vm.runtime.heap.values(snapshot).unwrap()[1], old);
+    vm.runtime.heap.begin_cell_edits().unwrap();
+    vm.call("write", &[c, old], 10000).unwrap();
+    vm.runtime.collect(&[]);
+    vm.runtime.heap.finish_cell_edits(false).unwrap();
+    vm.set_auto_gc(true);
+    let rows = vm.call("rows", &[], 1_000_000).unwrap();
+    vm.runtime.collect(&[rows]);
+    let last = vm.call("last", &[rows], 10000).unwrap();
+    assert_eq!(vm.runtime.heap.as_str(last), Ok("row 127"));
+    assert_eq!(vm.call("title", &[c], 10000).unwrap(), new);
 }

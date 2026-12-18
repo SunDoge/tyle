@@ -13,17 +13,21 @@ fn rxBad_NAME()->_TYPE {
     _DEFAULT
 }
 fn rxSet_NAME(key:ptr<RxNode>,x:_TYPE)->bool {
-    rxIdle();
+    let ctx=poolLocal();
+    if ctx.active.get()!=0 {let _=poolFail(1);}
     let id=poolId(key);
-    if !poolAt(id).get().writable {let _=poolFail(4);}
-    if rxGet_NAME(key)==x {return false;}
-    rxWrite(id,._VARIANT(x));
-    rxInvalidate(id);
-    true
+    let slot=poolAt(id);
+    let node=slot.get();
+    if !node.writable {let _=poolFail(4);}
+    let old=match node.value {._VARIANT(v)=>v,_=>rxBad_NAME()};
+    if old==x {return false;}
+    slot.set(RxRecord{writable:true,value:._VARIANT(x),inputs:node.inputs,users:node.users});
+    rxInvalidate(rxSubscribers(node.users),ctx.pending);
+    ctx.depth.get()==0
 }
 fn rxFinish_NAME(key:ptr<RxNode>,x:_TYPE)->_TYPE {
     let id=poolId(key);
-    rxStop(id);
+    rxStop(poolLocal(),id);
     rxWrite(id,._VARIANT(x));
     x
 }

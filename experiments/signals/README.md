@@ -1,13 +1,31 @@
 # Signal 更新成本 · 2026-12-18
 
-当前只有 [Tyle 实现](../../crates/tyle/src/signals/graph.tyl)。Intel Core Ultra 9 285K，Linux x86_64，rustc 1.100.1，Cargo release，固定 CPU 4。[基准源码](../../crates/tyle/examples/signal_bench.rs)及[原始结果](cell.csv)。
+当前只有 [Tyle 实现](../../crates/tyle/src/signals/graph.tyl)。Intel Core Ultra 9 285K，Linux x86_64，rustc 1.100.1，Cargo release，固定 CPU 4。[基准源码](../../crates/tyle/examples/signal_bench.rs)及[P0 逐轮数据](p0.csv)。
 
 ```sh
 cargo build --release --locked -p tyle --features signals --example signal_bench
 taskset -c 4 target/release/examples/signal_bench
 ```
 
-通用 Cell 版共测 6 轮。下表取每轮各分位数的中位数。挂载 1000 个独立信号和订阅耗时中位数为 11.635 ms。更新不含渲染和窗口呈现。
+## P0 与 Rust 版复测
+
+四个独立 release 二进制共用上述脚本、回调计数、预热和采样程序，先顺序运行各 6 轮，再倒序运行各 6 轮。另单独补测 12 轮仅升级 VM 的对照。每轮各场景重建 VM，开启增量和自动 GC，每次调用上限 5000 万 fuel，节点上限 2048。挂载后保留根、完整收集一次，再预热 50 次。每轮广播 200 次，其余各 2000 次。每次断言返回值和通知次数。表中挂载取 mount/change 的中位数，其他取每轮 p50 的中位数，不含 UI 和渲染。
+
+| 工作量 | 优化前 | 只换 VM | P0 | 原 Rust 图 | Rust 图配 P0 VM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 挂载 1000 行 (ms) | 11.676 | 10.627 | 9.188 | 2.076 | 1.992 |
+| 单行更新 (µs) | 10.269 | 8.407 | 3.599 | 1.427 | 1.348 |
+| 批内写 10 次 (µs) | 39.054 | 32.270 | 14.321 | 4.854 | 4.604 |
+| 计算值读两次 (µs) | 18.551 | 15.024 | 7.414 | 2.120 | 1.925 |
+| 广播 100 个订阅 (µs) | 818.409 | 690.959 | 160.184 | 75.429 | 67.395 |
+
+CSV 中 `before` 是 98f31b5，`vm-only` 保留该版本的 signals 目录，`p0` 同时升级 VM 和 Tyle 依赖图。`rust` 与 `rust-p0` 分别基于 98f31b5 和 P0 的编译器及 VM，在临时副本替换为上次窗口实验保留的原版 signals 目录，调用旧版 compile_native。Rust 图未重新并入仓库，单靠当前检出只能复测 Tyle 版。两种图的异常回滚语义不同。
+
+P0 在验证后专门分发 Cell 读写和闭包分支、捕获读取，复用小闭包环境的空闲区和 Cell 内部的聚合值存储。脚本用可变数组维护订阅、复用稳定单输入边并减少重复查询。单行 p95 从 32.461 降至 4.115 µs，但 p99 仍为 25.581 µs。大量唯一编号入队时，线性去重可能累积为平方级工作。另见 [Plico 窗口长测](../plico/README.md#p0-窗口长测)。
+
+## P0 之前的 Cell 版
+
+[首版数据](cell.csv)共测 6 轮。下表取每轮各分位数的中位数。挂载 1000 个独立信号和订阅耗时中位数为 11.635 ms。更新不含渲染和窗口呈现。
 
 | 场景 | p50 (µs) | p95 (µs) | p99 (µs) |
 | --- | ---: | ---: | ---: |

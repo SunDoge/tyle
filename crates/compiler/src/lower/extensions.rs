@@ -12,6 +12,9 @@ impl<'a> Builder<'a> {
                     | Native::CellNew(_)
                     | Native::CellGet
                     | Native::CellSet
+                    | Native::CellPush
+                    | Native::CellInsertUnique
+                    | Native::CellRemoveValue
                     | Native::Intern
             )
         {
