@@ -15,3 +15,14 @@ workspace = true
 tyle-compiler.workspace = true
 tyle-vm.workspace = true
 tyle-macros.workspace = true
+
+[features]
+signals = []
+
+[[example]]
+name = "signals"
+required-features = ["signals"]
+
+[[example]]
+name = "signal_bench"
+required-features = ["signals"]

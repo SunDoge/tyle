@@ -18,6 +18,9 @@ pub enum Native {
     Close(Type, usize),
     ClosureIs(usize),
     Capture(usize, usize),
+    CellNew(Type),
+    CellGet,
+    CellSet,
     Array(Type),
     Map(Type),
     Push,
@@ -83,6 +86,16 @@ impl Native {
                 Kind::Closure { captures, .. } => captures.get(*site)?.get(*index).copied(),
                 _ => None,
             },
+            (CellNew(t), [v]) if matches!(container(types,*t),Some(Kind::Cell(e)) if e==v) => {
+                Some(*t)
+            }
+            (CellGet, [t]) => match container(types, *t)? {
+                Kind::Cell(v) => Some(*v),
+                _ => None,
+            },
+            (CellSet, [t, v]) if matches!(container(types,*t),Some(Kind::Cell(e)) if e==v) => {
+                Some(Bool)
+            }
             (Array(t), _) if matches!(container(types,*t),Some(Kind::Array(e)) if args.iter().all(|a|a==e)) => {
                 Some(*t)
             }
@@ -803,7 +816,12 @@ impl<'a> Runtime<'a> {
                 View::Values(v) => v.len(),
                 _ => return Err(Trap::InvalidHandle),
             } as i64),
-            Array(_) | Map(_) => h.insert_values(out, args)?,
+            CellNew(_) | Array(_) | Map(_) => h.insert_values(out, args)?,
+            CellGet => *h.values(args[0])?.first().ok_or(Trap::InvalidHandle)?,
+            CellSet => {
+                h.write_cell(args[0], args[1])?;
+                Value::Bool(true)
+            }
             Push => h.update(out, args[0], &args[1..], None)?,
             CollectPush => h.collect_push(out, args[0], args[1])?,
             CollectFinish => h.collect_finish(out, args[0])?,

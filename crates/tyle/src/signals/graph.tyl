@@ -1,0 +1,201 @@
+// Mutable state and both directions of every dependency live in Tyle.
+// The host roots registered cells until the owner dies or is disposed.
+enum RxValue {
+    Empty,
+    Int(i64),
+    Flag(bool),
+    Text(str),
+    Real(f64),
+    Watch(fn()),
+}
+struct RxRecord {
+    writable:bool,
+    value:RxValue,
+    inputs:Array<i64>,
+    users:Array<i64>,
+}
+struct RxContext {
+    active:Cell<Array<i64>>,
+    pending:Cell<Array<i64>>,
+    edges:Cell<i64>,
+    depth:Cell<i64>,
+}
+
+import fn poolReady()->bool;
+import fn poolInit(state:RxContext)->bool;
+import fn poolLocal()->RxContext;
+import fn poolBind(record:Cell<RxRecord>)->ptr<RxNode>;
+import fn poolPin(record:Cell<RxRecord>)->ptr<RxEffect>;
+import fn poolId(handle:ptr<RxNode>)->i64;
+import fn poolPinnedId(handle:ptr<RxEffect>)->i64;
+import fn poolAt(id:i64)->Cell<RxRecord>;
+import fn poolRelease(id:i64)->bool;
+import fn poolDead()->i64;
+import fn poolLimit()->i64;
+import fn poolFail(code:i64)->bool;
+
+fn rxContext()->RxContext {
+    if !poolReady() {
+        let _=poolInit(RxContext{
+            active:Cell<Array<i64>>(Array<i64>()),
+            pending:Cell<Array<i64>>(Array<i64>()),
+            edges:Cell<i64>(0),
+            depth:Cell<i64>(0),
+        });
+    }
+    poolLocal()
+}
+
+fn rxRecord(writable:bool,value:RxValue)->Cell<RxRecord> {
+    Cell<RxRecord>(RxRecord{writable:writable,value:value,inputs:Array<i64>(),users:Array<i64>()})
+}
+
+fn rxWrite(id:i64,value:RxValue) {
+    let slot=poolAt(id);
+    let old=slot.get();
+    slot.set(RxRecord{writable:old.writable,value:value,inputs:old.inputs,users:old.users});
+}
+fn rxInputs(id:i64,inputs:Array<i64>) {
+    let slot=poolAt(id);
+    let old=slot.get();
+    slot.set(RxRecord{writable:old.writable,value:old.value,inputs:inputs,users:old.users});
+}
+fn rxUsers(id:i64,users:Array<i64>) {
+    let slot=poolAt(id);
+    let old=slot.get();
+    slot.set(RxRecord{writable:old.writable,value:old.value,inputs:old.inputs,users:users});
+}
+
+fn rxWithout(xs:Array<i64>,value:i64)->Array<i64> {
+    for i in 0..xs.len() {
+        if xs.get(i)==value {return xs.remove(i);}
+    }
+    xs
+}
+fn rxIdle() {
+    if !rxContext().active.get().is_empty() {let _=poolFail(1);}
+}
+fn rxTrack(id:i64) {
+    let ctx=rxContext();
+    let stack=ctx.active.get();
+    if stack.is_empty() {return;}
+    if stack.contains(id) {let _=poolFail(2);}
+    let parent=stack.get(stack.len()-1);
+    let inputs=poolAt(parent).get().inputs;
+    if inputs.contains(id) {return;}
+    if ctx.edges.get()>=poolLimit()*8 {let _=poolFail(3);}
+    ctx.edges.set(ctx.edges.get()+1);
+    rxInputs(parent,inputs.push(id));
+    rxUsers(id,poolAt(id).get().users.push(parent));
+}
+fn rxDetach(id:i64) {
+    let inputs=poolAt(id).get().inputs;
+    if inputs.is_empty() {return;}
+    for input in inputs {
+        rxUsers(input,rxWithout(poolAt(input).get().users,id));
+    }
+    rxInputs(id,Array<i64>());
+    let edges=rxContext().edges;
+    edges.set(edges.get()-inputs.len());
+}
+fn rxSweep() {
+    rxIdle();
+    let mut id=poolDead();
+    while id!=0 {
+        rxDetach(id);
+        let users=poolAt(id).get().users;
+        for user in users {
+            rxInputs(user,rxWithout(poolAt(user).get().inputs,id));
+        }
+        let edges=rxContext().edges;
+        edges.set(edges.get()-users.len());
+        let _=poolRelease(id);
+        id=poolDead();
+    }
+}
+fn rxDerived()->ptr<RxNode> {
+    rxSweep();
+    poolBind(rxRecord(false,.Empty))
+}
+fn rxStart(id:i64) {
+    rxDetach(id);
+    let stack=rxContext().active;
+    stack.set(stack.get().push(id));
+}
+fn rxStop(id:i64) {
+    let stack=rxContext().active;
+    let xs=stack.get();
+    let last=xs.len()-1;
+    if last<0 || xs.get(last)!=id {let _=poolFail(2);}
+    stack.set(xs.remove(last));
+}
+fn rxEnter(key:ptr<RxNode>)->bool {
+    let id=poolId(key);
+    let node=poolAt(id).get();
+    if node.writable {let _=poolFail(2);}
+    rxTrack(id);
+    let dirty=match node.value {.Empty=>true,_=>false};
+    if dirty {rxStart(id);}
+    dirty
+}
+fn rxEnqueue(id:i64) {
+    let pending=rxContext().pending;
+    let xs=pending.get();
+    if !xs.contains(id) {pending.set(xs.push(id));}
+}
+// Invalidate all derived caches before the first observer runs.
+fn rxInvalidate(source:i64) {
+    let mut todo=Array<i64>(source);
+    let mut i=0;
+    while i<todo.len() {
+        let id=todo.get(i);
+        i=i+1;
+        for user in poolAt(id).get().users {
+            let value=poolAt(user).get().value;
+            if match value {.Watch(_)=>true,_=>false} {
+                rxEnqueue(user);
+            } else {
+                if match value {.Empty=>false,_=>true} {
+                    rxWrite(user,.Empty);
+                    todo=todo.push(user);
+                }
+            }
+        }
+    }
+}
+fn rxEffect(f:fn())->ptr<RxEffect> {
+    rxSweep();
+    let key=poolPin(rxRecord(false,.Watch(f)));
+    rxEnqueue(poolPinnedId(key));
+    key
+}
+fn dispose(handle:ptr<RxEffect>)->bool {
+    rxIdle();
+    let id=poolPinnedId(handle);
+    if id==0 {return false;}
+    rxDetach(id);
+    let pending=rxContext().pending;
+    pending.set(rxWithout(pending.get(),id));
+    poolRelease(id)
+}
+// Writes and registrations are forbidden while an observer runs.
+fn flush_effects() {
+    let ctx=rxContext();
+    if ctx.depth.get()!=0 || !ctx.active.get().is_empty() {return;}
+    let xs=ctx.pending.get();
+    if xs.is_empty() {return;}
+    ctx.pending.set(Array<i64>());
+    for id in xs.sort() {
+        rxStart(id);
+        let callback=match poolAt(id).get().value {.Watch(f)=>f,_=>[] || {let _=poolFail(2);}};
+        callback();
+        rxStop(id);
+    }
+}
+fn rxBatch(open:bool)->bool {
+    rxIdle();
+    let depth=rxContext().depth;
+    if open {depth.set(depth.get()+1);} else {depth.set(depth.get()-1);}
+    if depth.get()<0 {let _=poolFail(2);}
+    depth.get()==0
+}

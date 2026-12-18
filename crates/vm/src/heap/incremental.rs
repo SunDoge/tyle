@@ -274,6 +274,12 @@ impl<'a> Heap<'a> {
                 c.marked = true;
             }
         };
+        if let Some(undo) = &self.undo {
+            for &(cell, v) in undo.values() {
+                protect(cell);
+                protect(v);
+            }
+        }
         for w in &self.roots {
             if let Some(v) = w.upgrade() {
                 protect(*v);
@@ -320,6 +326,34 @@ impl<'a> Heap<'a> {
 
     pub(super) fn active_payload(&self) -> usize {
         self.payload() - self.incremental.as_ref().map_or(0, |gc| gc.holes)
+    }
+}
+
+impl Heap<'_> {
+    // Cell<T> uses one traced value. Update both incoming edge counts even
+    // when the new referent is older than its owner.
+    pub(crate) fn write_cell(&mut self, cell: Value, value: Value) -> Result<(), Trap> {
+        let Stored::Values(range) = self.stored(cell)? else {
+            return Err(Trap::InvalidHandle);
+        };
+        if range.len() != 1 {
+            return Err(Trap::InvalidHandle);
+        }
+        let i = range.start;
+        if let (Some(undo), Value::Ref(h)) = (&mut self.undo, cell) {
+            undo.entry(h.bits()).or_insert((cell, self.values[i]));
+        }
+        if let Some(gc) = &mut self.incremental {
+            gc.force_full |= adjust(&mut self.cells, self.owner, &self.values[i..=i], false);
+            adjust(
+                &mut self.cells,
+                self.owner,
+                std::slice::from_ref(&value),
+                true,
+            );
+        }
+        self.values[i] = value;
+        Ok(())
     }
 }
 

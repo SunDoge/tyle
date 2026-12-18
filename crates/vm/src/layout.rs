@@ -26,6 +26,7 @@ pub enum Kind {
     Enum(Vec<Variant>),
     Interface(Vec<Variant>),
     Struct(Variant),
+    Cell(Type),
     Array(Type),
     Map(Type, Type),
     Opaque,
@@ -380,7 +381,9 @@ impl Registry {
                     }
                 }
                 Kind::Ptr(t) if !self.valid(t) => return Err("invalid pointer target"),
-                Kind::Array(t) if !self.valid(t) => return Err("invalid element type"),
+                Kind::Cell(t) | Kind::Array(t) if !self.valid(t) => {
+                    return Err("invalid element type");
+                }
                 Kind::Map(k, v) if !self.valid(k) || !self.valid(v) => {
                     return Err("invalid map types");
                 }

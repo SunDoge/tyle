@@ -7,6 +7,8 @@ pub use tyle_vm::{
     Value, Vm, WeakValue,
 };
 mod convert;
+#[cfg(feature = "signals")]
+pub mod signals;
 pub use convert::*;
 
 #[derive(Clone)]

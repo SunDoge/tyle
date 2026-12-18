@@ -201,7 +201,9 @@ pub(crate) struct LiteralSite {
 
 const LITERAL_CACHE_SIZE: usize = 64;
 
+type Undo = std::collections::BTreeMap<u64, (Value, Value)>;
 pub struct Heap<'a> {
+    undo: Option<Box<Undo>>,
     roots: Vec<std::sync::Weak<Value>>,
     collections: usize,
     pub(crate) profile: Option<Profile>,
@@ -243,6 +245,7 @@ impl<'a> Heap<'a> {
             .unwrap_or(0);
         Self {
             owner,
+            undo: None,
             roots: vec![],
             collections: 0,
             profile: None,
@@ -263,6 +266,25 @@ impl<'a> Heap<'a> {
             last_live: 0,
             last_payload: 0,
         }
+    }
+    /// Opt in to a host-side first-write log for a synchronous call.
+    /// The log owns GC roots until commit or rollback. Host callbacks and
+    /// allocations are outside the transaction.
+    pub fn begin_cell_edits(&mut self) -> Result<(), Trap> {
+        if self.undo.is_some() {
+            return Err(Trap::HostError);
+        }
+        self.undo = Some(Box::default());
+        Ok(())
+    }
+    pub fn finish_cell_edits(&mut self, commit: bool) -> Result<(), Trap> {
+        let undo = self.undo.take().ok_or(Trap::HostError)?;
+        if !commit {
+            for &(cell, value) in undo.values() {
+                self.write_cell(cell, value)?;
+            }
+        }
+        Ok(())
     }
     pub fn allocator(&self) -> HostAllocator<'a> {
         *self.cells.allocator()
@@ -1010,11 +1032,13 @@ impl<'a> Heap<'a> {
     }
     pub(crate) fn collection_cost(&self) -> usize {
         let cells = self.cells.len();
+        let saved = self.undo.as_ref().map_or(0, |u| u.len().saturating_mul(2));
         if self.can_step() {
             return self
                 .step_cost()
                 .saturating_add(self.atoms.len())
-                .saturating_add(self.roots.len());
+                .saturating_add(self.roots.len())
+                .saturating_add(saved);
         }
         let passes =
             4 + usize::from(self.incremental.is_some()) * 2 + 2 * cells.max(1).ilog2() as usize;
@@ -1023,6 +1047,7 @@ impl<'a> Heap<'a> {
             .saturating_add(self.payload())
             .saturating_add(self.atoms.len())
             .saturating_add(self.roots.len())
+            .saturating_add(saved)
     }
     pub(crate) fn revision(&self) -> (u32, usize) {
         (self.owner, self.collections)
@@ -1078,6 +1103,12 @@ impl<'a> Heap<'a> {
         let prefix = self.free.len();
         let mut scan = RootScan { heap: self, prefix };
         let heap = &mut *scan.heap;
+        if let Some(undo) = &heap.undo {
+            for &(cell, v) in undo.values() {
+                mark(cell, &mut heap.cells, &mut heap.free);
+                mark(v, &mut heap.cells, &mut heap.free);
+            }
+        }
         for w in &heap.roots {
             if let Some(v) = w.upgrade() {
                 mark(*v, &mut heap.cells, &mut heap.free)

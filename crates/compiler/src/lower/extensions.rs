@@ -9,6 +9,9 @@ impl<'a> Builder<'a> {
                     | Native::Host(..)
                     | Native::Defer(..)
                     | Native::Suspend(..)
+                    | Native::CellNew(_)
+                    | Native::CellGet
+                    | Native::CellSet
                     | Native::Intern
             )
         {
@@ -30,7 +33,7 @@ impl<'a> Builder<'a> {
             .and_then(|t| self.types.descriptor(t))
             .map(|d| &d.kind)
         {
-            Some(Kind::Array(t)) => Some(Annotation::plain(*t)),
+            Some(Kind::Array(t) | Kind::Cell(t)) => Some(Annotation::plain(*t)),
             _ => None,
         };
         let regs = args
@@ -72,6 +75,7 @@ impl<'a> Builder<'a> {
                 let ty = self.types.lookup(name).ok_or_else(|| unknown(name, s))?;
                 match self.types.descriptor(ty).map(|d| &d.kind) {
                     Some(Kind::Array(_)) => Native::Array(ty),
+                    Some(Kind::Cell(_)) => Native::CellNew(ty),
                     Some(Kind::Map(..)) => Native::Map(ty),
                     _ => return Err(mismatch(s)),
                 }

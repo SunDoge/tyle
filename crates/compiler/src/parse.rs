@@ -198,7 +198,15 @@ pub(super) fn builtin(s: &str) -> Option<Type> {
 pub(super) fn intrinsic(s: &str) -> bool {
     matches!(
         s,
-        "implements" | "type_info" | "type_of" | "Type" | "ptr" | "Tuple" | "Array" | "Map"
+        "implements"
+            | "type_info"
+            | "type_of"
+            | "Type"
+            | "ptr"
+            | "Tuple"
+            | "Array"
+            | "Cell"
+            | "Map"
     )
 }
 fn keyword(s: &str) -> bool {

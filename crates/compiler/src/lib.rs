@@ -1,4 +1,5 @@
 mod constants;
+mod constructors;
 mod literals;
 mod lower;
 mod parse;
@@ -120,5 +121,6 @@ fn finish(checked: parse::Checked, require_main: bool) -> Result<(VerifiedModule
             ));
         }
     }
-    Ok((literals::fold(pure::fold(&functions, module)?)?, state))
+    let module = literals::fold(pure::fold(&functions, module)?)?;
+    Ok((constructors::optimize(module), state))
 }

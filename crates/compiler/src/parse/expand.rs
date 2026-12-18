@@ -333,7 +333,7 @@ impl<'a> Expand<'a> {
             && !tuple
             && (function
                 || g.get(*i).is_none_or(|v| v.text != "<")
-                || (!matches!(t.text, "Map" | "Array" | "ptr" | "Type" | "Tuple")
+                || (!matches!(t.text, "Map" | "Array" | "Cell" | "ptr" | "Type" | "Tuple")
                     && !self.templates.contains_key(t.text)))
         {
             return Ok(t);
@@ -393,7 +393,7 @@ impl<'a> Expand<'a> {
             "Tuple" if args.len() >= 2 => self.containers.push((t.text, args)),
             "fn" => self.containers.push((t.text, args)),
             "Map" if args.len() == 2 => self.containers.push((t.text, args)),
-            "Array" | "ptr" if args.len() == 1 => self.containers.push((t.text, args)),
+            "Array" | "Cell" | "ptr" if args.len() == 1 => self.containers.push((t.text, args)),
             "Type" if args.len() == 1 => {}
             _ => {
                 let (params, body) = self.templates.get(name).ok_or_else(|| bad(t.span))?;
@@ -506,7 +506,7 @@ pub(super) fn expand_groups<'a>(
     reserved: BTreeSet<String>,
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
-        g.iter().any(|t| matches!(t.text, "void" | "loop"))
+        g.iter().any(|t| matches!(t.text, "void" | "loop" | "Cell"))
             || g.windows(2).any(|w| w[0].text == "]" && w[1].text == "|")
     }) {
         let mut unit = lex("struct void {}")?;
@@ -974,6 +974,8 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
                 shape: Shape::Tuple,
                 fields,
             })
+        } else if name.starts_with("Cell<") {
+            Kind::Cell(resolve(args[0])?)
         } else if name.starts_with("ptr<") {
             Kind::Ptr(resolve(args[0])?)
         } else if args.len() == 1 {

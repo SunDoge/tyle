@@ -86,6 +86,21 @@ impl<'a> Builder<'a> {
         use Library::*;
         let t = self.regs[r];
         let kind = self.types.descriptor(t).map(|d| &d.kind);
+        if let Some(Kind::Cell(element)) = kind {
+            return match (name.text, args) {
+                ("get", []) => self.native(Native::CellGet, vec![r], s).map(Some),
+                ("set", [value]) => {
+                    let x = self.contextual(value, Some(Annotation::plain(*element)))?;
+                    self.native(Native::CellSet, vec![r, x], s)?;
+                    let unit =
+                        self.reg(self.types.lookup("void").ok_or_else(|| mismatch(s))?, s)?;
+                    self.emit(Op::Pack(unit, 0, Box::new([])), s);
+                    Ok(Some(unit))
+                }
+                ("get" | "set", _) => Err(arity(s)),
+                _ => Ok(None),
+            };
+        }
         if !matches!(t, Type::Bytes | Type::Str)
             && !matches!(kind, Some(Kind::Array(_) | Kind::Map(..)))
         {

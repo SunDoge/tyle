@@ -24,6 +24,22 @@ pub fn verify_with(
     functions: Box<[Function]>,
 ) -> Result<VerifiedModule, VerifyError> {
     types.validate().map_err(|m| error(m, Span::default()))?;
+    check(&types, &functions)?;
+    Ok(build(types, functions))
+}
+
+impl VerifiedModule {
+    /// Recheck a compiler rewrite against the same frozen type registry.
+    /// Keep the verified original if expansion exceeds a verification limit.
+    pub fn try_rewrite(self, functions: Box<[Function]>) -> Self {
+        if check(self.registry(), &functions).is_err() {
+            return self;
+        }
+        build(self.1, functions)
+    }
+}
+
+fn check(types: &Registry, functions: &[Function]) -> Result<(), VerifyError> {
     let limit = || error("module limit exceeded", Span::default());
     if functions.len() > MAX_FUNCTIONS {
         return Err(limit());
@@ -54,7 +70,7 @@ pub fn verify_with(
     let mut remaining = MAX_CODE;
     let mut arguments = MAX_CODE * 4;
     let mut names = BTreeSet::new();
-    for f in &functions {
+    for f in functions {
         if f.name.len() > 256 || f.regs.len() > MAX_REGS {
             return Err(limit());
         }
@@ -81,7 +97,7 @@ pub fn verify_with(
         }
     }
     // Bound the unrecycled layout before allocating analysis scratch space.
-    for f in &functions {
+    for f in functions {
         let mut width = 0usize;
         for &t in &f.regs {
             if !types.valid(t) {
@@ -94,10 +110,10 @@ pub fn verify_with(
         }
     }
     let mut work = MAX_WORK;
-    for f in &functions {
+    for f in functions {
         for i in &f.code {
             if !types.valid(f.result)
-                || !valid(&types, &functions, f, &i.op)
+                || !valid(types, functions, f, &i.op)
                 || i.span.start > i.span.end
             {
                 return Err(error("invalid instruction", i.span));
@@ -105,6 +121,10 @@ pub fn verify_with(
         }
         initialized(f, &mut work)?;
     }
+    Ok(())
+}
+
+fn build(types: Registry, functions: Box<[Function]>) -> VerifiedModule {
     let mut imports = vec![];
     for (id, f) in functions.iter().enumerate() {
         for (pc, i) in f.code.iter().enumerate() {
@@ -131,13 +151,13 @@ pub fn verify_with(
         streams.push(bytecode::Stream::lower(f, &types, &layout, &pinned));
         layouts.push(layout);
     }
-    Ok(VerifiedModule(
+    VerifiedModule(
         functions,
         types,
         layouts.into(),
         imports.into(),
         streams.into(),
-    ))
+    )
 }
 
 fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
