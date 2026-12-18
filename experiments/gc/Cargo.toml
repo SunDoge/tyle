@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "tyle-gc-experiment"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[features]
+arena = ["dep:gc-arena"]
+memory = ["dep:allocation-counter"]
+anvix = ["dep:tyle-compiler"]
+
+[dependencies]
+tyle-vm = { path = "../../crates/vm" }
+tyle-compiler = { path = "../../crates/compiler", optional = true }
+gc-arena = { version = "0.7", optional = true }
+allocation-counter = { version = "0.8", optional = true }
+
+[[bin]]
+name = "anvix"
+required-features = ["anvix"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
