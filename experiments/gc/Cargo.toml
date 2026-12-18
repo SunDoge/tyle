@@ -13,6 +13,7 @@ unsafe_code = "forbid"
 arena = ["dep:gc-arena"]
 memory = ["dep:allocation-counter"]
 anvix = ["dep:tyle-compiler"]
+stack = ["dep:tyle-compiler"]
 
 [dependencies]
 tyle-vm = { path = "../../crates/vm" }
@@ -28,3 +29,7 @@ required-features = ["anvix"]
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[[bin]]
+name = "stack"
+required-features = ["stack"]

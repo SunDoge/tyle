@@ -4,7 +4,8 @@
 //! Explicit full collections also reclaim cycles and coalesce all free ranges.
 use super::*;
 
-const WINDOW: usize = 512;
+const MAX_WINDOW: usize = 512;
+const MIN_WINDOW: usize = 64;
 const EDGES: usize = 1024;
 const BINS: usize = 8;
 
@@ -19,6 +20,7 @@ struct Bin {
 #[derive(Default)]
 pub(super) struct Incremental {
     cursor: usize,
+    pressure: usize,
     pub(super) steps: usize,
     holes: usize,
     bytes: [Bin; BINS],
@@ -47,6 +49,23 @@ fn byte_bin(bins: &mut [Bin; BINS], width: usize) -> &mut Bin {
 }
 
 impl Incremental {
+    // Cover new allocations plus headroom for retained cells. Poor yield
+    // increases the next scan, while productive passes pay down the debt.
+    fn window(&self, growth: usize) -> usize {
+        growth
+            .saturating_mul(3)
+            .saturating_add(self.pressure)
+            .clamp(MIN_WINDOW, MAX_WINDOW)
+    }
+
+    fn feedback(&mut self, growth: usize, reclaimed: usize) {
+        self.pressure = self
+            .pressure
+            .saturating_add(growth)
+            .saturating_sub(reclaimed)
+            .min(MAX_WINDOW);
+    }
+
     pub(super) fn default_with_steps(steps: usize) -> Self {
         Self {
             steps,
@@ -54,7 +73,8 @@ impl Incremental {
         }
     }
 
-    pub(super) fn take_bytes(&mut self, pool: &[u8], len: usize) -> Option<Range<usize>> {
+    #[inline]
+    pub(super) fn take_bytes(&mut self, pool: &[u8], len: usize) -> Option<(Range<usize>, u8)> {
         if len == 0 {
             return None;
         }
@@ -67,8 +87,9 @@ impl Incremental {
         list.head =
             usize::from_ne_bytes(pool[start..start + size_of::<usize>()].try_into().unwrap());
         self.holes -= width;
-        Some(start..start + len)
+        Some((start..start + len, (width - len) as u8))
     }
+    #[inline]
     pub(super) fn take_values(&mut self, pool: &[Value], len: usize) -> Option<Range<usize>> {
         if len == 0 {
             return None;
@@ -120,6 +141,7 @@ fn edges(data: &Stored<'_>) -> Range<usize> {
 }
 
 // Saturation pins a cell until the next full collection. Never wrap an edge count.
+#[inline]
 fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
     let mut saturated = false;
     for &field in fields {
@@ -178,10 +200,10 @@ impl<'a> Heap<'a> {
             match &mut data {
                 Stored::Bytes(r) => {
                     debug_assert_eq!(r.end, self.bytes.len());
-                    if let Some(hole) = gc.take_bytes(&self.bytes, r.len()) {
+                    if let Some((hole, padding)) = gc.take_bytes(&self.bytes, r.len()) {
                         self.bytes.copy_within(r.clone(), hole.start);
                         self.bytes.truncate(r.start);
-                        return self.publish_reused_bytes(ty, hole);
+                        return self.publish_cell(ty, Stored::Bytes(hole), padding);
                     }
                 }
                 Stored::Values(r) | Stored::Collect(r, _) => {
@@ -198,6 +220,7 @@ impl<'a> Heap<'a> {
         self.publish(ty, data)
     }
 
+    #[inline]
     pub(super) fn retain_edges(&mut self, data: &Stored<'_>) {
         adjust(&mut self.cells, self.owner, &self.values[edges(data)], true);
     }
@@ -218,7 +241,7 @@ impl<'a> Heap<'a> {
     pub(super) fn can_step(&self) -> bool {
         self.incremental.as_ref().is_some_and(|gc| {
             !gc.force_full
-                && self.live().saturating_add(WINDOW) < self.limits.objects
+                && self.live().saturating_add(gc.window(self.live() - self.last_live)) < self.limits.objects
                 && self.has_headroom()
                 // Bound fragmentation even when exact-size reuse rarely hits.
                 && gc.holes < (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
@@ -226,14 +249,20 @@ impl<'a> Heap<'a> {
     }
 
     pub(super) fn step_cost(&self) -> usize {
-        self.cells.len().min(WINDOW) * 2 + self.values.len().min(EDGES)
+        let gc = self.incremental.as_ref().unwrap();
+        let budget = gc.window(self.live() - self.last_live);
+        (self.cells.len() - gc.cursor).min(budget) * 2 + self.values.len().min(EDGES)
     }
 
     pub(super) fn step(&mut self, roots: impl Iterator<Item = Value>) {
+        let growth = self.live() - self.last_live;
+        let before = self.free.len();
         let gc = self.incremental.as_mut().unwrap();
         gc.steps = gc.steps.saturating_add(1);
         let start = gc.cursor;
-        let end = start.saturating_add(WINDOW).min(self.cells.len());
+        let end = start
+            .saturating_add(gc.window(growth))
+            .min(self.cells.len());
         gc.cursor = if end == self.cells.len() { 0 } else { end };
         let window = &mut self.cells[start..end];
         let mut protect = |v: Value| {
@@ -282,13 +311,33 @@ impl<'a> Heap<'a> {
                 Stored::Owned(text) => self.owned_capacity -= text.capacity(),
                 _ => {}
             }
-            self.free.push(i);
+            self.free.push(i as u32);
         }
+        gc.feedback(growth, self.free.len() - before);
         self.last_live = self.live();
         self.last_payload = self.active_payload();
     }
 
     pub(super) fn active_payload(&self) -> usize {
         self.payload() - self.incremental.as_ref().map_or(0, |gc| gc.holes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_window_tracks_allocation_rate_and_reclamation() {
+        let mut gc = Incremental::default();
+        assert_eq!(gc.window(1), MIN_WINDOW);
+        let initial = gc.window(96);
+        assert!(initial > gc.window(40));
+        gc.feedback(96, 16);
+        assert!(gc.window(96) > initial);
+        gc.feedback(96, 240);
+        assert_eq!(gc.window(96), initial);
+        gc.feedback(usize::MAX, 0);
+        assert_eq!(gc.window(usize::MAX), MAX_WINDOW);
     }
 }

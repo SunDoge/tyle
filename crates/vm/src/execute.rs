@@ -708,7 +708,13 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                 {
                     self.runtime
                         .collect_stack(
-                            &slots[..used.slots],
+                            StackRoots {
+                                module: self.module,
+                                frames: self.frames,
+                                group: &used.group,
+                                top,
+                                slots: &slots[..used.slots],
+                            },
                             args,
                             used.group.result,
                             &used.cleanups,
@@ -1054,11 +1060,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             })
                             .map_err(fail)?;
                         fuel = fuel.checked_sub(cost).ok_or_else(|| fail(OutOfFuel))?;
-                        let array = self
-                            .runtime
-                            .heap
-                            .insert(ty, View::Values(&items))
-                            .map_err(fail)?;
+                        let array = self.runtime.heap.insert_values(ty, &items).map_err(fail)?;
                         slots[d] = Slot::encode(array);
                     }
                     Native => {
@@ -1424,6 +1426,70 @@ impl Group {
         top
     }
 }
+/// Only frames belonging to live lanes participate. A returned frame or
+/// a vacant task lane may still contain bits from an earlier allocation.
+pub(crate) struct StackRoots<'a> {
+    module: &'a VerifiedModule,
+    frames: &'a [Frame],
+    group: &'a Group,
+    top: usize,
+    slots: &'a [Slot],
+}
+
+impl StackRoots<'_> {
+    pub(crate) fn cost(&self) -> usize {
+        // Preserve the conservative high-water fuel charge.
+        self.slots.len()
+    }
+
+    pub(crate) fn values<'b>(
+        &'b self,
+        owner: u32,
+        pending: &'b mut arrayvec::ArrayVec<(usize, Type), MAX_WIDTH>,
+    ) -> impl Iterator<Item = Value> + 'b {
+        let g = self.group;
+        let types = &self.module.1;
+        let mut roots = std::iter::once((g.current, self.top))
+            .chain(g.ready.iter().copied())
+            .chain(g.parked.iter().map(|p| (p.lane, p.top)))
+            .flat_map(|(lane, top)| &self.frames[lane * g.frames..=top])
+            .flat_map(|frame| {
+                let f = &self.module.0[frame.id];
+                let layout = &self.module.2[frame.id];
+                layout.roots.iter().map(move |&r| {
+                    let r = usize::from(r);
+                    (frame.base + layout.offsets[r], f.regs[r])
+                })
+            });
+        // Inline payloads overlap between variants. Follow only the active
+        // tag, including nested records. Each pending field owns >= one slot.
+        std::iter::from_fn(move || {
+            loop {
+                let (at, ty) = pending.pop().or_else(|| roots.next())?;
+                let bits = self.slots[at].0;
+                if !types.inline(ty) {
+                    if bits >> 32 != 0 {
+                        return Some(Value::Ref(Handle::from_bits(bits, owner, ty)));
+                    }
+                    continue;
+                }
+                // Uninitialized registers may still contain unrelated bits.
+                if let Ok(tag) = usize::try_from(bits)
+                    && let Some(variant) = types.variant(ty, tag)
+                {
+                    let mut pos = at + 1;
+                    for &(_, field) in &variant.fields {
+                        if types.references(field) {
+                            pending.push((pos, field));
+                        }
+                        pos += types.width(field);
+                    }
+                }
+            }
+        })
+    }
+}
+
 #[derive(Default)]
 struct Usage {
     cleanups: Cleanups,
@@ -1514,6 +1580,78 @@ pub fn evaluate_constant(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stack_roots_follow_variant_tags_and_exclude_dead_lanes_and_numeric_aliases() {
+        let mut registry = Registry::new("roots", 1);
+        let choice = registry.declare("Choice").unwrap();
+        let outer = registry.declare("Outer").unwrap();
+        let variant = |name: &str, ty| Variant {
+            name: name.into(),
+            shape: Shape::Tuple,
+            fields: vec![("0".into(), ty)],
+        };
+        registry
+            .define(
+                choice,
+                Kind::Enum(vec![
+                    variant("Number", Type::I64),
+                    variant("Text", Type::Str),
+                ]),
+            )
+            .unwrap();
+        registry
+            .define(outer, Kind::Struct(variant("Outer", choice)))
+            .unwrap();
+        let module = verify_with(
+            registry,
+            Box::new([Function {
+                name: "f".into(),
+                params: 3,
+                result: Type::I64,
+                regs: Box::new([Type::I64, Type::F64, outer]),
+                code: Box::new([Instruction {
+                    op: Op::Return(0),
+                    span: Span::default(),
+                }]),
+            }]),
+        )
+        .unwrap();
+        let mut rt = Runtime::default();
+        let alias = rt.heap.text("not a root").unwrap();
+        let kept = rt.heap.text("ready lane").unwrap();
+        let stale = rt.heap.text("dead lane").unwrap();
+        let mut group = Group {
+            count: 3,
+            frames: 1,
+            slots: 5,
+            ..Group::default()
+        };
+        group.ready.push((1, 1));
+        let frames = [0, 5, 10].map(|base| Frame {
+            base,
+            ..Frame::default()
+        });
+        let mut slots = [Slot::default(); 15];
+        for (lane, (payload, tag)) in [(alias, 0), (kept, 1), (stale, 1)].into_iter().enumerate() {
+            let base = lane * 5;
+            slots[base] = Slot::encode(alias);
+            slots[base + 1] = Slot::encode(alias);
+            slots[base + 3] = Slot(tag);
+            slots[base + 4] = Slot::encode(payload);
+        }
+        let scan = StackRoots {
+            module: &module,
+            frames: &frames,
+            group: &group,
+            top: 0,
+            slots: &slots,
+        };
+        rt.collect_roots(scan.values(rt.heap.identity(), &mut arrayvec::ArrayVec::new()));
+        assert_eq!(rt.heap.live(), 1);
+        assert_eq!(rt.heap.as_str(kept), Ok("ready lane"));
+        assert_eq!(rt.heap.as_str(alias), Err(Trap::InvalidHandle));
+        assert_eq!(rt.heap.as_str(stale), Err(Trap::InvalidHandle));
+    }
     #[test]
     fn clear_high_water_mark_on_success_and_trap() {
         let f = Function {

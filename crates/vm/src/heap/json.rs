@@ -290,29 +290,33 @@ impl<'a> Parser<'_, 'a> {
             self.h.values[i + 1] = self.value(element, depth + 1)?;
         }
         self.expect(b'}')?;
-        // Each key already owns a cell, so the preallocated GC work list
-        // can hold all key indices. Sort only the indices, keeping map order.
+        // Every key owns a distinct live cell. Sort those cell indices
+        // after the free prefix without narrowing offsets into the value pool.
         let Heap {
             cells,
-            work,
+            free,
             values,
             bytes,
             ..
         } = self.h;
-        let key = |i: usize| {
-            let Value::Ref(h) = values[i] else {
-                unreachable!()
-            };
-            let Some(Stored::Bytes(range)) = &cells[h.index as usize].data else {
+        let key = |i: u32| {
+            let Some(Stored::Bytes(range)) = &cells[i as usize].data else {
                 unreachable!()
             };
             &bytes[range.clone()]
         };
-        debug_assert!(work.is_empty() && n <= work.capacity());
-        work.extend(r.clone().step_by(2));
+        let start = free.len();
+        debug_assert!(n <= free.capacity() - start);
+        for i in r.clone().step_by(2) {
+            let Value::Ref(h) = values[i] else {
+                unreachable!()
+            };
+            free.push(h.index);
+        }
+        let work = &mut free[start..];
         work.sort_unstable_by(|&a, &b| key(a).cmp(key(b)));
         let duplicate = work.windows(2).any(|pair| key(pair[0]) == key(pair[1]));
-        work.clear();
+        free.truncate(start);
         if duplicate {
             return Err(Decode);
         }

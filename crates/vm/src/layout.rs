@@ -42,6 +42,7 @@ pub struct Descriptor {
     pub name: String,
     pub kind: Kind,
     width: usize,
+    references: bool,
 }
 impl Descriptor {
     pub fn variants(&self) -> &[Variant] {
@@ -205,6 +206,7 @@ impl Registry {
             name: name.into(),
             kind: Kind::Opaque,
             width: 0,
+            references: false,
         });
         Ok(ty)
     }
@@ -225,6 +227,13 @@ impl Registry {
     }
     pub fn inline(&self, ty: Type) -> bool {
         self.descriptor(ty).is_some_and(Descriptor::inline)
+    }
+    pub(crate) fn references(&self, ty: Type) -> bool {
+        match ty {
+            Type::Str | Type::Bytes | Type::Atom => true,
+            Type::Named(_) => self.descriptor(ty).is_some_and(|d| d.references),
+            _ => false,
+        }
     }
     pub fn width(&self, ty: Type) -> usize {
         self.descriptor(ty).map_or(1, |d| d.width)
@@ -399,6 +408,7 @@ impl Registry {
             }
         }
         for d in &mut self.types {
+            d.references = !d.inline();
             d.width = if d.inline() { usize::MAX } else { 1 };
         }
         loop {
@@ -410,9 +420,11 @@ impl Registry {
                     continue;
                 }
                 let mut width = 1;
+                let mut references = false;
                 for v in d.variants() {
                     let mut sum = 1usize;
                     for (_, t) in &v.fields {
+                        references |= self.references(*t);
                         let w = self.width(*t);
                         if w == usize::MAX {
                             pending = true;
@@ -426,6 +438,7 @@ impl Registry {
                     width = width.max(sum);
                 }
                 self.types[i].width = width;
+                self.types[i].references = references;
                 changed = true;
             }
             if !pending {
@@ -439,6 +452,8 @@ impl Registry {
 }
 #[derive(Debug)]
 pub(crate) struct Layout {
+    /// One representative register per physical slot containing references.
+    pub roots: Box<[u16]>,
     pub offsets: Box<[usize]>,
     pub size: usize,
 }

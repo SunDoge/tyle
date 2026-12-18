@@ -52,6 +52,7 @@ def report(name, runs, keys, memory=None):
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--anvix", type=Path, help="Anvix checkout with target/release/anvix")
+parser.add_argument("--stack", action="store_true", help="measure VM stack scanning")
 parser.add_argument("--runs", type=int, default=7)
 args = parser.parse_args()
 if args.runs <= 0:
@@ -66,6 +67,9 @@ bench = build("churn", "arena")
 print(f"stripped bytes: base={baseline} combined={bench.stat().st_size}")
 report("churn", [rows(bench) for _ in range(args.runs)],
        ["mode", "roots", "batch", "string_bytes", "rounds"], memory)
+allocator = build("allocate")
+report("allocate", [rows(allocator) for _ in range(args.runs)],
+       ["payload", "batch", "rounds"])
 if args.anvix:
     repo = args.anvix.resolve()
     print("Anvix", output("git", "-C", repo, "rev-parse", "HEAD").strip())
@@ -75,3 +79,7 @@ if args.anvix:
     host = build("anvix", "anvix")
     report("anvix", [rows(host, repo, sdk) for _ in range(args.runs)],
            ["file", "mode", "rules"])
+if args.stack:
+    stack = build("stack", "stack")
+    report("stack", [rows(stack) for _ in range(args.runs)],
+           ["params", "depth", "frame_size", "collections"])
