@@ -1,5 +1,6 @@
 mod arguments;
 mod closures;
+mod combinators;
 mod extensions;
 pub(crate) mod generic;
 pub(crate) mod interfaces;
@@ -469,7 +470,7 @@ impl<'a> Builder<'a> {
                 };
                 return self.iterate(source, iter::Consumer::Fold(init, reducer, expected), s);
             }
-            Method(source, method, args) => return self.method(source, *method, args, s),
+            Method(source, method, args) => return self.method(source, *method, args, expected, s),
             Call("implements", args) => return self.implements(args, s),
             Lambda(..) | Range(..) => return Err(iter::invalid(s)),
             Data(t, bytes) => return self.native(Native::Literal(*t, bytes.clone()), vec![], s),

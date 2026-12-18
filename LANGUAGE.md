@@ -314,6 +314,34 @@ fn sum(a: str, b: str) -> Result<i64, str> {
 - try 只处理 Result。在返回 Option 的函数中仍可用 `value?` 传播 None，None 不会在 try 内隐式变成 Err。问号只作表达式后缀，类型位置仍写 `Option<T>`。同名变体的用户枚举不能替代这两个内建泛型。
 - 没有异常机制。除零、越界、溢出、资源耗尽等 Trap 直接终止调用。try 不捕获 Trap，也不引入运行时栈展开。
 
+### Option 和 Result 辅助方法
+
+```tyl
+fn port(config: Map<str, i64>) -> Result<i64, str> {
+    config.entry("port")
+        .filter(|p| p > 0)
+        .ok_or_else(|| "missing or invalid port")
+}
+
+fn main() -> i64 {
+    port(Map<str, i64>()).unwrap_or_else(|_| 8080)
+}
+```
+
+上例返回 8080。接收者只求值一次。普通参数立即求值，回调仅在选中对应分支时调用一次。即使运行时不会调用回调，编译器也会检查其签名和返回类型。
+
+| 方法 | Option&lt;T&gt; | Result&lt;T, E&gt; |
+| --- | --- | --- |
+| `unwrap_or_else` | None 时调用 `\|\| T` | Err 时调用 `\|e\| T` |
+| `or_else` | None 时调用 `\|\| Option<T>` | Err 时调用 `\|e\| Result<T, F>`，可更换错误类型 |
+| `filter` | Some 时对值调用谓词，返回 false 则变为 None | 不支持 |
+| `ok_or(e)`、`ok_or_else(f)` | 转为 Result，None 时用 e 或无参回调的返回值构造 Err | 不支持 |
+| `ok()`、`err()` | 不支持 | 提取对应分支为 Option，另一分支得到 None |
+| `flatten()` | `Option<Option<T>>` 去掉一层 | `Result<Result<T,E>,E>` 去掉一层，两层错误类型必须相同 |
+| `transpose()` | `Option<Result<T,E>>` 转为 `Result<Option<T>,E>` | 反向转换 |
+
+`transpose()` 的三组对应关系为 `Some(Ok(v)) ↔ Ok(Some(v))`、`Some(Err(e)) ↔ Err(e)`、`None ↔ Ok(None)`。这些方法均不捕获 Trap。见[回归测试](crates/compiler/tests/stdlib.rs)。
+
 ## 宿主指针
 
 `ptr<T>` 是单槽、非空的宿主对象句柄。T 是静态类型标记，可使用 `opaque` 声明领域类型。透明别名保持身份，不同目标类型之间没有隐式转换。缺失值用 `Option<ptr<T>>`。
@@ -580,7 +608,7 @@ fn main() -> bool {
 | Array | is_empty、first、last、sort、reverse、insert、remove、slice、contains，字符串数组可 join |
 | Map | is_empty、remove、contains_key、values、entry，entry 返回 Option |
 | 迭代器 | take、skip、zip、find、any、all、collect。zip 右侧用数组或 bytes，按较短一侧停止。collect 逐项复制不可变数组，长序列可能有二次开销 |
-| Option 与 Result | map、and_then、unwrap_or、状态查询，Result 还可 map_err |
+| Option 与 Result | map、and_then、unwrap_or、状态查询，Result 还可 map_err。另见[转换和惰性回退](#option-和-result-辅助方法) |
 | math | abs、min、max、clamp、sqrt、sin、cos、floor、ceil、round、trunc、pow |
 
 `first()` 和 `last()` 返回 Option，空输入得到 `.None`。`math::trunc(x)` 向零截断并保留浮点类型。`math::pow(x, y)` 计算浮点幂，两个参数须为同型浮点数。

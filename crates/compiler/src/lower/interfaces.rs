@@ -247,6 +247,7 @@ impl<'a> Builder<'a> {
         source: &Expr<'a>,
         n: Token,
         args: &[Expr<'a>],
+        expected: Option<Annotation>,
         s: Span,
     ) -> Result<Reg> {
         if matches!(source.kind, Expression::Literal(Value::Type(Type::Str)))
@@ -258,6 +259,9 @@ impl<'a> Builder<'a> {
             return self.native(Native::FromUtf8(result), vec![bytes], s);
         }
         let r = self.infer(source)?;
+        if let Some(result) = self.combinator(r, n, args, expected, s)? {
+            return Ok(result);
+        }
         let target = if let Expression::Name(name) = source.kind {
             self.lookup(name).filter(|b| b.mutable).map(|b| b.reg)
         } else {
@@ -274,9 +278,6 @@ impl<'a> Builder<'a> {
         s: Span,
         target: Option<Reg>,
     ) -> Result<Reg> {
-        if let Some(result) = self.combinator(r, n, args, s)? {
-            return Ok(result);
-        }
         if let Some(result) = self.library_method(r, n, args, s)? {
             return Ok(result);
         }
