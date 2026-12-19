@@ -470,7 +470,7 @@ fn apply(#[noescape] f: fn(i64) -> i64) -> i64 { return f(2); }
 fn main() -> i64 { return apply(|x| x + 40); }
 ```
 
-加上函数属性 `#[trailing]` 后还可写 `apply() |x| { x + 40 }`。编译器按调用语法解析，再检查声明是否允许。参数始终写在块外，如 `window("Settings") |ui| { ui.width }`。零参数省略竖线，保留调用圆括号。
+加上函数属性 `#[trailing]` 后还可写 `apply() |x| { x + 40 }`。编译器按调用语法解析，再检查声明是否允许。参数始终写在块外，如 `window("Settings") |ui| { ui.width }`。零参数省略竖线，保留调用圆括号。 具体类型的不可变接收者方法也支持相同的 `#[noescape]` 参数与 `#[trailing]` 标记，例如 `panel.padding(16).show() { ... }`。接收者和普通实参先按源代码顺序求值一次，然后在调用方的词法环境内静态展开闭包。此类方法不参与 interface 动态分发。
 
 `if`、`while`、`for … in` 和 `match` 的头部遇到顶层左花括号时开始控制体。需要在头部直接使用带块调用或具名构造时，用圆括号包住完整表达式。函数参数列表内部已有边界。
 

@@ -153,19 +153,44 @@ fn group_with<'a>(
             attribute::parameters(&mut item)?;
         }
         if matches!(first.text, "interface" | "impl") {
-            let mut j = 0;
-            let mut body = Vec::new();
-            while j < item.len() {
-                if item[j].text == "#" {
-                    let span = item[j].span;
-                    if attribute::prefix(&item, &mut j)? != Some(Attribute::NoSuspend) {
-                        return Err(attribute::misplaced(span));
-                    }
-                    item[j].attribute = Some(Attribute::NoSuspend);
+            let concrete = first.text == "impl";
+            let open = item
+                .iter()
+                .position(|token| token.text == "{")
+                .ok_or_else(|| syntax(first.span))?;
+            let mut body = item[..=open].to_vec();
+            let mut j = open + 1;
+            while j < item.len() - 1 {
+                let span = item[j].span;
+                let marker = attribute::prefix(&item, &mut j)?;
+                if !matches!(marker, None | Some(Attribute::NoSuspend))
+                    && !(concrete && marker == Some(Attribute::Trailing))
+                {
+                    return Err(attribute::misplaced(span));
                 }
-                body.push(item[j]);
-                j += 1;
+                if item.get(j).is_none_or(|token| token.text != "fn") {
+                    return Err(syntax(span));
+                }
+                let terminator = if concrete { "{" } else { ";" };
+                let start = item[j..]
+                    .iter()
+                    .position(|token| token.text == terminator)
+                    .map(|at| at + j)
+                    .ok_or_else(|| syntax(span))?;
+                let last = if concrete {
+                    end(&item, start, "{", "}")?
+                } else {
+                    start
+                };
+                let mut method = item[j..=last].to_vec();
+                method[0].attribute = marker;
+                if concrete {
+                    attribute::parameters(&mut method)?;
+                }
+                body.extend(method);
+                j = last + 1;
             }
+            body.push(*item.last().unwrap());
             item = body;
         }
         if first.text != "module"

@@ -513,6 +513,16 @@ impl<'a> Builder<'a> {
                 return self.iterate(source, iter::Consumer::Fold(init, reducer, expected), s);
             }
             Method(source, method, args) => return self.method(source, *method, args, s),
+            MethodTrailing(block) => {
+                return self.trailing_method(
+                    &block.receiver,
+                    block.method,
+                    &block.args,
+                    &block.params,
+                    &block.body,
+                    s,
+                );
+            }
             Call("implements", args) => return self.implements(args, s),
             Lambda(..) | Range(..) => return Err(iter::invalid(s)),
             Data(t, bytes) => {
@@ -967,6 +977,7 @@ impl<'a> Builder<'a> {
                             e.kind,
                             Expression::Call(..)
                                 | Expression::Method(..)
+                                | Expression::MethodTrailing(..)
                                 | Expression::Trailing(..)
                                 | Expression::Invoke(..)
                                 | Expression::EscapingTrailing(..)

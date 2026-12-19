@@ -116,6 +116,14 @@ pub struct SelectArm<'a> {
     pub body: Vec<Stmt<'a>>,
     pub span: Span,
 }
+// Keep the uncommon method block out of the recursive parser's expression frames.
+pub struct MethodBlock<'a> {
+    pub receiver: Expr<'a>,
+    pub method: Token<'a>,
+    pub args: Vec<Expr<'a>>,
+    pub params: Vec<Token<'a>>,
+    pub body: Vec<Stmt<'a>>,
+}
 pub enum Expression<'a> {
     Select(Vec<SelectArm<'a>>),
     NamedArg(Token<'a>, Box<Expr<'a>>),
@@ -130,6 +138,7 @@ pub enum Expression<'a> {
     Invoke(Box<Expr<'a>>, Vec<Expr<'a>>),
     EscapingTrailing(&'a str, Vec<Expr<'a>>),
     Method(Box<Expr<'a>>, Token<'a>, Vec<Expr<'a>>),
+    MethodTrailing(Box<MethodBlock<'a>>),
     Range(Box<Expr<'a>>, Box<Expr<'a>>, bool),
     Try(Box<Expr<'a>>),
     TryBlock(Vec<Stmt<'a>>, Box<Expr<'a>>),
@@ -638,30 +647,40 @@ fn parse_tokens<'a>(
             return Err(diag("E256", "#[test] expects fn() -> bool", name.span));
         }
         if let Some((ty, requirement)) = owner {
-            let default_id = if defaults.is_empty() {
-                None
+            if callback.is_some() {
+                if requirement || mutable_receiver {
+                    return Err(diag(
+                        "E228",
+                        "non-escaping method callbacks require a concrete immutable receiver",
+                        name.span,
+                    ));
+                }
             } else {
-                let id = generics.method_defaults.len();
-                generics.method_defaults.push(
-                    std::mem::take(&mut defaults)
-                        .into_iter()
-                        .map(|(i, value)| (i - 1, (params[i].1, value)))
-                        .collect(),
-                );
-                Some(id)
-            };
-            interfaces.method(
-                ty,
-                requirement,
-                name,
-                &params,
-                result,
-                (
-                    marker == Some(Attribute::NoSuspend),
-                    mutable_receiver,
-                    default_id,
-                ),
-            )?;
+                let default_id = if defaults.is_empty() {
+                    None
+                } else {
+                    let id = generics.method_defaults.len();
+                    generics.method_defaults.push(
+                        std::mem::take(&mut defaults)
+                            .into_iter()
+                            .map(|(i, value)| (i - 1, (params[i].1, value)))
+                            .collect(),
+                    );
+                    Some(id)
+                };
+                interfaces.method(
+                    ty,
+                    requirement,
+                    name,
+                    &params,
+                    result,
+                    (
+                        marker == Some(Attribute::NoSuspend),
+                        mutable_receiver,
+                        default_id,
+                    ),
+                )?;
+            }
             if requirement {
                 p.expect(";")?;
                 continue;
@@ -1534,6 +1553,30 @@ impl<'a> Parser<'a> {
         }
         false
     }
+    fn trailing_lambda(
+        &mut self,
+        depth: usize,
+        span: Span,
+    ) -> Result<(Vec<Token<'a>>, Vec<Stmt<'a>>)> {
+        let mut params = vec![];
+        if self.eat("|") {
+            loop {
+                if params.len() >= MAX_REGS {
+                    return Err(limit(span));
+                }
+                params.push(self.name()?);
+                if self.eat("|") {
+                    break;
+                }
+                self.expect(",")?;
+            }
+        }
+        self.uses_blocks = true;
+        self.nested += depth + 2;
+        let body = self.block_inner(0, true)?;
+        self.nested -= depth + 2;
+        Ok((params, body))
+    }
     fn identifier_expr(
         &mut self,
         t: Token<'a>,
@@ -1564,23 +1607,7 @@ impl<'a> Parser<'a> {
                 args.push(arg);
                 EscapingTrailing(s, args)
             } else if blocks && self.trailing_block() {
-                let mut params = vec![];
-                if self.eat("|") {
-                    loop {
-                        if params.len() >= MAX_REGS {
-                            return Err(limit(t.span));
-                        }
-                        params.push(self.name()?);
-                        if self.eat("|") {
-                            break;
-                        }
-                        self.expect(",")?;
-                    }
-                }
-                self.uses_blocks = true;
-                self.nested += depth + 2;
-                let body = self.block_inner(0, true)?;
-                self.nested -= depth + 2;
+                let (params, body) = self.trailing_lambda(depth, t.span)?;
                 Trailing(s, args, params, body)
             } else {
                 Call(s, args)
@@ -1868,7 +1895,18 @@ impl<'a> Parser<'a> {
                         // A later operand may update the receiver of a method.
                         self.uses_blocks = true;
                         let args = self.arguments(depth, &mut height)?;
-                        Expression::Method(Box::new(left), name, args)
+                        if blocks && self.trailing_block() {
+                            let (params, body) = self.trailing_lambda(depth, name.span)?;
+                            Expression::MethodTrailing(Box::new(MethodBlock {
+                                receiver: left,
+                                method: name,
+                                args,
+                                params,
+                                body,
+                            }))
+                        } else {
+                            Expression::Method(Box::new(left), name, args)
+                        }
                     } else {
                         Expression::Field(Box::new(left), name)
                     }

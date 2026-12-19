@@ -276,6 +276,9 @@ impl<'a> Builder<'a> {
         s: Span,
         target: Option<Reg>,
     ) -> Result<Reg> {
+        if let Some(result) = self.explicit_method_block(r, n, args, s)? {
+            return Ok(result);
+        }
         if let Some(result) = self.combinator(r, n, args, s)? {
             return Ok(result);
         }

@@ -203,6 +203,14 @@ pub fn setup(name: str) -> void {
 
 宿主把 `button::declaration()` 加入源码并调用 `button::grant`。setup 完成后可取出 handler，释放锁，再执行 `handler.call(&mut vm, (1,), 500)`。支持通过 call_async 驱动可挂起闭包。可以用 `let handler = vm.persist(handler)?;` 自动登记并在注销时 drop。若手动管理，每次 GC 都要把 `handler.root()` 加入根集合，例如 `vm.runtime.collect(&[handler.root()])`。仅克隆 Rust 句柄不会自动登记 GC 根。注销事件时释放句柄并停止保留根。跨堆、跨模块或环境被回收后调用会返回 InvalidHandle。回调中不要重入正在执行的 VM。参见[完整测试](crates/tyle/tests/bindings.rs)。
 
+## 宿主调用点
+
+寄存器 VM 通过 `Runtime::grant_with_site` 注册带上下文的同步导入，回调额外接收 `tyle::vm::CallPath`。`sites()` 按根到宿主调用点的顺序迭代 `(function, instruction)`，在同一个已验证模块的多次执行中稳定。两个调用相同辅助函数的位置有不同的调用路径。路径只借用当前活动栈，宿主需要保存时自行复制或哈希。直接运行 Runtime、延迟清理以及当前 WASM 后端没有这个寄存器 VM 调用路径。
+
+## 批量宿主命令
+
+`Runtime::grant_batched` 为不需要即时返回值的命令提供有界队列。脚本仍调用普通的 `import fn ... -> void`，宿主注册时为命令指定标签。`begin_batch`、`finish_batch` 和相应的 `Task` API 允许一次消费整批命令。每条命令带有 `CallPath::fingerprint()` 的调用点身份和借用参数，参数在处理前由 VM 保持存活。同步宿主可直接在 `Module::with_schema_cache` 中处理批量转换，避免重复验证同一已验证模块的 Rust 类型结构。实际的 Diff 或外部副作用应在宿主成功消费批次后提交。
+
 ## 资源边界
 
 宏展开、注册、Rust Future、转换缓冲区、Arc 对象和用户回调可以使用宿主分配器。VM 固定工作区不限制这些分配。为限制共享载荷重复展开，每次读出一个 Rust Vec 时对其嵌套 Vec 和 String 合计限制 16 MiB，独立 String 也受此限制。超过时返回 HeapLimit。该限制不覆盖整次请求、宿主对象或自定义转换。对大型输入应限制导入成本、数据规模与宿主运行时间。需要控制复制或使用预分配池时可直接使用 [VM 接口](RUNTIME.md)。

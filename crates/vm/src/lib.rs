@@ -1,4 +1,6 @@
 //! Typed in-memory instructions. Only verification can construct a runnable module.
+mod batch;
+pub use batch::*;
 mod numeric;
 mod text_cases;
 pub use text_cases::TextCases;
