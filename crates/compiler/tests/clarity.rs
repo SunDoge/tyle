@@ -100,7 +100,7 @@ fn explicit_blocks_and_discards() {
             "{expr}"
         );
     }
-    assert!(compile(b"struct S{x:i64}fn f(x:i64)->S{return S{x};}").is_err());
+    assert!(compile(b"struct S{x:i64}fn f(y:i64)->S{return S{x};}").is_err());
     assert!(compile(b"fn f()->i64{let _=0;return _;}").is_err());
 }
 
@@ -149,11 +149,11 @@ fn numeric_constraints_are_exact_in_both_directions() {
             "E229",
         );
     }
-    for pair in ["Array<f64>(0.25),1", "1,Array<f64>(0.25)"] {
+    for pair in ["Vec<f64>(0.25),1", "1,Vec<f64>(0.25)"] {
         let params = if pair.starts_with("1,") {
-            "x:T,xs:Array<T>"
+            "x:T,xs:Vec<T>"
         } else {
-            "xs:Array<T>,x:T"
+            "xs:Vec<T>,x:T"
         };
         assert_eq!(
             run(&format!(

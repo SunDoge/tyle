@@ -1,6 +1,7 @@
 //! Stable handles and compacting payload storage. Collection runs at safe points where no
 //! interpreter borrows survive. Host values must be rooted across collections.
 use super::*;
+mod buffer;
 mod incremental;
 use incremental::Incremental;
 mod json;
@@ -72,6 +73,8 @@ enum Stored<'a> {
     Bytes(Range<usize>),
     Values(Range<usize>),
     Collect(Range<usize>, usize),
+    // Private array or aggregate storage. Never a script value.
+    Buffer(Range<usize>, usize, buffer::Lookup),
     External(u64),
     Shared(std::sync::Arc<dyn std::any::Any + Send + Sync>),
     Pointer(Option<&'a (dyn std::any::Any + Send + Sync)>),
@@ -201,8 +204,10 @@ pub(crate) struct LiteralSite {
 
 const LITERAL_CACHE_SIZE: usize = 64;
 
+type Undo = std::collections::BTreeMap<u64, (Value, Value)>;
 pub struct Heap<'a> {
-    roots: Vec<std::sync::Weak<Value>>,
+    undo: Option<Box<Undo>>,
+    roots: Vec<(u32, std::sync::Weak<Value>)>,
     collections: usize,
     pub(crate) profile: Option<Profile>,
     owner: u32,
@@ -243,6 +248,7 @@ impl<'a> Heap<'a> {
             .unwrap_or(0);
         Self {
             owner,
+            undo: None,
             roots: vec![],
             collections: 0,
             profile: None,
@@ -263,6 +269,25 @@ impl<'a> Heap<'a> {
             last_live: 0,
             last_payload: 0,
         }
+    }
+    /// Opt in to a host-side first-write log for a synchronous call.
+    /// The log owns GC roots until commit or rollback. Host callbacks and
+    /// allocations are outside the transaction.
+    pub fn begin_cell_edits(&mut self) -> Result<(), Trap> {
+        if self.undo.is_some() {
+            return Err(Trap::HostError);
+        }
+        self.undo = Some(Box::default());
+        Ok(())
+    }
+    pub fn finish_cell_edits(&mut self, commit: bool) -> Result<(), Trap> {
+        let undo = self.undo.take().ok_or(Trap::HostError)?;
+        if !commit {
+            for &(cell, value) in undo.values() {
+                self.write_cell(cell, value)?;
+            }
+        }
+        Ok(())
     }
     pub fn allocator(&self) -> HostAllocator<'a> {
         *self.cells.allocator()
@@ -718,7 +743,12 @@ impl<'a> Heap<'a> {
                 padding = extra as u8;
             }
         }
-        if self.incremental.is_some() && matches!(data, Stored::Values(_) | Stored::Collect(..)) {
+        if self.incremental.is_some()
+            && matches!(
+                data,
+                Stored::Values(_) | Stored::Collect(..) | Stored::Buffer(..)
+            )
+        {
             self.retain_edges(&data);
         }
         self.publish_cell(ty, data, padding)
@@ -771,7 +801,12 @@ impl<'a> Heap<'a> {
             Stored::Values(r) => View::Values(&self.values[r.clone()]),
             Stored::External(k) => View::External(*k),
             Stored::Shared(_) | Stored::Pointer(Some(_)) => View::Pointer,
-            Stored::Pointer(None) | Stored::Collect(..) => return Err(Trap::InvalidHandle),
+            // The host recorder can inspect the initialized prefix. validate()
+            // rejects this internal handle at every public argument boundary.
+            Stored::Buffer(r, len, _) => View::Values(&self.values[r.start..r.start + len]),
+            Stored::Pointer(None) | Stored::Collect(..) => {
+                return Err(Trap::InvalidHandle);
+            }
         })
     }
     /// Borrow immutable UTF-8 for the heap lifetime. The host retains the storage.
@@ -964,7 +999,7 @@ impl<'a> Heap<'a> {
         }
         if matches!(v, Value::Ref(h) if h.generation != 0) {
             return match self.stored(v)? {
-                Stored::Pointer(None) => Err(Trap::InvalidHandle),
+                Stored::Pointer(None) | Stored::Buffer(..) => Err(Trap::InvalidHandle),
                 // A collector travels in an array register. Only CollectFinish
                 // can materialize it as a contiguous array.
                 Stored::Collect(..)
@@ -1010,11 +1045,13 @@ impl<'a> Heap<'a> {
     }
     pub(crate) fn collection_cost(&self) -> usize {
         let cells = self.cells.len();
+        let saved = self.undo.as_ref().map_or(0, |u| u.len().saturating_mul(2));
         if self.can_step() {
             return self
                 .step_cost()
                 .saturating_add(self.atoms.len())
-                .saturating_add(self.roots.len());
+                .saturating_add(self.roots.len())
+                .saturating_add(saved);
         }
         let passes =
             4 + usize::from(self.incremental.is_some()) * 2 + 2 * cells.max(1).ilog2() as usize;
@@ -1023,6 +1060,7 @@ impl<'a> Heap<'a> {
             .saturating_add(self.payload())
             .saturating_add(self.atoms.len())
             .saturating_add(self.roots.len())
+            .saturating_add(saved)
     }
     pub(crate) fn revision(&self) -> (u32, usize) {
         (self.owner, self.collections)
@@ -1078,7 +1116,13 @@ impl<'a> Heap<'a> {
         let prefix = self.free.len();
         let mut scan = RootScan { heap: self, prefix };
         let heap = &mut *scan.heap;
-        for w in &heap.roots {
+        if let Some(undo) = &heap.undo {
+            for &(cell, v) in undo.values() {
+                mark(cell, &mut heap.cells, &mut heap.free);
+                mark(v, &mut heap.cells, &mut heap.free);
+            }
+        }
+        for (_, w) in &heap.roots {
             if let Some(v) = w.upgrade() {
                 mark(*v, &mut heap.cells, &mut heap.free)
             }
@@ -1090,7 +1134,9 @@ impl<'a> Heap<'a> {
         drop(scan);
         while self.free.len() > prefix {
             let i = self.free.pop().unwrap() as usize;
-            if let Some(Stored::Values(r) | Stored::Collect(r, _)) = &self.cells[i].data {
+            if let Some(Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _)) =
+                &self.cells[i].data
+            {
                 for &v in &self.values[r.clone()] {
                     mark(v, &mut self.cells, &mut self.free)
                 }
@@ -1122,7 +1168,7 @@ impl<'a> Heap<'a> {
             }
         });
         compact(&mut self.values, &mut self.cells, &mut self.free, |d| {
-            if let Stored::Values(r) | Stored::Collect(r, _) = d {
+            if let Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) = d {
                 Some(r)
             } else {
                 None
@@ -1157,6 +1203,24 @@ impl<'a> Heap<'a> {
 }
 
 impl Heap<'_> {
+    #[inline]
+    pub(crate) fn closure_is(&self, closure: Value, site: usize) -> Result<bool, Trap> {
+        match self.get(closure)? {
+            View::EmptyClosure(tag) => Ok(tag == site),
+            View::Values(env) => Ok(env.first() == Some(&Value::I64(site as i64))),
+            _ => Err(Trap::InvalidHandle),
+        }
+    }
+    #[inline]
+    pub(crate) fn capture(&self, closure: Value, site: usize, index: usize) -> Result<Value, Trap> {
+        let View::Values(env) = self.get(closure)? else {
+            return Err(Trap::InvalidVariant);
+        };
+        if env.first() != Some(&Value::I64(site as i64)) {
+            return Err(Trap::InvalidVariant);
+        }
+        env.get(1 + index).copied().ok_or(Trap::InvalidVariant)
+    }
     pub(crate) fn close(&mut self, ty: Type, site: usize, args: &[Value]) -> Result<Value, Trap> {
         if args.is_empty() {
             if self.owner == 0 || site >= MAX_FUNCTIONS {
@@ -1168,6 +1232,14 @@ impl Heap<'_> {
                 index: site as u32 + 1,
                 ty,
             }));
+        }
+        // Small capture lists can claim a recycled range directly, avoiding
+        // growing the tail and moving the environment after publication.
+        if let [one] = args {
+            return self.insert_values(ty, &[Value::I64(site as i64), *one]);
+        }
+        if let [one, two] = args {
+            return self.insert_values(ty, &[Value::I64(site as i64), *one, *two]);
         }
         let room = self.prepare()?;
         let r = reserve_tail(

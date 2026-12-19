@@ -114,18 +114,21 @@ impl<'a> Builder<'a> {
         if self.pure {
             return Err(pure::violation(s));
         }
-        if args.len() != f.params.len() || params.len() != cb.inputs.len() {
+        if params.len() != cb.inputs.len() {
             return Err(arity(s));
         }
         if self.inline_depth >= 12 {
             return Err(limit(s));
         }
         let mut locals = BTreeMap::new();
-        for (i, arg) in arguments::plan(args, f.params.iter().map(|p| p.0.text), s)? {
+        for (i, r) in self
+            .call_arguments(args, f, s, false)?
+            .into_iter()
+            .enumerate()
+        {
             let (t, annotation) = &f.params[i];
-            let r = self.annotated(arg, *annotation)?;
-            let copy = self.reg(annotation.ty, arg.span)?;
-            self.emit(Op::Move(copy, r), arg.span);
+            let copy = self.reg(annotation.ty, s)?;
+            self.emit(Op::Move(copy, r), s);
             self.known[copy] = annotation.exact;
             locals.insert(
                 t.text,

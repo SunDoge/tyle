@@ -3,7 +3,9 @@
 use super::*;
 use bumpalo::Bump;
 use std::collections::{BTreeMap, BTreeSet};
+mod plan;
 mod syntax;
+pub use plan::{PackagePlan, PackageUnit};
 
 pub type Sources = Vec<(String, Vec<u8>)>;
 /// Resolve a file-local specifier to a canonical package identity. The loader
@@ -15,6 +17,7 @@ pub trait Loader {
 }
 #[derive(Default)]
 pub struct Project {
+    target: Target,
     files: Vec<File>,
     tests: Vec<(String, Span)>,
     end: usize,
@@ -140,7 +143,7 @@ impl ProjectIndex {
                         }
                         break;
                     }
-                    "{" => break,
+                    "{" if parens == 0 => break,
                     _ => {}
                 }
             }
@@ -160,6 +163,7 @@ struct Unit<'a> {
     groups: Vec<Vec<Token<'a>>>,
 }
 struct Graph<'a> {
+    target: Target,
     arena: &'a Bump,
     units: Vec<Unit<'a>>,
     loaded: BTreeSet<String>,
@@ -181,7 +185,7 @@ fn private(s: Span, name: &str) -> Diagnostic {
         span: s,
     }
 }
-fn valid(name: &str) -> bool {
+pub fn valid(name: &str) -> bool {
     name.as_bytes().first().is_some_and(|&b| ident(b))
         && name != "_"
         && !keyword(name)
@@ -229,6 +233,17 @@ fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &
     Ok((specifier, alias))
 }
 impl Project {
+    /// Cached tokens already contain the resolved pointer-width aliases.
+    pub fn set_target(&mut self, target: Target) {
+        if self.target != target {
+            self.reset();
+            self.target = target;
+            if let Some(cache) = &mut self.syntax_cache {
+                *cache = syntax::Cache::default();
+            }
+        }
+    }
+
     pub fn enable_index(&mut self) {
         self.index = Some(ProjectIndex::default());
     }
@@ -285,7 +300,7 @@ impl Project {
     pub fn compile_file(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedModule> {
         self.reset();
         let arena = Bump::new();
-        let checked = crate::parse_file(bytes, &arena, Registry::default())?;
+        let checked = crate::parse_file(bytes, &arena, Registry::default(), self.target)?;
         self.finish(checked, require_main, None)
     }
     pub fn compile(
@@ -322,10 +337,22 @@ impl Project {
         require_main: bool,
         prelude: Option<&str>,
     ) -> Result<VerifiedModule> {
-        self.reset();
         let arena = Bump::new();
+        let checked = self.check_project(entry, loader, prelude, &arena)?;
+        self.finish(checked, require_main, Some(entry))
+    }
+
+    fn check_project<'a>(
+        &mut self,
+        entry: &'a str,
+        loader: &mut dyn Loader,
+        prelude: Option<&str>,
+        arena: &'a Bump,
+    ) -> Result<Checked<'a>> {
+        self.reset();
         let mut graph = Graph {
-            arena: &arena,
+            target: self.target,
+            arena,
             units: vec![],
             loaded: BTreeSet::new(),
             visiting: BTreeSet::new(),
@@ -339,8 +366,7 @@ impl Project {
             graph.visiting.remove(entry);
         }
         graph.load(self, loader, entry, Span::default())?;
-        let checked = graph.link(self, entry, prelude)?;
-        self.finish(checked, require_main, Some(entry))
+        graph.link(self, entry, prelude)
     }
     fn finish(
         &mut self,
@@ -479,8 +505,8 @@ impl<'a> Graph<'a> {
             syntax::shift_span(&mut diagnostic.span, file.start);
             diagnostic
         };
-        let mut tokens =
-            tokenize(self.arena.alloc_str(source), Some(self.arena)).map_err(relocate)?;
+        let mut tokens = source_tokens(self.arena.alloc_str(source), self.arena, self.target)
+            .map_err(relocate)?;
         let count = tokens.len();
         if count > MAX_TOKENS - self.tokens {
             return Err(limit(at));
@@ -633,13 +659,40 @@ impl<'a> Access<'a> {
         Ok(())
     }
 }
+struct Qualified<'a> {
+    all: Vec<Vec<Token<'a>>>,
+    types: Registry,
+    reserved: BTreeSet<String>,
+    access: Access<'a>,
+}
+
 impl<'a> Graph<'a> {
     fn link(
-        mut self,
+        self,
         project: &mut Project,
         entry: &str,
         prelude: Option<&str>,
     ) -> Result<Checked<'a>> {
+        let arena = self.arena;
+        let Qualified {
+            mut all,
+            types,
+            reserved,
+            access,
+        } = self.qualify(project, entry, prelude)?;
+        stage::evaluate(&mut all, arena)?;
+        let eof = Token::new("", Span::default());
+        let checked = expand::expand_groups(all, types, arena, eof, false, reserved)?;
+        access.check(project, &checked)?;
+        Ok(checked)
+    }
+
+    fn qualify(
+        mut self,
+        project: &mut Project,
+        entry: &str,
+        prelude: Option<&str>,
+    ) -> Result<Qualified<'a>> {
         let mut tables = BTreeMap::<String, Symbols>::new();
         let mut reserved = BTreeSet::new();
         let mut imports = BTreeSet::new();
@@ -813,11 +866,12 @@ impl<'a> Graph<'a> {
                 all.push(out);
             }
         }
-        stage::evaluate(&mut all, self.arena)?;
-        let eof = Token::new("", Span::default());
-        let checked = expand::expand_groups(all, types, self.arena, eof, false, reserved)?;
-        access.check(project, &checked)?;
-        Ok(checked)
+        Ok(Qualified {
+            all,
+            types,
+            reserved,
+            access,
+        })
     }
 }
 
@@ -841,23 +895,17 @@ fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
             .skip(2)
             .take_while(|t| t.text != "=")
             .try_for_each(check)?,
-        "fn" if g[0].public => g
+        "fn" if g[0].public => g[..expand::body_start(g).unwrap_or(g.len())]
             .iter()
             .skip(2)
-            .take_while(|t| t.text != "{")
             .try_for_each(check)?,
         "interface" | "enum" if g[0].public => g.iter().skip(2).try_for_each(check)?,
         "impl" => {
-            let mut signature = false;
-            for t in &g[2..] {
+            for (i, t) in g.iter().enumerate().skip(2) {
                 if t.text == "fn" && t.public {
-                    signature = true;
-                }
-                if t.text == "{" {
-                    signature = false;
-                }
-                if signature {
-                    check(t)?;
+                    let method = &g[i..];
+                    let end = expand::body_start(method).ok_or_else(|| syntax(t.span))?;
+                    method[..end].iter().try_for_each(check)?;
                 }
             }
         }
@@ -872,8 +920,8 @@ fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
                     continue;
                 }
                 match t.text {
-                    "<" | "(" => nested += 1,
-                    ">" | ")" => nested = nested.saturating_sub(1),
+                    "<" | "(" | "{" => nested += 1,
+                    ">" | ")" | "}" => nested = nested.saturating_sub(1),
                     "," if nested == 0 => exposed = false,
                     _ => check(t)?,
                 }

@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 #[derive(PartialEq, Eq)]
 struct Method {
+    default_id: Option<usize>,
     no_suspend: bool,
     mutable: bool,
     inputs: Vec<Annotation>,
@@ -48,7 +49,7 @@ impl Interfaces {
         n: Token,
         params: &[(Token, Annotation)],
         result: Annotation,
-        (no_suspend, mutable): (bool, bool),
+        (no_suspend, mutable, default_id): (bool, bool, Option<usize>),
     ) -> Result<()> {
         if n.text.len() > 256 {
             return Err(limit(n.span));
@@ -64,6 +65,7 @@ impl Interfaces {
             return Err(error(n.span, "expected concrete receiver"));
         }
         let sig = Method {
+            default_id,
             no_suspend,
             mutable,
             labels: params.iter().skip(1).map(|p| p.0.text.into()).collect(),
@@ -297,13 +299,20 @@ impl<'a> Builder<'a> {
                 self.effects.forbidden = Some(s);
             }
         }
-        if sig.inputs.len() != args.len() {
-            return Err(arity(s));
-        }
-        let mut inputs = vec![r; 1 + args.len()];
-        for (i, a) in arguments::plan(args, sig.labels.iter().map(String::as_str), s)? {
-            inputs[i + 1] = self.annotated(a, sig.inputs[i])?;
-        }
+        let defaults = sig.default_id.map(|id| &self.generics.method_defaults[id]);
+        let mut inputs = self.bind_inputs(
+            arguments::actuals(args),
+            sig.inputs.len(),
+            |i| arguments::Formal {
+                name: &sig.labels[i],
+                annotation: sig.inputs[i],
+                default: defaults.and_then(|d| d.get(&i)).map(|(_, e)| e),
+            },
+            arguments::Site::Call { trailing: false },
+            None,
+            s,
+        )?;
+        inputs.insert(0, r);
         self.dispatch(r, sig.result, s, |b, x| {
             *b.work = b.work.checked_sub(inputs.len()).ok_or_else(|| limit(s))?;
             let key = format!("{}${}", b.types.name(b.regs[x]), n.text);

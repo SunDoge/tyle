@@ -1,0 +1,129 @@
+//! Opt-in, trusted compiler extensions for concrete top-level functions.
+//! Extensions borrow checked syntax and verified code, never mutable IR.
+use super::*;
+pub use crate::parse::{Annotation, Expr, Expression, Infix, Statement, Stmt, Token};
+use std::{any::Any, collections::BTreeMap};
+
+pub struct FunctionView<'a> {
+    pub name: &'a str,
+    pub span: Span,
+    pub params: &'a [(Token<'a>, Annotation)],
+    /// Checked default expressions keyed by zero-based parameter index.
+    pub defaults: &'a BTreeMap<usize, Expr<'a>>,
+    pub result: Annotation,
+    pub body: &'a [Stmt<'a>],
+    pub module: &'a VerifiedModule,
+}
+
+pub trait Extension: 'static {
+    const ATTRIBUTE: &'static str;
+    type Artifact: 'static;
+    fn extract(&self, function: FunctionView<'_>) -> Result<Self::Artifact>;
+}
+
+type Extractor = dyn Fn(FunctionView<'_>) -> Result<Box<dyn Any>>;
+
+/// Registrations belong to one compiler. Ordinary compile calls never see them.
+#[derive(Default)]
+pub struct Compiler {
+    ids: BTreeMap<&'static str, u16>,
+    extensions: Vec<Box<Extractor>>,
+}
+
+#[derive(Default)]
+pub struct Artifacts(BTreeMap<String, Box<dyn Any>>);
+struct Output<E: Extension>(E::Artifact);
+impl Artifacts {
+    pub fn get<E: Extension>(&self, name: &str) -> Option<&E::Artifact> {
+        self.0
+            .get(name)?
+            .downcast_ref::<Output<E>>()
+            .map(|output| &output.0)
+    }
+    pub fn take<E: Extension>(&mut self, name: &str) -> Option<E::Artifact> {
+        self.get::<E>(name)?;
+        self.0
+            .remove(name)?
+            .downcast::<Output<E>>()
+            .ok()
+            .map(|output| output.0)
+    }
+}
+
+impl Compiler {
+    pub fn register<E: Extension>(&mut self, extension: E) -> Result<()> {
+        let name = E::ATTRIBUTE;
+        if name.is_empty()
+            || name.as_bytes()[0].is_ascii_digit()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || matches!(
+                name,
+                "derive"
+                    | "state"
+                    | "pure"
+                    | "test"
+                    | "noescape"
+                    | "trailing"
+                    | "no_suspend"
+                    | "suspend"
+                    | "validate"
+                    | "implements"
+                    | "json"
+            )
+            || self.ids.contains_key(name)
+        {
+            return Err(diag(
+                "E270",
+                "invalid, reserved or duplicate extension attribute",
+                Span::default(),
+            ));
+        }
+        let id = u16::try_from(self.extensions.len()).map_err(|_| limit(Span::default()))?;
+        self.ids.insert(name, id);
+        self.extensions.push(Box::new(move |view| {
+            Ok(Box::new(Output::<E>(extension.extract(view)?)))
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn id(&self, name: &str) -> Option<u16> {
+        self.ids.get(name).copied()
+    }
+
+    pub fn compile(&self, source: impl AsRef<[u8]>) -> Result<(VerifiedModule, Artifacts)> {
+        let arena = bumpalo::Bump::new();
+        let checked = parse::module(
+            source_text(source.as_ref())?,
+            &arena,
+            Registry::default(),
+            Target::HOST,
+            Some(self),
+        )?;
+        let mut artifacts = Artifacts::default();
+        let (module, _) = finish_with(checked, false, |functions, module| {
+            for f in functions {
+                let Some(key) = f.extension else { continue };
+                if f.callback.is_some() || f.imported {
+                    return Err(diag(
+                        "E109",
+                        "extension requires a concrete function",
+                        f.name.span,
+                    ));
+                }
+                let view = FunctionView {
+                    name: f.name.text,
+                    span: f.name.span,
+                    params: &f.params,
+                    defaults: &f.defaults,
+                    result: f.result,
+                    body: &f.body,
+                    module,
+                };
+                let artifact = self.extensions[usize::from(key)](view)?;
+                artifacts.0.insert(f.name.text.to_owned(), artifact);
+            }
+            Ok(())
+        })?;
+        Ok((module, artifacts))
+    }
+}

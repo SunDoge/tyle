@@ -46,7 +46,7 @@ fn invalid_schemas() {
         "#[state] struct A{} #[state] struct B{}",
         "#[state] struct S{x:i64} fn init()->S{return S{x:0};}",
         "#[state] struct S{} #[pure] fn init()->i64{return 1;}",
-        "#[state] struct S{x:Array<i64>} #[pure] fn init()->S{return S{x:Array<i64>()};}",
+        "#[state] struct S{x:Vec<i64>} #[pure] fn init()->S{return S{x:Vec<i64>()};}",
     ] {
         assert!(compile(src.as_bytes()).is_err(), "{src}");
     }

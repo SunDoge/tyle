@@ -140,7 +140,7 @@ impl<'a> Builder<'a> {
         shape: Shape,
         fields: &Fields,
         rest: bool,
-    ) -> Result<(usize, Vec<(usize, Type)>)> {
+    ) -> Result<usize> {
         let invalid = || Diagnostic {
             code: "E211",
             span: v.span,
@@ -179,29 +179,7 @@ impl<'a> Builder<'a> {
                 .into(),
             });
         }
-        let mut order = vec![];
-        let mut used = vec![false; desc.fields.len()];
-        for (i, (name, _)) in fields.iter().enumerate() {
-            let index = if let Some(n) = name {
-                desc.fields
-                    .iter()
-                    .position(|(k, _)| k == n.text)
-                    .ok_or_else(|| Diagnostic {
-                        code: "E211",
-                        span: n.span,
-                        message: format!("unknown field `{}` on {}", n.text, self.types.name(ty))
-                            .into(),
-                    })?
-            } else {
-                i
-            };
-            if used[index] {
-                return Err(invalid());
-            }
-            used[index] = true;
-            order.push((index, desc.fields[index].1));
-        }
-        Ok((tag, order))
+        Ok(tag)
     }
     pub(super) fn pack(
         &mut self,
@@ -209,16 +187,70 @@ impl<'a> Builder<'a> {
         v: Token,
         shape: Shape,
         fields: &Fields<'a>,
+        base: Option<&Expr<'a>>,
         s: Span,
     ) -> Result<Reg> {
-        let (tag, order) = self.fields(ty, v, shape, fields, false)?;
-        let mut regs = vec![0; fields.len()];
-        for ((_, e), (i, t)) in fields.iter().zip(order) {
-            regs[i] = self.check(e, t)?;
-        }
+        let tag = self.fields(ty, v, shape, fields, shape == Shape::Named)?;
+        let layout = &self.types.variant(ty, tag).unwrap().fields;
+        let defaults = &self.generics.fields;
+        let regs = self.bind_inputs(
+            fields.iter().map(|(n, e)| (*n, e)),
+            layout.len(),
+            |i| arguments::Formal {
+                name: &layout[i].0,
+                annotation: Annotation::plain(layout[i].1),
+                default: defaults.get(&(ty, tag, i)),
+            },
+            arguments::Site::Fields,
+            base.map(|expr| (ty, expr)),
+            v.span,
+        )?;
         let r = self.reg(ty, s)?;
         self.emit(Op::Pack(r, tag, regs.into()), s);
         Ok(r)
+    }
+    pub(super) fn array_literal(
+        &mut self,
+        items: &[Expr<'a>],
+        repeat: Option<Token>,
+        expected: Option<Annotation>,
+        s: Span,
+    ) -> Result<Reg> {
+        let n = repeat
+            .map(|size| generic::array_length(&size, &self.generics.lengths))
+            .transpose()?
+            .unwrap_or(items.len());
+        let vector = expected.and_then(|a| match self.types.descriptor(a.ty)?.kind {
+            Kind::Array(t) => Some((a.ty, t)),
+            _ => None,
+        });
+        let fixed = expected.and_then(|a| self.types.fixed_array(a.ty));
+        if vector.is_none() && (!(1..=256).contains(&n) || fixed.is_some_and(|(_, len)| len != n)) {
+            return Err(diag(
+                "E261",
+                "invalid fixed array length or initializer count",
+                s,
+            ));
+        }
+        let mut elem = vector.map(|(_, t)| t).or_else(|| fixed.map(|(t, _)| t));
+        let mut regs = Vec::with_capacity(n);
+        for item in items {
+            let r = self.contextual(item, elem.map(Annotation::plain))?;
+            elem = Some(self.regs[r]);
+            regs.push(r);
+        }
+        if repeat.is_some() {
+            regs.resize(n, regs[0]);
+        }
+        if let Some((ty, _)) = vector {
+            return self.native(Native::Array(ty), regs, s);
+        }
+        let element = elem.ok_or_else(|| mismatch(s))?;
+        let ty =
+            self.specialize_names("Array", vec![self.types.name(element), &n.to_string()], s)?;
+        let dst = self.reg(ty, s)?;
+        self.emit(Op::Pack(dst, 0, regs.into()), s);
+        Ok(dst)
     }
     pub(super) fn tuple(
         &mut self,
@@ -277,14 +309,21 @@ impl<'a> Builder<'a> {
                 {
                     return Err(diag("E215", "expected enum for inferred variant", v.span));
                 }
-                let (tag, order) = self.fields(ty, *v, *shape, args, *rest)?;
+                let tag = self.fields(ty, *v, *shape, args, *rest)?;
+                let layout = &self.types.variant(ty, tag).unwrap().fields;
+                let order = arguments::plan(
+                    args.iter().map(|(n, e)| (*n, e)),
+                    layout.iter().map(|(name, _)| name.as_str()),
+                    arguments::Site::Fields,
+                    v.span,
+                )?;
                 self.emit(Op::Is(test, r, tag), s);
                 miss.push(self.emit(Op::JumpIfFalse(test, 0), s));
                 // Keep the full matrix width. Omitted fields need no runtime reads.
                 let mut children =
                     vec![Pat::Any; self.types.variant(ty, tag).unwrap().fields.len()];
-                for ((_, arg), (i, t)) in args.iter().zip(order) {
-                    let field = self.reg(t, arg.span)?;
+                for (i, arg) in order {
+                    let field = self.reg(layout[i].1, arg.span)?;
                     self.emit(Op::Read(field, r, tag, i), arg.span);
                     children[i] = self.pattern(field, arg, miss)?;
                 }

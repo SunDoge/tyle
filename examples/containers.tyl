@@ -1,16 +1,16 @@
 fn identity<T>(x: T) -> T { return x; }
-fn first(xs: Array<i64>) -> Option<i64> {
+fn first(xs: Vec<i64>) -> Option<i64> {
     if xs.len() == 0 { return Option<i64>::None; }
     return Option<i64>::Some(xs.get(0));
 }
-fn next(xs: Array<i64>) -> Option<i64> {
+fn next(xs: Vec<i64>) -> Option<i64> {
     let n = first(xs)?;
     return Option<i64>::Some(n + 1);
 }
 fn main() -> i64 {
     let k = "answer".intern();
     let m = Map<atom, i64>().put(k, identity::<i64>(41));
-    let xs = Array<i64>().push(m.get(k));
+    let xs = Vec<i64>().push(m.get(k));
     return match next(xs) {
         .Some(value) => value,
         .None => 0,

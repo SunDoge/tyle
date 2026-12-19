@@ -74,7 +74,7 @@ fn integer_ops() {
 fn library() {
     assert_eq!(
         run(
-            r#"let xs=Array<i64>(1,2);if !"  hi ".trim_start().trim_end().is_empty() && b"".first().is_none() {return xs.last().unwrap_or(0)+i64(math::pow(2.0,3.0))*5;}0"#
+            r#"let xs=Vec<i64>(1,2);if !"  hi ".trim_start().trim_end().is_empty() && b"".first().is_none() {return xs.last().unwrap_or(0)+i64(math::pow(2.0,3.0))*5;}0"#
         ),
         Ok(Value::I64(42))
     );

@@ -700,6 +700,10 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             | IntegerSlice
                             | ScalarArray
                             | SmallArray
+                            | CellGet
+                            | CellSet
+                            | ClosureIs
+                            | Capture
                             | Native
                             | Yield
                             | Return
@@ -976,6 +980,20 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         };
                         slots[d] = Slot::encode(result);
                     }
+                    FixedGet => {
+                        let Op::Native(target, _, ref regs) = f.code[here].op else {
+                            unreachable!()
+                        };
+                        let len = types.variant(f.regs[regs[0]], 0).unwrap().fields.len();
+                        let i = usize::try_from(slots[r].0)
+                            .ok()
+                            .filter(|&i| i < len)
+                            .ok_or_else(|| fail(Bounds))?;
+                        let w = width(target);
+                        charge(&mut fuel, w)?;
+                        let start = l + 1 + i * w;
+                        slots.copy_within(start..start + w, d);
+                    }
                     ArrayGet => {
                         fuel = fuel.checked_sub(1).ok_or_else(|| fail(OutOfFuel))?;
                         let index = usize::try_from(slots[r].0).map_err(|_| fail(Bounds))?;
@@ -1062,6 +1080,81 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         fuel = fuel.checked_sub(cost).ok_or_else(|| fail(OutOfFuel))?;
                         let array = self.runtime.heap.insert_values(ty, &items).map_err(fail)?;
                         slots[d] = Slot::encode(array);
+                    }
+                    // Verification fixes these signatures. Preserve the native
+                    // payload charges, GC safe points and one PC per operation.
+                    CellGet | CellSet | ClosureIs | Capture => {
+                        let Op::Native(target, ref n, ref regs) = f.code[here].op else {
+                            unreachable!()
+                        };
+                        let v = slots[l]
+                            .decode(f.regs[regs[0]], types, self.runtime.heap.identity())
+                            .map_err(fail)?;
+                        let value = match op {
+                            CellGet => {
+                                charge(&mut fuel, c as usize)?;
+                                fuel = fuel.checked_sub(2).ok_or_else(|| fail(OutOfFuel))?;
+                                let ty = f.regs[target];
+                                if types.inline(ty) {
+                                    let data =
+                                        self.runtime.heap.inline_fields(v, ty).map_err(fail)?;
+                                    store_fields(slots, d, c as usize, data).map_err(fail)?;
+                                    continue;
+                                }
+                                self.runtime.heap.read_cell(v, &mut fuel).map_err(fail)?
+                            }
+                            CellSet => {
+                                let ty = f.regs[regs[1]];
+                                charge(&mut fuel, width(regs[1]))?;
+                                if types.inline(ty) {
+                                    fuel = fuel
+                                        .checked_sub(2 + width(regs[1]) as u64)
+                                        .ok_or_else(|| fail(OutOfFuel))?;
+                                    let owner = self.runtime.heap.identity();
+                                    self.runtime
+                                        .with_inline(
+                                            types,
+                                            ty,
+                                            |i, t| slots[r + i].decode(t, types, owner),
+                                            |h, data| h.set_inline(v, ty, data),
+                                        )
+                                        .map_err(fail)?;
+                                } else {
+                                    let x = load_value(&mut self.runtime, types, slots, r, ty)
+                                        .map_err(fail)?;
+                                    let cost = crate::native::argument_cost(&self.runtime.heap, x)
+                                        .map_err(fail)?;
+                                    fuel = fuel
+                                        .checked_sub(2 + cost)
+                                        .ok_or_else(|| fail(OutOfFuel))?;
+                                    self.runtime.heap.write_cell(v, x).map_err(fail)?;
+                                }
+                                Value::Bool(true)
+                            }
+                            ClosureIs => {
+                                fuel = fuel.checked_sub(2).ok_or_else(|| fail(OutOfFuel))?;
+                                Value::Bool(
+                                    self.runtime.heap.closure_is(v, c as usize).map_err(fail)?,
+                                )
+                            }
+                            Capture => {
+                                let crate::Native::Capture(site, _) = n else {
+                                    unreachable!()
+                                };
+                                charge(&mut fuel, width(target))?;
+                                fuel = fuel.checked_sub(2).ok_or_else(|| fail(OutOfFuel))?;
+                                self.runtime
+                                    .heap
+                                    .capture(v, *site, c as usize)
+                                    .map_err(fail)?
+                            }
+                            _ => unreachable!(),
+                        };
+                        if value.ty() != f.regs[target] {
+                            return Err(fail(SignatureMismatch));
+                        }
+                        self.runtime.heap.validate(types, value).map_err(fail)?;
+                        store_value(&self.runtime.heap, types, slots, d, value).map_err(fail)?;
                     }
                     Native => {
                         let Op::Native(target, ref n, ref regs) = f.code[here].op else {
@@ -1518,6 +1611,22 @@ fn load_value(
     Ok(v)
 }
 
+#[inline]
+fn store_fields(
+    slots: &mut [Slot],
+    offset: usize,
+    width: usize,
+    vals: &[Value],
+) -> Result<(), Trap> {
+    if vals.len() != width {
+        return Err(Trap::SignatureMismatch);
+    }
+    for (s, &x) in slots[offset..].iter_mut().zip(vals) {
+        *s = Slot::encode(x)
+    }
+    Ok(())
+}
+
 fn store_value(
     heap: &Heap,
     types: &Registry,
@@ -1526,13 +1635,7 @@ fn store_value(
     v: Value,
 ) -> Result<(), Trap> {
     if types.inline(v.ty()) {
-        let vals = heap.values(v)?;
-        if vals.len() != types.width(v.ty()) {
-            return Err(Trap::SignatureMismatch);
-        }
-        for (s, &x) in slots[offset..].iter_mut().zip(vals) {
-            *s = Slot::encode(x)
-        }
+        store_fields(slots, offset, types.width(v.ty()), heap.values(v)?)?;
     } else {
         slots[offset] = Slot::encode(v)
     }

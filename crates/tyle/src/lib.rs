@@ -1,25 +1,35 @@
 //! Typed Rust bindings. The low-level VM remains usable without this crate.
 use std::{marker::PhantomData, sync::Arc};
-pub use tyle_compiler::{Diagnostic, Loader, MAX_BYTES, Project, Sources};
+pub use tyle_compiler::extension;
+pub use tyle_compiler::{Diagnostic, Loader, MAX_BYTES, Project, Sources, Target, Width};
 pub use tyle_macros::{Tyle, export};
 pub use tyle_vm::{
     self as vm, Failure, Heap, HostPtr, Kind, Persistent, Profile, Registry, Runtime, Trap, Type,
     Value, Vm, WeakValue,
 };
 mod convert;
+mod host;
+pub use host::*;
+#[cfg(feature = "signals")]
+pub mod signals;
 pub use convert::*;
 
 #[derive(Clone)]
-pub struct Module(Arc<vm::VerifiedModule>);
+pub struct Module(Arc<Code>);
+struct Code {
+    verified: vm::VerifiedModule,
+    // Keep only function indices; names stay in the immutable module.
+    by_name: Box<[usize]>,
+}
 impl std::ops::Deref for Module {
     type Target = vm::VerifiedModule;
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.0.verified
     }
 }
 impl Module {
     pub fn compile(src: impl AsRef<[u8]>) -> Result<Self, Diagnostic> {
-        tyle_compiler::compile(src.as_ref()).map(|m| Self(Arc::new(m)))
+        tyle_compiler::compile(src.as_ref()).map(Self::from_verified)
     }
     /// Compile a single module and discover its checked #[test] functions.
     /// Discovery does not run the tests. Hosts supply a VM and fuel per case.
@@ -31,20 +41,37 @@ impl Module {
             .iter()
             .map(|(name, _)| name.clone())
             .collect();
-        Ok((Self(Arc::new(module)), tests))
+        Ok((Self::from_verified(module), tests))
     }
 
     /// Wrap a project module that has already passed bytecode verification.
     pub fn from_verified(module: vm::VerifiedModule) -> Self {
-        Self(Arc::new(module))
+        let functions = module.functions();
+        let mut by_name = Vec::new();
+        if functions.len() > 16 {
+            by_name.extend(0..functions.len());
+            by_name.sort_unstable_by_key(|&i| &functions[i].name);
+        }
+        Self(Arc::new(Code {
+            verified: module,
+            by_name: by_name.into(),
+        }))
     }
 
     pub fn function<A: Arguments, R: Tyle>(&self, name: &str) -> Result<Callback<A, R>, Trap> {
-        let id = self
-            .functions()
-            .iter()
-            .position(|f| &*f.name == name)
-            .ok_or(Trap::UnknownFunction)?;
+        let functions = self.functions();
+        let index = &self.0.by_name;
+        let id = if index.is_empty() {
+            functions
+                .iter()
+                .position(|f| &*f.name == name)
+                .ok_or(Trap::UnknownFunction)?
+        } else {
+            let pos = index
+                .binary_search_by(|&i| (*functions[i].name).cmp(name))
+                .map_err(|_| Trap::UnknownFunction)?;
+            index[pos]
+        };
         if !self.registry().is_public(name) {
             return Err(Trap::PermissionDenied);
         }
@@ -170,7 +197,58 @@ impl<A: Arguments, T: Tyle> Callback<A, Vec<T>> {
     }
 }
 
+/// Adapter implemented for closures taking up to eight owned Tyle arguments.
+#[doc(hidden)]
+pub trait HostFn<Args>: Send + Sync + 'static {
+    type Output;
+    fn parameters(types: &Registry) -> Result<Vec<Type>, Trap>;
+    fn start(&mut self, module: &Module, heap: &Heap, args: &[Value])
+    -> Result<Self::Output, Trap>;
+}
+
+impl Module {
+    /// Bind a capturing closure to a #[suspend] import. Call runtime.link after
+    /// registering all capabilities. The executor polls futures via call_async.
+    pub fn register_async<A, H: HostFn<A>>(
+        &self,
+        runtime: &mut Runtime,
+        name: &str,
+        cost: u64,
+        mut host: H,
+    ) -> Result<(), Trap>
+    where
+        H::Output: Future + Send + 'static,
+        <H::Output as Future>::Output: Tyle + Send + 'static,
+    {
+        let params = H::parameters(self.registry())?;
+        let out = <H::Output as Future>::Output::ty(self.registry())?;
+        runtime.bind_registry(self.registry())?;
+        let module = self.clone();
+        runtime.grant_suspend(name, &params, out, cost, move |heap, args, _| {
+            let future = host.start(&module, heap, args)?;
+            Ok(module.host_future(future))
+        });
+        Ok(())
+    }
+
+    /// Shared by register_async and #[tyle::export] async functions.
+    #[doc(hidden)]
+    pub fn host_future<R: Tyle + Send + 'static>(
+        &self,
+        future: impl Future<Output = R> + Send + 'static,
+    ) -> vm::HostResult {
+        let module = self.clone();
+        vm::HostResult::Future(Box::pin(async move {
+            let result = future.await;
+            let resolve: vm::Resolve = Box::new(move |heap| result.write(&module, heap));
+            resolve
+        }))
+    }
+}
+
 pub trait Arguments: Sized {
+    #[doc(hidden)]
+    fn collect_types(_types: &mut Declarations) {}
     type Values: AsRef<[Value]>;
     fn names() -> Vec<String>;
     fn check(types: &Registry, params: &[Type]) -> Result<(), Trap>;
@@ -178,8 +256,23 @@ pub trait Arguments: Sized {
 }
 macro_rules! tuple {
     ($n:literal; $($t:ident:$i:tt),*)=>{
+        impl<Func, R, $($t,)*> HostFn<($($t,)*)> for Func
+        where
+            Func: FnMut($($t),*) -> R + Send + Sync + 'static,
+            $($t: for<'h> Read<'h> + 'static,)*
+        {
+            type Output = R;
+            fn parameters(_types: &Registry) -> Result<Vec<Type>, Trap> {
+                Ok(vec![$($t::ty(_types)?),*])
+            }
+            fn start(&mut self, _module: &Module, _heap: &Heap, args: &[Value]) -> Result<R, Trap> {
+                if args.len() != $n { return Err(Trap::SignatureMismatch); }
+                Ok(self($($t::read(Input::new(_module, _heap, args[$i]))?),*))
+            }
+        }
         impl<$($t:Tyle),*> Arguments for ($($t,)*) {
             type Values=[Value;$n];
+            fn collect_types(_types:&mut Declarations){$(_types.add::<$t>();)*}
             fn names()->Vec<String>{vec![$($t::name()),*]}
             fn check(_types:&Registry,params:&[Type])->Result<(),Trap>{
                 let expected:[Type;$n]=[$($t::ty(_types)?),*];

@@ -249,7 +249,7 @@ fn jump_into_fused_move_and_charge_at_original_pc() {
 #[test]
 fn small_arrays_charge_for_referenced_payloads() {
     let mut types = Registry::default();
-    let array = types.declare("Array<str>").unwrap();
+    let array = types.declare("Vec<str>").unwrap();
     types.define(array, Kind::Array(Type::Str)).unwrap();
     let payload = "hello";
     let functions = [0usize, 1, 4, 5].map(|count| {

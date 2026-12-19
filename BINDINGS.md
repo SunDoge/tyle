@@ -1,6 +1,78 @@
 # Rust 与 Tyle 互调用
 
-依赖工作区的 `tyle` crate 可使用绑定宏和类型化调用。只需寄存器 VM 的宿主仍可单独依赖 `tyle-vm`。运行 `cargo run -q -p tyle --example bindings`，由 [Rust 宿主](crates/tyle/)examples/bindings.rs) 拼接声明和 [Tyle 函数](examples/bindings.tyl)，得到 42。该脚本片段依赖宿主提供的声明，不能单独交给 CLI 编译。
+## 最短路径
+
+在 Rust 宿主中依赖 `tyle`，用 `Host` 声明脚本可以调用的函数。下面的脚本直接调用 Rust 闭包。
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bias = 2_i64;
+    let script = tyle::Host::new()
+        .bind("adjust", 10, move |n: i64| n.saturating_add(bias))
+        .compile("pub fn run(n:i64)->i64 { adjust(n) }")?;
+    let answer: i64 = script.call("run", (40_i64,), 1_000)?;
+    assert_eq!(answer, 42);
+    Ok(())
+}
+```
+
+10 是每次进入 adjust 前扣除的 fuel，1,000 是此次脚本调用的总预算。宿主函数处理脚本提供的数值时也应考虑溢出。运行 `cargo run -q -p tyle --example bindings` 可查看[完整 Rust 示例](crates/tyle/examples/bindings.rs)与[脚本](examples/bindings.tyl)，输出 42。
+
+- `bind` 和 `bind_async` 从函数签名生成导入。脚本里省略对应的 import。支持 0 至 8 个自有参数，闭包需要 Clone、Send、Sync 和静态生命周期。异步调用由宿主执行器驱动。
+- `#[derive(tyle::Tyle)]` 生成的结构体和枚举会按签名自动收集，包含嵌套字段和容器元素。同名冲突、递归派生、未授权调用在编译或链接时返回 BindError。仅脚本入口使用的自定义类型用 `.ty::<Prefs>()` 加入。声明追加到源码之后，用户代码的字节位置保持不变。
+- 已标记 `#[tyle::export]` 的函数可用 `.export(score::binding(10))` 装入，同步导入需要借用 `&str` 或 `&[u8]` 时也用这种方式。
+- Script 共享已验证模块。每次 call 或 call_async 使用独立的堆、栈及绑定闭包副本，返回自有值。默认分配 64 帧，可通过 `.stack_depth(32)` 调整。跨调用共享状态可捕获 Arc。通过 `script.module().function` 可提前取得函数句柄。
+- 需要指定分配器、长期持有脚本对象或自行调度时使用下方 Module 与 Vm 接口。
+
+[网络面板](experiments/plico/updates.rs)使用的异步注册方式如下。宿主保留客户端和授权地址，脚本只调用 fetch_feed。
+
+```rust
+let script = tyle::Host::new()
+    .bind_async("fetch_feed", 100, move || {
+        download(client.clone(), endpoint.clone())
+    })
+    .compile(include_str!("fetch.tyl"))?;
+let reply: Result<String, String> = script.call_async("load", (), 100_000).await?;
+```
+
+## 从 Rust 同步默认值和比较
+
+```rust
+#[derive(tyle::Tyle)]
+#[tyle(eq)]
+struct Prefs {
+    #[tyle(default = 16)]
+    size: i64,
+    #[tyle(default = true)]
+    wrap: bool,
+}
+
+#[tyle::export]
+fn resize(prefs: Prefs, #[tyle(default = 1)] delta: i64) -> Prefs {
+    Prefs { size: prefs.size + delta, ..prefs }
+}
+```
+
+用 `.export(resize::binding(1))` 注册后，脚本可以写 `resize(Prefs {}) != Prefs {}`。具名字段和导出函数或 trait 方法的参数支持数值、布尔、字符串、`[]` 和 `None`。导出宏保留可用的 Rust 参数名，解构模式及保留字回退到 `arg0` 等名称。原来使用编号命名实参的调用方需要按生成的声明更新。
+
+`#[tyle(eq)]` 显式生成 Tyle 的 `#[derive(Eq)]`。Rust 的 Default、PartialEq 和 Eq 由宿主独立定义。普通声明和包公开声明都携带这些标记，VM 仍按完整签名调用，宿主收到的是补齐后的参数。手写 Tyle 声明时，布局校验只核对类型和字段，不核对默认值或比较标记。
+
+## 重复调用与扩展
+
+```rust
+let mut workspace = script.workspace()?;
+let mut session = workspace.session()?;
+for n in 0_i64..10 {
+    let value: i64 = session.call("run", (n,), 1_000)?;
+    assert_eq!(value, n + 2);
+}
+```
+
+原来的 with_vm 闭包接口已移除。Workspace 复用帧和寄存器存储。每个 Session 拥有独立的堆和导入闭包副本，可多次调用 call 和 call_async。丢弃正在等待的调用会取消该调用，之后仍能继续使用当前 Session。结束 Session 后再次调用 workspace.session() 可获得新的堆，宿主通过 Arc 共享的外部状态仍会保留。长时间持有 Session 会累积堆对象，建议按任务或一批界面绑定划分生命周期。
+
+编译器扩展用 `Host::new().ty::<Editor>().compile_with(&compiler, source)?` 同时获得 Script 和 Artifacts。类型声明追加在用户代码之后，支持嵌套派生类型。见 [Plico 面板](experiments/plico/panel.rs)。
+
+使用 `cargo run --locked -q -p tyle --release --example call_bench` 测量查找和重复调用。基准查找最后一个函数，每组预编译一次，测量 20 万次查找及各 2 万次独立调用和会话调用。输入为一个 i64，返回值是输入加一。会话列不含开启会话的时间。
 
 ## 调用入口与授权
 
@@ -15,18 +87,41 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 
 - `pub fn` 允许类型化查找。查找时核对 0 至 8 个参数和结果类型，缓存函数索引。单参数写成 `(arg,)`。调用仍检查模块身份、签名、权限、工作区和 fuel。
 - Rust 的 `#[tyle::export]` 生成同名模块，提供 `declaration()` 与 `grant(&module, &mut vm.runtime, cost)`。声明由宿主在编译前拼入源文件，成本在导入执行前扣除。用 `vm.runtime.link(&module)` 在启动前检查所有导入。注册过宏绑定的 Runtime 只接受当前注册表，替换模块后重新创建 Runtime 并显式授权。
-- `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/)tests/bindings.rs)。
+- `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/tests/bindings.rs)。
 - 绑定宏依赖 Rust crate 名 `tyle`。生成的声明参与正常的名称检查和语法检查，源位置按拼接后的文本计算。程序员仍需选择权限、执行预算和宿主对象的生命周期。
+
+## 直接传入 Rust trait 对象
+
+```rust
+#[tyle::export]
+trait Widget {
+    fn draw(&self, scale: i64) -> i64;
+}
+
+impl Widget for i64 {
+    fn draw(&self, scale: i64) -> i64 { self.saturating_mul(scale) }
+}
+
+let script = tyle::Host::new()
+    .export(WidgetBinding::binding(10))
+    .compile("pub fn paint(w: WidgetAdapter) -> i64 { w.draw(2) }")?;
+let widget = WidgetBinding::new(21_i64);
+assert_eq!(script.call::<i64>("paint", (widget,), 1000)?, 42);
+```
+
+宏会收集方法签名依赖的派生类型。WidgetBinding 持有实现对象，克隆时共享同一个对象。每次传入脚本都会在本次 VM 中登记句柄，生成的 WidgetAdapter 可以传给脚本里的 Widget 接口。只有注册 binding 才会授权方法。若要使用借用对象或提前撤销句柄，使用底层 grant 和 HostPtr。
 
 ## 类型映射
 
 | Rust | Tyle | 说明 |
 | --- | --- | --- |
 | bool、i8 至 i64、u8 至 u64、f32、f64 | 同名类型 | 无隐式转换 |
+| usize、isize | usize、isize | 按 Rust 宿主指针宽度检查签名，使用对应的定宽 Value |
 | () | void | 用于无返回值操作 |
 | String、&str | str | 同步回调可借用输入，写入脚本时复制 |
 | &[u8] | bytes | 任意二进制，和 Vec<u8> 区分 |
-| Vec<T> | Array<T> | 按元素转换 |
+| `Vec<T>` | `Vec<T>` | 按元素转换 |
+| `[T; N]` | `Array<T, N>` | 函数绑定检查元素类型和长度，按值复制 |
 | Option<T>、Result<T,E> | 同名泛型 | 支持嵌套，Result 的 Err 与运行时 Trap 分离 |
 | Arc<T> | ptr<T> | T 实现 Tyle、Send、Sync 且为静态类型。共享原分配，GC 或撤销释放堆持有的强引用 |
 | 具名字段 struct、enum | 同名声明 | 用 `#[derive(tyle::Tyle)]`，引入 `use tyle::Tyle;` 后用 `T::declaration()` 生成声明 |
@@ -39,6 +134,26 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 `#[tyle::export] fn on_click(save: tyle::Callback<(i64,), i64>) -> bool` 可接收脚本的 `on_click("save")`。脚本须声明 `pub fn save(x:i64)->i64`。宿主保存句柄，等 VM 归还后用 `save.call(&mut vm, (value,), fuel)` 触发。句柄持有模块，不持有 VM、寄存器或 GC 数据。可以在同一模块的另一实例中调用。模块重新编译后旧句柄返回 InvalidHandle。名称在注册时解析。宿主若只允许特定事件处理器，还应限制可选函数。
 
 Rust 的 `#[tyle::export] async fn fetch(key:String)->String` 自动生成 `#[suspend] import fn`。脚本用普通调用语法，Rust 宿主用 `entry.call_async(&mut vm, args, fuel).await`。Future 和完成结果须满足 Send 与静态生命周期。入参应使用自有数据。宿主负责执行器，VM 负责把结果写回对应挂起点。驱动器消费脚本 yield，每次轮询最多处理 64 次调度步骤。丢弃未完成的调用会释放各挂起 Future 并回滚待提交动作。外部副作用无法回滚。
+
+需要捕获连接池、客户端或授权上下文时，可在运行时注册闭包。下面的代码对应脚本声明 `#[suspend] import fn lookup(id:i64)->Result<str,str>;`。
+
+```rust
+let prefix = String::from("item");
+module.register_async(&mut vm.runtime, "lookup", 10, move |id: i64| {
+    let prefix = prefix.clone();
+    async move {
+        if id < 0 {
+            Err(String::from("invalid id"))
+        } else {
+            Ok(format!("{prefix}-{id}"))
+        }
+    }
+})?;
+vm.runtime.link(&module)?;
+```
+
+注册时绑定模块身份。所有导入注册完成后，link 按实际使用的导入核对名称、挂起标记和签名。闭包支持 0 到 8 个自有参数，满足 `FnMut + Send + Sync + 'static`，返回的 Future 及其结果须满足 `Send + 'static`。闭包本身和 Future 的每次 poll 都不能阻塞。用 call_async 驱动入口，普通 call 在启动挂起请求前返回 WouldBlock。业务错误用 Result 返回。fuel 不限制网络等待和宿主分配，超时与大小限制由宿主负责。见 [Plico 异步 HTTP 示例](experiments/plico/UPDATES.md)。
+
 
 同步入口遇到挂起导入会收到 WouldBlock。需要手动提交 RequestId 或观察中间 yield 的宿主使用现有 Task 协议。自动驱动器不处理手工 Pending 请求。挂起导入不能启用输入记录。以上桥接针对寄存器 VM。
 
@@ -68,7 +183,7 @@ pub fn setup(name: str) -> void {
 }
 ```
 
-宿主把 `button::declaration()` 加入源码并调用 `button::grant`。setup 完成后可取出 handler，释放锁，再执行 `handler.call(&mut vm, (1,), 500)`。支持通过 call_async 驱动可挂起闭包。可以用 `let handler = vm.persist(handler)?;` 自动登记并在注销时 drop。若手动管理，每次 GC 都要把 `handler.root()` 加入根集合，例如 `vm.runtime.collect(&[handler.root()])`。仅克隆 Rust 句柄不会自动登记 GC 根。注销事件时释放句柄并停止保留根。跨堆、跨模块或环境被回收后调用会返回 InvalidHandle。回调中不要重入正在执行的 VM。参见[完整测试](crates/tyle/)tests/bindings.rs)。
+宿主把 `button::declaration()` 加入源码并调用 `button::grant`。setup 完成后可取出 handler，释放锁，再执行 `handler.call(&mut vm, (1,), 500)`。支持通过 call_async 驱动可挂起闭包。可以用 `let handler = vm.persist(handler)?;` 自动登记并在注销时 drop。若手动管理，每次 GC 都要把 `handler.root()` 加入根集合，例如 `vm.runtime.collect(&[handler.root()])`。仅克隆 Rust 句柄不会自动登记 GC 根。注销事件时释放句柄并停止保留根。跨堆、跨模块或环境被回收后调用会返回 InvalidHandle。回调中不要重入正在执行的 VM。参见[完整测试](crates/tyle/tests/bindings.rs)。
 
 ## 资源边界
 

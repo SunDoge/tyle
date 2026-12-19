@@ -1,0 +1,37 @@
+#[component]
+fn updates(s: Feed) {
+    column(16) {
+        title(appTitle(), style: .{size: 28, weight: 700, accent: true});
+        card(12) {
+            heading("Release notes");
+            text(s.message, style: .{accent: s.loading});
+            row(10) {
+                submit("Refresh") {
+                    Feed { loading: true, message: "Checking for updates...", ..s }
+                };
+                button("Cancel") { cancel(s) };
+            };
+        };
+        counter();
+    };
+}
+
+fn cancel(s: Feed) -> Feed {
+    if !s.loading { return s; }
+    Feed { loading: false, message: "Cancelled", ..s }
+}
+
+#[component]
+fn counter() {
+    let clicks = state(0);
+    card(12) {
+        heading("Local interaction");
+        row(12) {
+            action("Count") {
+                clicks.set(clicks.get() + 1);
+            };
+            text("Clicks: ${clicks.get()}");
+        };
+        hint("Try clicking while the request is in progress.");
+    };
+}

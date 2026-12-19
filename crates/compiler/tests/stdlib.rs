@@ -58,7 +58,7 @@ fn strings_and_arrays() {
     assert_eq!(
         run(
             r#"fn main()->str{
-        let xs=Array<i64>(3,2,5,1).sort().slice(1,3);
+        let xs=Vec<i64>(3,2,5,1).sort().slice(1,3);
         let m=Map<str,i64>().put("x",3).put("y",5).remove("x");
         "${xs.get(0)} ${xs.contains(3)} ${m.contains_key("x")} ${m.values().get(0)}"
     }"#,
@@ -124,7 +124,7 @@ fn iterator_predicates_stop_before_traps_and_zip_stops_at_shorter_input() {
         let b=(0..3).all(|x| 0 < 1/(x-1));
         let found=(0..10).find(|x|3<x).unwrap_or(0);
         let mut total=0;
-        for (x,y) in xs.iter().zip(Array<i64>(1,2)){total=total+x*y;}
+        for (x,y) in xs.iter().zip(Vec<i64>(1,2)){total=total+x*y;}
         "${a} ${b} ${found} ${total} ${(0..8).take(0).sum()}"
     }"#,
             10000
@@ -138,9 +138,9 @@ fn iterator_predicates_stop_before_traps_and_zip_stops_at_shorter_input() {
 fn json_round_trip_nested_values_and_exact_integers() {
     let src = r#"
         enum Tag { Idle, Count(i64), Pair(i64,bool), Named { count:i64 } }
-        struct Row { name:str, tags:Array<Tag>, extra:Option<i64>, meta:Map<str,u64> }
+        struct Row { name:str, tags:Vec<Tag>, extra:Option<i64>, meta:Map<str,u64> }
         fn main()->str{
-            let row=Row{name:"a\"\n中",tags:Array<Tag>(Tag::Idle,Tag::Count(3),Tag::Pair(4,true),Tag::Named{count:5}),extra:Option<i64>::None,meta:Map<str,u64>().put("x",18446744073709551615)};
+            let row=Row{name:"a\"\n中",tags:Vec<Tag>(Tag::Idle,Tag::Count(3),Tag::Pair(4,true),Tag::Named{count:5}),extra:Option<i64>::None,meta:Map<str,u64>().put("x",18446744073709551615)};
             let text=json::encode(row).unwrap_or("bad");
             let again=json::decode(Row,text).unwrap_or(row);
             if json::decode(Row,text).is_err(){return "failed";}

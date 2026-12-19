@@ -11,7 +11,7 @@ struct Action {
 struct Panel {
     heading: str,
     readout: str,
-    actions: Array<Action>,
+    actions: Vec<Action>,
 }
 
 #[pure]
@@ -41,6 +41,6 @@ pub fn settings(config: str) -> Result<Panel, str> {
     .Ok(Panel {
         heading: "Playback volume",
         readout: readout,
-        actions: Array<Action>(less, more, toggle),
+        actions: Vec<Action>(less, more, toggle),
     })
 }

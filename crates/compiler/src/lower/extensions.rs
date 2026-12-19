@@ -1,6 +1,12 @@
 use super::*;
 impl<'a> Builder<'a> {
     pub(super) fn native(&mut self, n: Native, inputs: Vec<Reg>, s: Span) -> Result<Reg> {
+        if matches!(n, Native::Length)
+            && let [r] = inputs.as_slice()
+            && let Some((_, len)) = self.types.fixed_array(self.regs[*r])
+        {
+            return self.literal(Value::I64(len as i64), s);
+        }
         if self.pure
             && matches!(
                 n,
@@ -9,6 +15,12 @@ impl<'a> Builder<'a> {
                     | Native::Host(..)
                     | Native::Defer(..)
                     | Native::Suspend(..)
+                    | Native::CellNew(_)
+                    | Native::CellGet
+                    | Native::CellSet
+                    | Native::CellPush
+                    | Native::CellInsertUnique
+                    | Native::CellRemoveValue
                     | Native::Intern
             )
         {
@@ -30,7 +42,7 @@ impl<'a> Builder<'a> {
             .and_then(|t| self.types.descriptor(t))
             .map(|d| &d.kind)
         {
-            Some(Kind::Array(t)) => Some(Annotation::plain(*t)),
+            Some(Kind::Array(t) | Kind::Cell(t)) => Some(Annotation::plain(*t)),
             _ => None,
         };
         let regs = args
@@ -72,6 +84,7 @@ impl<'a> Builder<'a> {
                 let ty = self.types.lookup(name).ok_or_else(|| unknown(name, s))?;
                 match self.types.descriptor(ty).map(|d| &d.kind) {
                     Some(Kind::Array(_)) => Native::Array(ty),
+                    Some(Kind::Cell(_)) => Native::CellNew(ty),
                     Some(Kind::Map(..)) => Native::Map(ty),
                     _ => return Err(mismatch(s)),
                 }

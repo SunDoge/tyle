@@ -320,3 +320,192 @@ fn a_host_prelude_shares_identity_with_imported_packages() {
             .is_err()
     );
 }
+
+#[test]
+fn imported_size_aliases_follow_project_target() {
+    use tyle_compiler::{Target, Width};
+    let mut project = Project::with_syntax_cache();
+    for (pointer, hits) in [(Width::W64, 0), (Width::W64, 1), (Width::W32, 0)] {
+        let mut files = Files::default();
+        files.add(
+            "local",
+            "main",
+            r#"import "local/lib"; fn main()->usize{lib::get()}"#,
+        );
+        files.add("local/lib", "lib", "pub fn get()->usize{1usize}");
+        project.set_target(Target { pointer });
+        let m = project.compile("local", &mut files, true).unwrap();
+        assert_eq!(project.syntax_cache_hits(), hits);
+        assert_eq!(
+            m.functions()
+                .iter()
+                .find(|f| &*f.name == "main")
+                .unwrap()
+                .result,
+            pointer.unsigned()
+        );
+    }
+}
+
+#[test]
+fn independent_packages_use_signatures_and_layouts() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/lib"; fn main()->i64{lib::twice(lib::Num{n:21})}"#,
+    );
+    files.add(
+        "local/lib",
+        "num",
+        "pub struct Num {pub n:i64} pub fn twice(x:Num)->i64{x.n*2}",
+    );
+    let mut project = Project::default();
+    let arena = bumpalo::Bump::new();
+    let plan = tyle_compiler::PackagePlan::load(&mut project, &arena, "local", &mut files)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.packages["local"].dependencies().len(), 1);
+    assert_eq!(plan.packages["local"].external_functions().count(), 1);
+    for id in ["local/lib", "local"] {
+        plan.compile(id).unwrap();
+    }
+}
+
+#[test]
+fn package_cache_depends_on_referenced_api_and_transitive_layout() {
+    fn inputs(implementation: &str, fields: &str, unused: &str) -> BTreeMap<String, Vec<u8>> {
+        let mut files = Files::default();
+        files.add(
+            "local",
+            "main",
+            r#"import "local/adapter"; fn main()->i64{adapter::make().n}"#,
+        );
+        files.add(
+            "local/adapter",
+            "api",
+            r#"import "local/data"; pub fn make()->data::Num{data::make()}"#,
+        );
+        files.add(
+            "local/data",
+            "api",
+            &format!(
+                "pub struct Num {{ {fields} }} pub fn make()->Num{{{implementation}}} {unused}"
+            ),
+        );
+        let mut project = Project::default();
+        let arena = bumpalo::Bump::new();
+        let plan = tyle_compiler::PackagePlan::load(&mut project, &arena, "local", &mut files)
+            .unwrap()
+            .unwrap();
+        plan.packages
+            .iter()
+            .map(|(id, unit)| {
+                plan.compile(id).unwrap();
+                (id.clone(), unit.cache_input())
+            })
+            .collect()
+    }
+    let a = inputs("Num{n:42}", "pub n:i64", "");
+    let b = inputs("Num{n:1000}", "pub n:i64", "pub fn unused()->i64{3}");
+    assert_ne!(a["local/data"], b["local/data"]);
+    for id in ["local", "local/adapter"] {
+        assert_eq!(a[id], b[id]);
+    }
+    let c = inputs("Num{n:42,x:true}", "pub n:i64,x:bool", "");
+    for id in ["local", "local/adapter", "local/data"] {
+        assert_ne!(a[id], c[id]);
+    }
+}
+
+#[test]
+fn package_checks_preserve_field_access_and_parameter_types() {
+    for (body, expected) in [
+        ("lib::get(true).n", "E251"),
+        ("lib::get(1).n", "E202"),
+        ("lib::read(.{n:1})", "E251"),
+    ] {
+        let mut files = Files::default();
+        files.add(
+            "local",
+            "main",
+            &format!(r#"import "local/lib"; fn main()->i64{{{body}}}"#),
+        );
+        files.add(
+            "local/lib",
+            "lib",
+            "pub struct Num {n:i64} pub fn get(ok:bool)->Num{Num{n:42}} pub fn read(v:Num)->i64{v.n}",
+        );
+        let mut project = Project::default();
+        let arena = bumpalo::Bump::new();
+        let plan = tyle_compiler::PackagePlan::load(&mut project, &arena, "local", &mut files)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.compile("local").unwrap_err().code, expected);
+    }
+}
+
+#[test]
+fn update_cannot_copy_private_fields_across_packages() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/lib";fn main()->i64{let p=lib::make();let q=lib::Data{n:2,..p};q.n}"#,
+    );
+    files.add(
+        "local/lib",
+        "data",
+        "pub struct Data{pub n:i64,secret:i64} pub fn make()->Data{Data{n:1,secret:42}}",
+    );
+    let err = Project::default()
+        .compile("local", &mut files, true)
+        .unwrap_err();
+    assert_eq!(err.code, "E251");
+    assert!(err.message.contains("secret"), "{err}");
+}
+
+#[test]
+fn imported_defaults_and_derived_eq() {
+    let mut files = Files::default();
+    files.add(
+        "app",
+        "main",
+        r#"import "ui"; fn main()->bool{ui::Prefs{}==ui::prefs()}"#,
+    );
+    files.add("ui","lib","#[derive(Eq)] pub struct Prefs{pub size:i64=16} pub fn prefs(size:i64=16)->Prefs{Prefs{size}}");
+    let module = Project::default().compile("app", &mut files, true).unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    assert_eq!(
+        Vm::new(&module, &mut slots, &mut [Frame::default(); 8]).call("main", &[], 500),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn inferred_structs_and_parameter_defaults_cross_packages() {
+    let mut files = Files::default();
+    files.add(
+        "app",
+        "main",
+        r#"import "ui";fn main()->i64{ui::size()+ui::size(.{x:22})}"#,
+    );
+    files.add(
+        "ui",
+        "lib",
+        "pub struct Size{pub x:i64=1} pub fn size(s:Size=.{x:20})->i64{s.x}",
+    );
+    let mut project = Project::default();
+    let arena = bumpalo::Bump::new();
+    let plan =
+        tyle_compiler::PackagePlan::load(&mut project, &arena, "app", &mut Files(files.0.clone()))
+            .unwrap()
+            .unwrap();
+    plan.compile("app").unwrap();
+    let module = Project::default().compile("app", &mut files, true).unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    assert_eq!(
+        Vm::new(&module, &mut slots, &mut [Frame::default(); 8]).call("main", &[], 500),
+        Ok(Value::I64(42))
+    );
+}

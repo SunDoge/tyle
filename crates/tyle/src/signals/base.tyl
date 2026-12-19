@@ -1,0 +1,11 @@
+opaque RxNode;
+opaque RxEffect;
+struct Signal<T> { key:ptr<RxNode> }
+struct Computed<T> { key:ptr<RxNode>, calculate:fn()->T }
+
+fn batch(body:fn()) {
+    let _=rxBatch(true);
+    body();
+    let _=rxBatch(false);
+    flush_effects();
+}

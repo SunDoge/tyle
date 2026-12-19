@@ -4,7 +4,7 @@ fn positive(x: i64) -> bool { return 0 < x; }
 fn square(x: i64) -> i64 { return x * x; }
 
 fn main() -> i64 {
-    let xs = Array<i64>(-2, 1, 2, 3);
+    let xs = Vec<i64>(-2, 1, 2, 3);
     let mut total = xs.iter()
         .filter(positive)
         .map(square)

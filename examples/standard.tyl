@@ -11,8 +11,8 @@ struct Server {
 }
 
 fn main() -> str {
-    let servers = json::decode(Array<Server>, "[{}, {\"port\": 8080}]");
-    let urls = servers.unwrap_or(Array<Server>()).iter()
+    let servers = json::decode(Vec<Server>, "[{}, {\"port\": 8080}]");
+    let urls = servers.unwrap_or(Vec<Server>()).iter()
         .map(|s| "${s.host}:${s.port}").collect();
     urls.join(", ")
 }

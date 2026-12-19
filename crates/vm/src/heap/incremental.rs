@@ -135,14 +135,17 @@ impl Incremental {
 
 fn edges(data: &Stored<'_>) -> Range<usize> {
     match data {
-        Stored::Values(r) | Stored::Collect(r, _) => r.clone(),
+        // Only homogeneous i64 arrays can acquire these lookup modes. Their
+        // items and the optional bucket table contain no heap references.
+        Stored::Buffer(_, _, buffer::Lookup::Ordered | buffer::Lookup::Hashed) => 0..0,
+        Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => r.clone(),
         _ => 0..0,
     }
 }
 
 // Saturation pins a cell until the next full collection. Never wrap an edge count.
 #[inline]
-fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
+pub(super) fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
     let mut saturated = false;
     for &field in fields {
         if let Value::Ref(h) = field
@@ -206,7 +209,7 @@ impl<'a> Heap<'a> {
                         return self.publish_cell(ty, Stored::Bytes(hole), padding);
                     }
                 }
-                Stored::Values(r) | Stored::Collect(r, _) => {
+                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => {
                     debug_assert_eq!(r.end, self.values.len());
                     if let Some(hole) = gc.take_values(&self.values, r.len()) {
                         self.values.copy_within(r.clone(), hole.start);
@@ -238,13 +241,26 @@ impl<'a> Heap<'a> {
         }
     }
 
+    /// A sweep requested a full trace or left enough holes to require compaction.
+    /// A host with a separate maintenance budget can call Runtime::collect with
+    /// all live roots between invocations. Allocation pressure can still force
+    /// a full collection inside a call even if this currently returns false.
+    pub fn compaction_pending(&self) -> bool {
+        self.incremental.as_ref().is_some_and(|gc| {
+            gc.force_full
+                || gc.holes
+                    >= (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
+        })
+    }
+
     pub(super) fn can_step(&self) -> bool {
         self.incremental.as_ref().is_some_and(|gc| {
-            !gc.force_full
-                && self.live().saturating_add(gc.window(self.live() - self.last_live)) < self.limits.objects
+            !self.compaction_pending()
+                && self
+                    .live()
+                    .saturating_add(gc.window(self.live() - self.last_live))
+                    < self.limits.objects
                 && self.has_headroom()
-                // Bound fragmentation even when exact-size reuse rarely hits.
-                && gc.holes < (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
         })
     }
 
@@ -274,7 +290,19 @@ impl<'a> Heap<'a> {
                 c.marked = true;
             }
         };
-        for w in &self.roots {
+        if let Some(undo) = &self.undo {
+            for &(cell, v) in undo.values() {
+                protect(cell);
+                protect(v);
+            }
+        }
+        // A strong guard outside this window cannot be swept. Still check
+        // generations in protect() because dead registrations can linger.
+        let lo = self.roots.partition_point(|&(i, _)| (i as usize) < start);
+        for (index, w) in &self.roots[lo..] {
+            if *index as usize >= end {
+                break;
+            }
             if let Some(v) = w.upgrade() {
                 protect(*v);
             }
@@ -300,9 +328,9 @@ impl<'a> Heap<'a> {
             remaining -= fields.len();
             let data = c.data.take().unwrap();
             match data {
-                Stored::Values(r) | Stored::Collect(r, _) => {
+                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => {
                     gc.force_full |=
-                        adjust(&mut self.cells, self.owner, &self.values[r.clone()], false);
+                        adjust(&mut self.cells, self.owner, &self.values[fields], false);
                     gc.release_values(&mut self.values, r);
                 }
                 Stored::Bytes(r) => {
@@ -320,6 +348,38 @@ impl<'a> Heap<'a> {
 
     pub(super) fn active_payload(&self) -> usize {
         self.payload() - self.incremental.as_ref().map_or(0, |gc| gc.holes)
+    }
+}
+
+impl Heap<'_> {
+    // Cell<T> uses one traced value. Update both incoming edge counts even
+    // when the new referent is older than its owner.
+    pub(crate) fn write_cell(&mut self, cell: Value, value: Value) -> Result<(), Trap> {
+        let Stored::Values(range) = self.stored(cell)? else {
+            return Err(Trap::InvalidHandle);
+        };
+        if range.len() != 1 {
+            return Err(Trap::InvalidHandle);
+        }
+        let i = range.start;
+        if let (Some(undo), Value::Ref(h)) = (&mut self.undo, cell) {
+            undo.entry(h.bits()).or_insert((cell, self.values[i]));
+        }
+        self.replace_fields(i..i + 1, std::slice::from_ref(&value));
+        Ok(())
+    }
+
+    pub(super) fn replace_fields(&mut self, range: Range<usize>, data: &[Value]) {
+        if let Some(gc) = &mut self.incremental {
+            gc.force_full |= adjust(
+                &mut self.cells,
+                self.owner,
+                &self.values[range.clone()],
+                false,
+            );
+            adjust(&mut self.cells, self.owner, data, true);
+        }
+        self.values[range].copy_from_slice(data);
     }
 }
 

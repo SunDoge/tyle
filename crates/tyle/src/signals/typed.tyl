@@ -1,0 +1,25 @@
+type RxSignal_NAME=Signal<_TYPE>;
+type RxComputed_NAME=Computed<_TYPE>;
+
+fn signal_SUFFIX(initial:_TYPE)->RxSignal_NAME {
+    RxSignal_NAME{key:rxNew_NAME(initial)}
+}
+fn computed_SUFFIX(f:fn()->_TYPE)->RxComputed_NAME {
+    RxComputed_NAME{key:rxDerived(),calculate:f}
+}
+impl RxSignal_NAME {
+    fn get(self)->_TYPE { rxGet_NAME(self.key) }
+    fn set(self,x:_TYPE) {
+        if rxSet_NAME(self.key,x) { flush_effects(); }
+    }
+    fn update(self,f:fn(_TYPE)->_TYPE) { self.set(f(self.get())); }
+}
+impl RxComputed_NAME {
+    fn get(self)->_TYPE {
+        if rxEnter(self.key) {
+            let f=self.calculate;
+            return rxFinish_NAME(self.key,f());
+        }
+        rxGet_NAME(self.key)
+    }
+}

@@ -33,6 +33,6 @@ fn measure<T: Widget>(widget: T) -> i64 {
 
 fn main() -> i64 {
     let button = Button { width: 8 };
-    let widgets = Array<Widget>(button, Label { count: 8 });
+    let widgets = Vec<Widget>(button, Label { count: 8 });
     return render(widgets.get(0)) + render(widgets.get(1)) + measure(button);
 }

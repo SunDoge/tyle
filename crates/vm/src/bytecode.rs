@@ -62,10 +62,15 @@ pub(crate) enum Code {
     Literal,
     Concat,
     Indexed,
+    FixedGet,
     ArrayGet,
     ScalarArray,
     SmallArray,
     IntegerSlice,
+    CellGet,
+    CellSet,
+    ClosureIs,
+    Capture,
     Native,
 }
 #[repr(C)]
@@ -314,6 +319,22 @@ impl Stream {
                     Word(CallOne, at(d), id as u16, at(args[0]))
                 }
                 Op::Call(d, id, _) => Word(Call, at(d), id as u16, 0),
+                Op::Native(d, crate::Native::CellGet, ref args) => {
+                    Word(CellGet, at(d), at(args[0]), types.width(f.regs[d]) as u16)
+                }
+                Op::Native(d, crate::Native::CellSet, ref args) => {
+                    Word(CellSet, at(d), at(args[0]), at(args[1]))
+                }
+                Op::Native(d, crate::Native::ClosureIs(site), ref args)
+                    if site <= u16::MAX as usize =>
+                {
+                    Word(ClosureIs, at(d), at(args[0]), site as u16)
+                }
+                Op::Native(d, crate::Native::Capture(_, index), ref args)
+                    if index <= u16::MAX as usize =>
+                {
+                    Word(Capture, at(d), at(args[0]), index as u16)
+                }
                 Op::Native(d, crate::Native::Literal(..), _) => Word(Literal, at(d), 0, 0),
                 Op::Native(d, crate::Native::Concat, ref args) => {
                     Word(Concat, at(d), at(args[0]), at(args[1]))
@@ -337,6 +358,11 @@ impl Stream {
                 }
                 Op::Native(d, crate::Native::Array(_), ref args) if args.len() <= 4 => {
                     Word(SmallArray, at(d), 0, 0)
+                }
+                Op::Native(d, crate::Native::Get, ref args)
+                    if types.fixed_array(f.regs[args[0]]).is_some() =>
+                {
+                    Word(FixedGet, at(d), at(args[0]), at(args[1]))
                 }
                 Op::Native(d, crate::Native::Get, ref args)
                     if !types.inline(f.regs[d])

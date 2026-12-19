@@ -96,7 +96,7 @@ fn nullable_fields_maps_and_variants() {
         r#"struct U {name:str,n:Option<u8>}
     fn main()->i64{
       let result=try{
-        let users=json::decode(Map<str,Array<U>>,"{\"a\":[{\"name\":\"Ada\"},{\"n\":null,\"name\":\"Tom\"},{\"n\":42,\"name\":\"Li\"}]}")?;
+        let users=json::decode(Map<str,Vec<U>>,"{\"a\":[{\"name\":\"Ada\"},{\"n\":null,\"name\":\"Tom\"},{\"n\":42,\"name\":\"Li\"}]}")?;
         let a=users.get("a");
         let mut sum=0;
         for u in a {sum=sum+match u.n{ Option<u8>::Some(n)=>i64(n),Option<u8>::None=>1 };}
@@ -110,7 +110,7 @@ fn nullable_fields_maps_and_variants() {
         r#"enum Event{Idle,Count(i64),Pair(i64,i64),Point{x:i64,y:Option<i64>}}
     fn main()->i64{
       let r=try{
-        let events=json::decode(Array<Event>,"[\"Idle\",{\"Count\":3},{\"Pair\":[4,5]},{\"Point\":{\"x\":7}}]")?;
+        let events=json::decode(Vec<Event>,"[\"Idle\",{\"Count\":3},{\"Pair\":[4,5]},{\"Point\":{\"x\":7}}]")?;
         let mut n=0;
         for event in events{
           n=n+match event{
@@ -203,7 +203,7 @@ fn propagation_boundaries_and_scopes() {
     );
     check(
         r#"fn main()->i64{
-        let _=try{let _=Result<bool,i64>::Ok(true)?; Array<i64>().get(0)};
+        let _=try{let _=Result<bool,i64>::Ok(true)?; Vec<i64>().get(0)};
         return 1;
     }"#,
         Err(Trap::Bounds),

@@ -1,0 +1,4 @@
+mode,run,nodes,prepare_ms,mount_show_ms,first_redraw_ms,warm_mount_show_ms,warm_mount_build_ms,warm_mount_redraw_ms,show_p50_ms,show_p99_ms,redraw_p50_ms,redraw_p99_ms,redraw_late,interval_p99_ms,interval_late,fps
+template-windowed,0,123,0.216,0.063,22.852,0.092,2.1798,5.3774,0.032,0.085,0.3804,0.8387,0,9.1404,112,132.81
+template-windowed,1,123,0.208,0.058,23.3268,0.091,2.219,5.205,0.029,0.066,0.3801,0.7636,0,9.1743,54,129.09
+template-windowed,2,123,0.247,0.1,29.0209,0.071,1.4675,4.1625,0.074,0.097,0.9441,1.4622,0,9.4068,63,128.05

@@ -1,0 +1,394 @@
+//! Convenience layer for standalone calls. Stateful users can still supply
+//! their own runtime, allocator and workspace through Module and Vm.
+use super::*;
+use std::collections::BTreeMap;
+use vm::{Frame, Slot};
+
+/// Shared by function and trait exports. Rust patterns may use Tyle keywords.
+#[doc(hidden)]
+pub fn export_params(args: &[(&str, String, &str)], method: bool) -> (String, String) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut params = String::new();
+    let mut inputs = String::new();
+    for (i, (label, ty, default)) in args.iter().enumerate() {
+        let mut name = if tyle_compiler::is_identifier(label)
+            && !matches!(*label, "usize" | "isize" | "host_receiver" | "self")
+        {
+            (*label).to_owned()
+        } else {
+            format!("arg{i}")
+        };
+        while !names.insert(name.clone()) {
+            name.push('_');
+        }
+        if method || i > 0 {
+            params.push(',');
+        }
+        params.push_str(&name);
+        params.push(':');
+        params.push_str(ty);
+        params.push_str(default);
+        if method {
+            inputs.push(',');
+            inputs.push_str(&name);
+        }
+    }
+    (params, inputs)
+}
+
+#[derive(Debug, snafu::Snafu)]
+pub enum BindError {
+    #[snafu(transparent)]
+    Compile { source: Diagnostic },
+    #[snafu(transparent)]
+    Link { source: Failure },
+    #[snafu(transparent)]
+    Setup { source: Trap },
+    #[snafu(display("Invalid import name {name:?}"))]
+    InvalidName { name: String },
+    #[snafu(display("Conflicting Rust types named {name}"))]
+    TypeConflict { name: String },
+}
+
+type CheckType = fn(&Registry) -> Result<Type, Trap>;
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Declarations {
+    seen: BTreeMap<String, &'static str>,
+    checks: Vec<CheckType>,
+    text: String,
+    conflict: Option<String>,
+}
+impl Declarations {
+    pub fn add<T: Tyle>(&mut self) {
+        let declaration = T::declaration();
+        if !declaration.is_empty() {
+            let name = T::name();
+            let rust = std::any::type_name::<T>();
+            if let Some(old) = self.seen.insert(name.clone(), rust) {
+                if old != rust {
+                    self.conflict = Some(name);
+                }
+                return;
+            }
+            // Stop cycles before visiting children. T::ty checks the resolved
+            // layout even for a type used only on the entry point.
+            self.checks.push(T::ty);
+            self.text.push_str(&declaration);
+            self.text.push('\n');
+        }
+        T::dependencies(self);
+    }
+}
+
+type Install = dyn Fn(&Module, &mut Runtime) -> Result<(), Trap> + Send + Sync;
+/// A declaration paired with its explicit capability grant.
+pub struct Binding {
+    declaration: String,
+    types: fn(&mut Declarations),
+    install: Box<Install>,
+}
+impl Binding {
+    #[doc(hidden)]
+    pub fn new(
+        declaration: String,
+        types: fn(&mut Declarations),
+        install: impl Fn(&Module, &mut Runtime) -> Result<(), Trap> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            declaration,
+            types,
+            install: Box::new(install),
+        }
+    }
+}
+
+/// Build a typed module without manually concatenating imports or allocating slots.
+#[must_use]
+pub struct Host {
+    types: Declarations,
+    imports: Vec<Binding>,
+    depth: usize,
+    invalid: Option<String>,
+}
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            types: Declarations::default(),
+            imports: vec![],
+            depth: 64,
+            invalid: None,
+        }
+    }
+}
+impl Host {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn stack_depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
+        self
+    }
+    /// Add a type used only by script entry points.
+    pub fn ty<T: Tyle>(mut self) -> Self {
+        self.types.add::<T>();
+        self
+    }
+    /// Include an existing #[tyle::export] function via name::binding(cost).
+    pub fn export(mut self, binding: Binding) -> Self {
+        (binding.types)(&mut self.types);
+        self.imports.push(binding);
+        self
+    }
+    fn import<A: Arguments, R: Tyle>(
+        mut self,
+        name: &str,
+        suspend: bool,
+        install: impl Fn(&Module, &mut Runtime) -> Result<(), Trap> + Send + Sync + 'static,
+    ) -> Self {
+        if name.is_empty()
+            || name.as_bytes()[0].is_ascii_digit()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            self.invalid = Some(name.to_owned());
+            return self;
+        }
+        let marker = if suspend { "#[suspend] " } else { "" };
+        let args = A::names()
+            .iter()
+            .enumerate()
+            .map(|(i, n)| format!("arg{i}:{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.export(Binding::new(
+            format!("{marker}import fn {name}({args})->{};", R::name()),
+            |types| {
+                A::collect_types(types);
+                types.add::<R>();
+            },
+            install,
+        ))
+    }
+    /// Each call receives a clone of the closure. Use Arc to share captured state.
+    pub fn bind<A: Arguments, H: HostFn<A> + Clone>(self, name: &str, cost: u64, host: H) -> Self
+    where
+        H::Output: Tyle,
+    {
+        let key = name.to_owned();
+        self.import::<A, H::Output>(name, false, move |module, runtime| {
+            let params = H::parameters(module.registry())?;
+            let out = H::Output::ty(module.registry())?;
+            runtime.bind_registry(module.registry())?;
+            let module = module.clone();
+            let mut host = host.clone();
+            runtime.grant(&key, &params, out, cost, move |heap, args| {
+                host.start(&module, heap, args)?.write(&module, heap)
+            });
+            Ok(())
+        })
+    }
+    pub fn bind_async<A: Arguments, H: HostFn<A> + Clone>(
+        self,
+        name: &str,
+        cost: u64,
+        host: H,
+    ) -> Self
+    where
+        H::Output: Future + Send + 'static,
+        <H::Output as Future>::Output: Tyle + Send + 'static,
+    {
+        let key = name.to_owned();
+        self.import::<A, <H::Output as Future>::Output>(name, true, move |module, runtime| {
+            module.register_async(runtime, &key, cost, host.clone())
+        })
+    }
+    pub fn compile(self, source: &str) -> Result<Script, BindError> {
+        self.compile_with(&extension::Compiler::default(), source)
+            .map(|(script, _)| script)
+    }
+
+    /// Use registered compiler extensions with the same type and grant checks.
+    pub fn compile_with(
+        self,
+        compiler: &extension::Compiler,
+        source: &str,
+    ) -> Result<(Script, extension::Artifacts), BindError> {
+        let (script, artifacts) = self.build(compiler, source)?;
+        script.runtime()?;
+        Ok((script, artifacts))
+    }
+
+    pub(crate) fn build(
+        self,
+        compiler: &extension::Compiler,
+        source: &str,
+    ) -> Result<(Script, extension::Artifacts), BindError> {
+        if let Some(name) = self.invalid {
+            return Err(BindError::InvalidName { name });
+        }
+        if let Some(name) = self.types.conflict {
+            return Err(BindError::TypeConflict { name });
+        }
+        if self.depth == 0 {
+            return Err(Trap::StackLimit.into());
+        }
+        // Keep diagnostics in the user's original byte coordinates.
+        if source.len() > MAX_BYTES {
+            return Err(Diagnostic {
+                code: "E002",
+                message: "compiler limit exceeded".into(),
+                span: Default::default(),
+            }
+            .into());
+        }
+        let mut input = source.to_owned();
+        if !self.types.text.is_empty() || !self.imports.is_empty() {
+            input.push('\n');
+        }
+        input.push_str(&self.types.text);
+        let mut grants = Vec::new();
+        for binding in self.imports {
+            input.push_str(&binding.declaration);
+            input.push('\n');
+            grants.push(binding.install);
+        }
+        let (verified, artifacts) = compiler.compile(input)?;
+        let module = Module::from_verified(verified);
+        for check in self.types.checks {
+            check(module.registry())?;
+        }
+        let slots = module.slots_for_depth(self.depth).ok_or(Trap::SlotLimit)?;
+        let script = Script {
+            module,
+            grants: grants.into(),
+            slots,
+            depth: self.depth,
+        };
+        Ok((script, artifacts))
+    }
+}
+
+/// Reuses verified code. Each invocation gets an independent heap and stack.
+#[derive(Clone)]
+pub struct Script {
+    module: Module,
+    grants: Arc<[Box<Install>]>,
+    slots: usize,
+    depth: usize,
+}
+fn buffer<T: Default + Clone>(len: usize) -> Result<Vec<T>, Failure> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len)
+        .map_err(|_| failure(Trap::OutOfMemory))?;
+    buf.resize(len, T::default());
+    Ok(buf)
+}
+impl Script {
+    pub fn module(&self) -> &Module {
+        &self.module
+    }
+    pub(crate) fn grants(
+        &self,
+        mut runtime: Runtime<'static>,
+    ) -> Result<Runtime<'static>, Failure> {
+        for install in self.grants.iter() {
+            install(&self.module, &mut runtime).map_err(failure)?;
+        }
+        Ok(runtime)
+    }
+    fn runtime(&self) -> Result<Runtime<'static>, Failure> {
+        let runtime = self.grants(Runtime::default())?;
+        runtime.check_links(&self.module)?;
+        Ok(runtime)
+    }
+    pub(crate) fn stack(&self) -> Result<(Vec<Slot>, Vec<Frame>), Failure> {
+        Ok((buffer(self.slots)?, buffer(self.depth)?))
+    }
+
+    /// Reserve stack storage once, then start independent sessions on it.
+    pub fn workspace(&self) -> Result<Workspace, Failure> {
+        let (slots, frames) = self.stack()?;
+        Ok(Workspace {
+            script: self.clone(),
+            slots,
+            frames,
+        })
+    }
+
+    pub fn call<R: for<'h> Read<'h>>(
+        &self,
+        name: &str,
+        args: impl Arguments,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        let entry = self.module.function::<_, R>(name).map_err(failure)?;
+        let (mut slots, mut frames) = self.stack()?;
+        let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
+        entry.call(&mut vm, args, fuel)
+    }
+
+    pub async fn call_async<R: for<'h> Read<'h>>(
+        &self,
+        name: &str,
+        args: impl Arguments,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        let entry = self.module.function::<_, R>(name).map_err(failure)?;
+        let (mut slots, mut frames) = self.stack()?;
+        let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
+        entry.call_async(&mut vm, args, fuel).await
+    }
+}
+
+/// Reusable slots and frames, sized for one compiled script.
+pub struct Workspace {
+    script: Script,
+    slots: Vec<Slot>,
+    frames: Vec<Frame>,
+}
+
+impl Workspace {
+    /// A new session resets heap and host closures without reallocating the stack.
+    pub fn session(&mut self) -> Result<Session<'_>, Failure> {
+        let module = &self.script.module;
+        let vm = Vm::with_runtime(
+            module,
+            &mut self.slots,
+            &mut self.frames,
+            self.script.runtime()?,
+        );
+        Ok(Session { module, vm })
+    }
+}
+
+/// Calls within a session share a VM. Each still has its own fuel budget.
+pub struct Session<'a> {
+    pub(crate) module: &'a Module,
+    pub(crate) vm: Vm<'a, 'static>,
+}
+impl Session<'_> {
+    pub fn call<R: for<'h> Read<'h>>(
+        &mut self,
+        name: &str,
+        args: impl Arguments,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        self.module
+            .function::<_, R>(name)
+            .map_err(failure)?
+            .call(&mut self.vm, args, fuel)
+    }
+    pub async fn call_async<R: for<'h> Read<'h>>(
+        &mut self,
+        name: &str,
+        args: impl Arguments,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        self.module
+            .function::<_, R>(name)
+            .map_err(failure)?
+            .call_async(&mut self.vm, args, fuel)
+            .await
+    }
+}

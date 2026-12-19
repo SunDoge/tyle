@@ -18,6 +18,12 @@ pub enum Native {
     Close(Type, usize),
     ClosureIs(usize),
     Capture(usize, usize),
+    CellNew(Type),
+    CellGet,
+    CellSet,
+    CellPush,
+    CellInsertUnique,
+    CellRemoveValue,
     Array(Type),
     Map(Type),
     Push,
@@ -83,6 +89,25 @@ impl Native {
                 Kind::Closure { captures, .. } => captures.get(*site)?.get(*index).copied(),
                 _ => None,
             },
+            (CellNew(t), [v]) if matches!(container(types,*t),Some(Kind::Cell(e)) if e==v) => {
+                Some(*t)
+            }
+            (CellGet, [t]) => match container(types, *t)? {
+                Kind::Cell(v) => Some(*v),
+                _ => None,
+            },
+            (CellSet, [t, v]) if matches!(container(types,*t),Some(Kind::Cell(e)) if e==v) => {
+                Some(Bool)
+            }
+            (CellPush | CellInsertUnique | CellRemoveValue, [t, v]) => {
+                let Kind::Cell(array) = container(types, *t)? else {
+                    return None;
+                };
+                let Kind::Array(element) = container(types, *array)? else {
+                    return None;
+                };
+                (element == v && (matches!(self, CellPush) || *v == I64)).then_some(Bool)
+            }
             (Array(t), _) if matches!(container(types,*t),Some(Kind::Array(e)) if args.iter().all(|a|a==e)) => {
                 Some(*t)
             }
@@ -104,6 +129,7 @@ impl Native {
             },
             (Get, [t, k]) => match container(types, *t) {
                 Some(Kind::Array(e)) if *k == I64 => Some(*e),
+                Some(Kind::Struct(_)) if *k == I64 => types.fixed_array(*t).map(|(e, _)| e),
                 Some(Kind::Map(key, v)) if key == k => Some(*v),
                 _ if *t == Bytes && *k == I64 => Some(Type::U8),
                 _ => None,
@@ -508,8 +534,18 @@ impl<'a> Runtime<'a> {
         &mut self,
         types: &Registry,
         t: Type,
-        mut read: impl FnMut(usize, Type) -> Result<Value, Trap>,
+        read: impl FnMut(usize, Type) -> Result<Value, Trap>,
     ) -> Result<Value, Trap> {
+        self.with_inline(types, t, read, |h, data| h.insert_values(t, data))
+    }
+
+    pub(crate) fn with_inline<R>(
+        &mut self,
+        types: &Registry,
+        t: Type,
+        mut read: impl FnMut(usize, Type) -> Result<Value, Trap>,
+        publish: impl FnOnce(&mut Heap<'a>, &[Value]) -> Result<R, Trap>,
+    ) -> Result<R, Trap> {
         let width = types.width(t);
         if !types.inline(t) || !(1..=MAX_WIDTH).contains(&width) {
             return Err(Trap::SignatureMismatch);
@@ -546,7 +582,7 @@ impl<'a> Runtime<'a> {
                 data[at] = value;
             }
         }
-        self.heap.insert_values(t, &data)
+        publish(&mut self.heap, &data)
     }
     pub fn pack(
         &mut self,
@@ -755,20 +791,8 @@ impl<'a> Runtime<'a> {
             TextCases(c) => c.lookup(h.as_bytes(args[0])?)?,
             Literal(t, b) => h.bytes_value(*t, b)?,
             Close(_, site) => h.close(out, *site, args)?,
-            ClosureIs(site) => Value::Bool(match h.get(args[0])? {
-                View::EmptyClosure(tag) => tag == *site,
-                View::Values(env) => env.first() == Some(&Value::I64(*site as i64)),
-                _ => return Err(Trap::InvalidHandle),
-            }),
-            Capture(site, index) => {
-                let View::Values(env) = h.get(args[0])? else {
-                    return Err(Trap::InvalidVariant);
-                };
-                if env.first() != Some(&Value::I64(*site as i64)) {
-                    return Err(Trap::InvalidVariant);
-                }
-                *env.get(1 + index).ok_or(Trap::InvalidVariant)?
-            }
+            ClosureIs(site) => Value::Bool(h.closure_is(args[0], *site)?),
+            Capture(site, index) => h.capture(args[0], *site, *index)?,
             Concat => h.copy_bytes(out, args)?,
             Utf8 => h.byte_view(args[0], Type::Bytes)?,
             FromUtf8(_) => match h.byte_view(args[0], Type::Str) {
@@ -803,7 +827,15 @@ impl<'a> Runtime<'a> {
                 View::Values(v) => v.len(),
                 _ => return Err(Trap::InvalidHandle),
             } as i64),
-            Array(_) | Map(_) => h.insert_values(out, args)?,
+            CellNew(_) | Array(_) | Map(_) => h.insert_values(out, args)?,
+            CellGet => h.read_cell(args[0], fuel)?,
+            CellPush | CellInsertUnique | CellRemoveValue => {
+                Value::Bool(h.edit_array(args[0], args[1], n, fuel)?)
+            }
+            CellSet => {
+                h.write_cell(args[0], args[1])?;
+                Value::Bool(true)
+            }
             Push => h.update(out, args[0], &args[1..], None)?,
             CollectPush => h.collect_push(out, args[0], args[1])?,
             CollectFinish => h.collect_finish(out, args[0])?,
