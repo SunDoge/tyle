@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 #[path = "panel_compile.rs"]
 mod codegen;
 use codegen::{Layout, extract};
+#[path = "panel_rows.rs"]
+mod rows;
+use rows::RowCache;
 type Error = Box<dyn std::error::Error>;
 const UI: &str = r#"
 #[trailing] fn column(plico_gap:i64, #[noescape] plico_body:fn()) {plico_body();}
@@ -23,10 +26,10 @@ const UI: &str = r#"
 #[trailing] fn button(plico_label:str, #[noescape] plico_event:fn()->__State) {let _=plico_event();}
 #[trailing] fn submit(plico_label:str, #[noescape] plico_event:fn()->__State) {let _=plico_event();}
 #[trailing] fn toggle(plico_label:str, plico_checked:bool, #[noescape] plico_event:fn()->__State) {let _=plico_event();}
-fn text(plico_label:str) {}
-fn title(plico_label:str) {}
-fn heading(plico_label:str) {}
-fn hint(plico_label:str) {}
+fn text(plico_label:str, style:TextStyle=.{}) {}
+fn title(plico_label:str, style:TextStyle=.{}) {}
+fn heading(plico_label:str, style:TextStyle=.{}) {}
+fn hint(plico_label:str, style:TextStyle=.{}) {}
 fn code(plico_label:str, plico_size:i64, plico_wrap:bool, plico_numbers:bool) {}
 fn rule() {}
 fn state(initial:i64)->Signal<i64>{signal(initial)}
@@ -38,6 +41,17 @@ fn state_f64(initial:f64)->Signal<f64>{signal_f64(initial)}
 #[trailing] fn on_unmount(#[noescape] plico_hook:fn()){plico_hook();}
 pub fn plicoBatch(open:bool){let _=rxBatch(open); if !open {flush_effects();}}
 "#;
+
+// Zero inherits the face's setting. Bound numeric overrides at render time.
+#[derive(Tyle)]
+struct TextStyle {
+    #[tyle(default = 0)]
+    size: i64,
+    #[tyle(default = 0)]
+    weight: i64,
+    #[tyle(default = false)]
+    accent: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Group {
@@ -57,7 +71,7 @@ enum Face {
 enum Node {
     Group(Group, f32, Vec<Node>),
     Child(String, Span),
-    Label(Face, usize),
+    Label(Face, usize, Option<usize>),
     Code(usize, usize, usize, usize),
     Button(String, bool, Action),
     Toggle(String, usize, Action),
@@ -129,7 +143,9 @@ impl Link<'_> {
                     *gap,
                     self.nodes(children, depth + 1, at, instance, base)?,
                 )),
-                Node::Label(f, i) => out.push(Node::Label(*f, base + i)),
+                Node::Label(f, i, style) => {
+                    out.push(Node::Label(*f, base + i, style.map(|j| base + j)))
+                }
                 Node::Code(a, b, c, d) => {
                     out.push(Node::Code(base + a, base + b, base + c, base + d))
                 }
@@ -189,15 +205,29 @@ fn show(
                     }
                 }
             }
-            Node::Label(face, label) => {
+            Node::Label(face, label, style) => {
                 let t = text(values[*label].text()).key(id);
-                match face {
+                let mut t = match face {
                     Face::Title => t.font_size(26.).weight(700),
                     Face::Heading => t.font_size(16.).weight(600),
                     Face::Hint => t.font_size(13.).color(Color::Muted),
                     Face::Body => t,
+                };
+                if let Some(i) = style {
+                    let Property::Style(x) = &values[*i] else {
+                        unreachable!()
+                    };
+                    if x.size != 0 {
+                        t = t.font_size(x.size.clamp(8, 96) as f32);
+                    }
+                    if x.weight != 0 {
+                        t = t.weight(x.weight.clamp(100, 900) as u16);
+                    }
+                    if x.accent {
+                        t = t.color(Color::Accent);
+                    }
                 }
-                .show(ui);
+                t.show(ui);
             }
             Node::Code(content, size, wrap, numbers) => {
                 let content = values[*content].text();
@@ -259,6 +289,7 @@ fn show(
 }
 
 enum Property {
+    Style(TextStyle),
     Text(String),
     Int(i64),
     Flag(bool),
@@ -283,9 +314,10 @@ struct Instance<S> {
     dispatch: Persistent<Dispatch<S>>,
     reads_host: bool,
 }
-const FUEL: u64 = 500_000;
 pub struct Panel<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> {
     workspace: ReactiveWorkspace,
+    rows: Option<RowCache>,
+    fuel: u64,
     nodes: Vec<Node>,
     values: Vec<Property>,
     pending: Patches,
@@ -316,13 +348,14 @@ impl<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> Panel<S> {
         let input = format!("{source}\n{}", UI.replace("__State", &S::name()));
         let (_, artifacts) = host()
             .ty::<S>()
+            .ty::<TextStyle>()
             .compile_reactive_with(&compiler, &input, 4096)?;
         let mut link = Link {
             modules: &artifacts,
             path: vec![],
             linked: Default::default(),
             functions: String::new(),
-            remaining: 512,
+            remaining: 4096,
             factories: vec![],
             count: 0,
         };
@@ -331,8 +364,13 @@ impl<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> Panel<S> {
         let text = pending.clone();
         let flag = pending.clone();
         let int = pending.clone();
-        let (mut workspace, _) = host()
+        let style = pending.clone();
+        let bindings = host()
             .ty::<S>()
+            .ty::<TextStyle>()
+            .bind("plicoStyle", 1, move |i: i64, x: TextStyle| {
+                style.lock().unwrap().push((i as usize, Property::Style(x)))
+            })
             .bind("plicoText", 1, move |i: i64, x: String| {
                 text.lock().unwrap().push((i as usize, Property::Text(x)))
             })
@@ -341,13 +379,31 @@ impl<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> Panel<S> {
             })
             .bind("plicoInt", 1, move |i: i64, x: i64| {
                 int.lock().unwrap().push((i as usize, Property::Int(x)))
-            })
-            .compile_reactive_with(&compiler, &format!("{input}\n{}", link.functions), 4096)?;
+            });
+        let source = format!("{input}\n{}", link.functions);
+        let limits = tyle::vm::Limits {
+            bytes: 16 << 20,
+            objects: 65536,
+            ..Default::default()
+        };
+        let incremental =
+            !(cfg!(feature = "window-probe") && std::env::var_os("PLICO_FULL_GC").is_some());
+        let (mut workspace, _) = bindings.compile_reactive_with_heap(
+            &compiler,
+            &source,
+            4096,
+            tyle::signals::ReactiveHeap {
+                limits,
+                incremental,
+            },
+        )?;
         let state = workspace.transaction(init)?;
         // Construct the owner first. A failed later mount unwinds the already
         // installed children in reverse order via Drop.
         let mut panel = Self {
             workspace,
+            rows: RowCache::new(&nodes, link.count),
+            fuel: if incremental { 500_000 } else { 50_000_000 },
             nodes,
             values: Vec::with_capacity(link.count),
             pending,
@@ -357,11 +413,12 @@ impl<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> Panel<S> {
             last_updates: link.count,
         };
         for factory in link.factories {
+            panel.workspace.compact_if_pending();
             let dispatch = panel.workspace.transaction(|session| {
                 let handle: Dispatch<S> = session.call(
                     &factory.name,
                     (panel.state.clone(), factory.base as i64),
-                    FUEL,
+                    panel.fuel,
                 )?;
                 session.persist(handle)
             })?;
@@ -397,21 +454,26 @@ impl<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> Panel<S> {
         commit: impl FnOnce(&S, &S) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.last_updates = 0;
+        self.workspace.compact_if_pending();
         let result = self.workspace.transaction(|session| -> Result<S, Error> {
-            session.call::<()>("plicoBatch", (true,), FUEL)?;
+            session.call::<()>("plicoBatch", (true,), self.fuel)?;
             let next = if let Some(a) = action {
-                session.invoke(&self.instances[a.instance].dispatch, (a.id, next), FUEL)?
+                session.invoke(
+                    &self.instances[a.instance].dispatch,
+                    (a.id, next),
+                    self.fuel,
+                )?
             } else {
                 next
             };
             if next != self.state {
                 for item in &self.instances {
                     if item.reads_host {
-                        session.invoke(&item.dispatch, (-1i64, next.clone()), FUEL)?;
+                        session.invoke(&item.dispatch, (-1i64, next.clone()), self.fuel)?;
                     }
                 }
             }
-            session.call::<()>("plicoBatch", (false,), FUEL)?;
+            session.call::<()>("plicoBatch", (false,), self.fuel)?;
             commit(&self.state, &next)?;
             Ok(next)
         });
@@ -422,6 +484,9 @@ impl<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> Panel<S> {
         self.state = result?;
         self.last_updates = patches.len();
         for (i, value) in patches.drain(..) {
+            if let Some(rows) = &mut self.rows {
+                rows.invalidate(i);
+            }
             self.values[i] = value;
         }
         self.error = None;
@@ -433,7 +498,11 @@ impl<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> Panel<S> {
         commit: impl FnOnce(Event, &S, &S) -> Result<(), Error>,
     ) {
         let mut action = None;
-        show(ui, &self.nodes, &self.values, &mut action, &mut 0);
+        if let (Some(cache), [Node::Group(_, gap, rows)]) = (&self.rows, self.nodes.as_slice()) {
+            cache.draw(ui, *gap, rows, &self.values, &mut action);
+        } else {
+            show(ui, &self.nodes, &self.values, &mut action, &mut 0);
+        }
         if let Some((a, event)) = action {
             let had_error = self.error.is_some();
             self.error = self
@@ -453,8 +522,9 @@ impl<S: Tyle + Clone + PartialEq + for<'h> Read<'h>> Panel<S> {
     fn teardown(&mut self) -> Result<(), Error> {
         let mut error = None;
         while let Some(item) = self.instances.pop() {
+            self.workspace.compact_if_pending();
             let result = self.workspace.transaction(|session| {
-                session.invoke(&item.dispatch, (-2i64, self.state.clone()), FUEL)
+                session.invoke(&item.dispatch, (-2i64, self.state.clone()), self.fuel)
             });
             if let Err(e) = result {
                 error.get_or_insert(e);
@@ -490,6 +560,43 @@ mod tests {
     }
     fn compile(source: &str) -> Result<Panel<Counter>, Error> {
         Panel::compile(source, "root", |_| Ok(Counter { value: 2 }))
+    }
+    #[test]
+    #[cfg(feature = "interactive-memo")]
+    fn cached_rows_receive_clicks_and_host_changes() {
+        let source = format!(
+            r#"
+            #[component] fn leaf(s:Counter){{row(2){{text("item ${{s.value}}");}};}}
+            #[component] fn root(s:Counter){{
+                let count = state(0);
+                column(1){{
+                    row(2){{
+                        text("clicks ${{count.get()}}", style:.{{accent:count.get()==1}});
+                        action("Up"){{count.set(count.get()+1);}};
+                    }};
+                    {}
+                }};
+            }}
+        "#,
+            "leaf(s);".repeat(70)
+        );
+        let panel = compile(&source).unwrap();
+        assert!(panel.rows.is_some());
+        let mut ui = TreeTester::with_viewport(Demo(panel), Size::new(600., 400.));
+        ui.source.request_rebuild();
+        ui.frame();
+        for n in 1..=2 {
+            ui.click_button("Up");
+            ui.frame();
+            assert!(ui.has_text(&format!("clicks {n}")));
+            assert_eq!(ui.view().0.last_updates(), 2);
+        }
+        ui.view_mut().0.set_state(Counter { value: 17 }).unwrap();
+        ui.source.request_rebuild();
+        ui.frame();
+        assert!(ui.has_text("item 17"));
+        assert!(!ui.has_text("item 2"));
+        assert!(ui.has_text("clicks 2"));
     }
     #[test]
     fn reused_child_and_host_rebinding() {
@@ -556,13 +663,13 @@ mod tests {
             assert!(compile(source).is_err(), "{source}");
         }
         let mut src = String::from("#[component] fn child0(s:Counter){text(\"leaf\");}");
-        for n in 1..10 {
+        for n in 1..13 {
             let m = n - 1;
             src.push_str(&format!(
                 "\n#[component] fn child{n}(s:Counter){{child{m}(s);child{m}(s);}}"
             ));
         }
-        src.push_str("\n#[component] fn root(s:Counter){child9(s);}");
+        src.push_str("\n#[component] fn root(s:Counter){child12(s);}");
         assert!(
             compile(&src)
                 .err()
@@ -608,6 +715,33 @@ mod tests {
         p.unmount().unwrap();
         let fresh = compile(src).unwrap();
         assert_eq!(fresh.values[0].text(), "local 3");
+    }
+
+    #[test]
+    fn style_tracks_only_its_inputs() {
+        let mut p = compile(
+            r#"#[component] fn root(s:Counter){
+            let active=state_bool(false);
+            text("Current", style:.{size:s.value, accent:active.get()});
+            action("Change"){active.set(true);};
+        }"#,
+        )
+        .unwrap();
+        let Property::Style(style) = &p.values[1] else {
+            panic!()
+        };
+        assert_eq!((style.size, style.weight, style.accent), (2, 0, false));
+        fire(&mut p, 0, 0).unwrap();
+        assert_eq!(p.last_updates(), 1);
+        p.set_state(Counter { value: 17 }).unwrap();
+        assert_eq!(p.last_updates(), 1);
+        let Property::Style(style) = &p.values[1] else {
+            panic!()
+        };
+        assert_eq!((style.size, style.accent), (17, true));
+        assert!(
+            compile(r#"#[component] fn root(s:Counter){text("bad",style:.{size:true});}"#).is_err()
+        );
     }
 
     #[test]
@@ -770,4 +904,11 @@ mod tests {
         assert_eq!(p.values[0].text(), "clicks 1");
         assert_eq!(p.last_updates(), 1);
     }
+}
+
+#[cfg(feature = "window-probe")]
+mod panel_window;
+#[cfg(feature = "window-probe")]
+fn main() -> Result<(), Error> {
+    panel_window::run()
 }

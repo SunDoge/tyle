@@ -288,15 +288,17 @@ impl Script {
     pub fn module(&self) -> &Module {
         &self.module
     }
-    pub(crate) fn grants(&self) -> Result<Runtime<'static>, Failure> {
-        let mut runtime = Runtime::default();
+    pub(crate) fn grants(
+        &self,
+        mut runtime: Runtime<'static>,
+    ) -> Result<Runtime<'static>, Failure> {
         for install in self.grants.iter() {
             install(&self.module, &mut runtime).map_err(failure)?;
         }
         Ok(runtime)
     }
     fn runtime(&self) -> Result<Runtime<'static>, Failure> {
-        let runtime = self.grants()?;
+        let runtime = self.grants(Runtime::default())?;
         runtime.check_links(&self.module)?;
         Ok(runtime)
     }

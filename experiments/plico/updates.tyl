@@ -1,10 +1,10 @@
 #[component]
 fn updates(s: Feed) {
     column(16) {
-        title("Editor updates");
+        title(appTitle(), style: .{size: 28, weight: 700, accent: true});
         card(12) {
             heading("Release notes");
-            text(s.message);
+            text(s.message, style: .{accent: s.loading});
             row(10) {
                 submit("Refresh") {
                     Feed { loading: true, message: "Checking for updates...", ..s }

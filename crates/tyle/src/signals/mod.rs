@@ -101,6 +101,13 @@ pub struct ReactiveWorkspace {
     pool: Arc<Mutex<pool::Pool>>,
 }
 
+/// Resource policy for an isolated reactive workspace.
+#[derive(Clone, Copy, Default)]
+pub struct ReactiveHeap {
+    pub limits: vm::Limits,
+    pub incremental: bool,
+}
+
 impl Host {
     pub fn compile_reactive_with(
         self,
@@ -108,12 +115,32 @@ impl Host {
         source: &str,
         limit: usize,
     ) -> Result<(ReactiveWorkspace, extension::Artifacts), BindError> {
+        self.compile_reactive_with_heap(compiler, source, limit, ReactiveHeap::default())
+    }
+
+    /// Use a fresh, bounded heap for long-lived interactive sessions.
+    pub fn compile_reactive_with_heap(
+        self,
+        compiler: &extension::Compiler,
+        source: &str,
+        limit: usize,
+        heap: ReactiveHeap,
+    ) -> Result<(ReactiveWorkspace, extension::Artifacts), BindError> {
         if source.len() > MAX_BYTES {
             return Err(Trap::HeapLimit.into());
         }
         let (script, artifacts) = self.build(compiler, &with_library(source))?;
         let (mut slots, mut frames) = script.stack()?;
-        let vm = Vm::with_runtime(script.module(), &mut slots, &mut frames, script.grants()?);
+        let mut runtime = Runtime::new(heap.limits);
+        if heap.incremental {
+            runtime.heap.enable_incremental_gc();
+        }
+        let vm = Vm::with_runtime(
+            script.module(),
+            &mut slots,
+            &mut frames,
+            script.grants(runtime)?,
+        );
         let ReactiveVm { vm, pool } = ReactiveVm::new(vm, limit)?;
         let runtime = Some(vm.runtime);
         Ok((
@@ -129,6 +156,16 @@ impl Host {
     }
 }
 impl ReactiveWorkspace {
+    /// Perform pending heap maintenance outside script fuel. All values that
+    /// survive this boundary must be persisted, as for automatic collection.
+    pub fn compact_if_pending(&mut self) {
+        if let Some(runtime) = &mut self.runtime
+            && runtime.heap.compaction_pending()
+        {
+            runtime.collect(&[]);
+        }
+    }
+
     /// Returning Err rolls back Signal subscriptions and Cell writes. The host
     /// must stage any external effects until the last fallible operation.
     pub fn transaction<T, E: From<Failure>>(

@@ -1,66 +1,15 @@
 pub mod panel;
 use panel::{Event, Panel};
 use plico_tree::{RebuildHandle, prelude::*};
-use reqwest::{Client, Url};
+mod feed;
+use feed::{Reply, Source};
 use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Wake, Waker},
-    time::Duration,
 };
-use tyle::{Host, Script, Tyle};
+use tyle::{Host, Tyle};
 type Error = Box<dyn std::error::Error>;
-type Reply = Result<String, String>;
-const LIMIT: usize = 64 * 1024;
-
-async fn download(client: Client, endpoint: Url) -> Reply {
-    let mut response = client.get(endpoint).send().await.map_err(|e| {
-        if e.is_timeout() {
-            "Request timed out"
-        } else {
-            "Connection failed"
-        }
-    })?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status().as_u16()));
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "Response interrupted")? {
-        if chunk.len() > LIMIT - body.len() {
-            return Err("Feed too large".into());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    String::from_utf8(body).map_err(|_| "Invalid UTF-8".into())
-}
-
-#[derive(Clone)]
-struct Source(Script);
-impl Source {
-    fn new(url: &str) -> Result<Self, Error> {
-        let endpoint = Url::parse(url)?;
-        if !matches!(endpoint.scheme(), "http" | "https") {
-            return Err("Expected HTTP(S)".into());
-        }
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(8))
-            .build()?;
-        let script = Host::new()
-            .stack_depth(32)
-            .bind_async("fetch_feed", 100, move || {
-                download(client.clone(), endpoint.clone())
-            })
-            .compile(include_str!("fetch.tyl"))?;
-        script.module().function::<(), Reply>("load")?;
-        Ok(Self(script))
-    }
-    async fn load(self) -> Result<Reply, Error> {
-        Ok(self.0.call_async("load", (), 100_000).await?)
-    }
-}
-
 // Store the task in Plico's mounted state. The waker only schedules a frame,
 // so the VM never crosses threads. Unmounting drops the in-flight request.
 struct Notify(RebuildHandle);
@@ -86,12 +35,17 @@ struct Updates {
 impl Updates {
     fn new(url: &str) -> Result<Self, Error> {
         let source = Source::new(url)?;
-        let panel = Panel::compile(include_str!("updates.tyl"), "updates", |_| {
-            Ok(Feed {
-                loading: true,
-                message: "Checking for updates...".into(),
-            })
-        })?;
+        let panel = Panel::compile_with(
+            include_str!("updates.tyl"),
+            "updates",
+            || Host::new().bind("appTitle", 1, || String::from("Editor updates")),
+            |_| {
+                Ok(Feed {
+                    loading: true,
+                    message: "Checking for updates...".into(),
+                })
+            },
+        )?;
         Ok(Self { panel, source })
     }
 }
@@ -157,8 +111,10 @@ fn main() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feed::LIMIT;
     use plico_renderer::FrameSource;
     use plico_tree::{Size, TreeTester};
+    use std::time::Duration;
     use std::{
         io::{BufRead, BufReader, Write},
         net::{TcpListener, TcpStream},
@@ -231,6 +187,7 @@ mod tests {
         .unwrap();
         let mut ui = TreeTester::with_viewport(app, Size::new(680., 460.));
         let old = request(&mut ui, &server);
+        assert!(ui.has_text("Editor updates"));
         ui.click_button("Cancel");
         ui.frame();
         assert!(ui.has_text("Cancelled"));
@@ -250,7 +207,7 @@ mod tests {
             u.has_text("Version 1.2 · New themes").then_some(())
         });
         assert!(ui.has_text("Clicks: 1"));
-        assert_eq!(ui.view().panel.last_updates(), 1);
+        assert_eq!(ui.view().panel.last_updates(), 2);
         for (status, body, expected) in [
             ("503 Busy", "", "Failed: HTTP 503"),
             ("200 OK", "broken", "Failed: Invalid release data"),

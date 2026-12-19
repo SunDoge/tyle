@@ -431,3 +431,45 @@ fn owned_workspace_keeps_closures_and_rolls_back_multi_call_edits() {
         assert_eq!(n, expected);
     }
 }
+
+#[test]
+fn incremental_workspace_keeps_persisted_values_across_maintenance() {
+    use tyle::{Closure, Host, extension::Compiler, signals::ReactiveHeap};
+    let (mut workspace, _) = Host::new()
+        .bind("step", 1, |n: i64| n + 1)
+        .compile_reactive_with_heap(
+            &Compiler::default(),
+            r#"
+            pub fn mount()->fn()->str {
+                let n=signal(0);
+                [n] || {
+                    n.set(step(n.get()));
+                    "count ${n.get()}"
+                }
+            }
+            "#,
+            8,
+            ReactiveHeap {
+                limits: tyle::vm::Limits {
+                    bytes: 512 << 10,
+                    objects: 2048,
+                    ..Default::default()
+                },
+                incremental: true,
+            },
+        )
+        .unwrap();
+    let handle = workspace
+        .transaction(|s| {
+            let f: Closure<(), String> = s.call("mount", (), 10_000)?;
+            s.persist(f)
+        })
+        .unwrap();
+    for i in 1..=5000 {
+        workspace.compact_if_pending();
+        let text = workspace
+            .transaction(|s| s.invoke(&handle, (), 500_000))
+            .unwrap();
+        assert_eq!(text, format!("count {i}"));
+    }
+}

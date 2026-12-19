@@ -1,0 +1,81 @@
+--- a/crates/plico-tree/src/tree.rs
++++ b/crates/plico-tree/src/tree.rs
+@@ -578,6 +578,23 @@
+         }
+     }
+
++    // Events queue responses in retained widgets. Let the next declaration
++    // drain them even when the model dependency itself has not changed.
++    fn invalidate_event_path(&mut self, id: NodeId) {
++        let mut parent = self.pod(id).parent;
++        while let Some(id) = parent {
++            let pod = self.pod_mut(id);
++            if let Some(scope) = pod
++                .widget
++                .as_deref_mut()
++                .and_then(|widget| widget.as_any_mut().downcast_mut::<PassThroughWidget>())
++            {
++                scope.dep = None;
++            }
++            parent = pod.parent;
++        }
++    }
++
+     /// Propagate dirty flags upward so unchanged sibling subtrees stay cached.
+     pub(crate) fn mark_dirty(&mut self, id: NodeId, mut flags: DirtyFlags) {
+         if flags.contains(DirtyFlags::PLACEMENT) {
+@@ -1768,6 +1785,9 @@
+         if let Some(route) = route {
+             route.remaining = route.remaining.map(|delta| delta * scale);
+         }
++        if result.request_rebuild {
++            self.invalidate_event_path(id);
++        }
+         if result.request_rebuild
+             && crate::widgets::TextWidget::is_inline_event_target(widget.as_ref())
+         {
+@@ -3438,7 +3458,10 @@
+                 .as_deref_mut()
+                 .expect("mounted widget"),
+         );
+-        self.needs_rebuild |= result.request_rebuild;
++        if result.request_rebuild {
++            self.inner.invalidate_event_path(id);
++            self.needs_rebuild = true;
++        }
+         let mut dirty = DirtyFlags::empty();
+         if result.request_paint {
+             dirty.insert(DirtyFlags::PAINT);
+--- a/crates/plico-tree/tests/closed_loop.rs
++++ b/crates/plico-tree/tests/closed_loop.rs
+@@ -1033,3 +1033,30 @@
+     tree.paint(&mut plico_renderer::Scene::new(), &mut context, viewport);
+     assert_eq!(context.take_text_stats().explicit, 1);
+ }
++
++#[test]
++fn memo_activation_reaches_nested_button_without_rebuilding_siblings() {
++    let mut tree = Tree::new();
++    let mut clicks = 0;
++    let mut siblings = 0;
++    let draw = |tree: &mut Tree, clicks: &mut usize, siblings: &mut usize| {
++        tree.declare(|ui| {
++            ui.memo((), |ui| {
++                ui.memo((), |ui| {
++                    if button("Run").show(ui).clicked() {
++                        *clicks += 1;
++                    }
++                });
++            });
++            ui.memo((), |_| *siblings += 1);
++        });
++    };
++    draw(&mut tree, &mut clicks, &mut siblings);
++    let id = tree
++        .find_widget::<ButtonWidget>(|b| b.label == "Run")
++        .unwrap();
++    assert!(tree.activate(id));
++    draw(&mut tree, &mut clicks, &mut siblings);
++    draw(&mut tree, &mut clicks, &mut siblings);
++    assert_eq!((clicks, siblings), (1, 1));
++}

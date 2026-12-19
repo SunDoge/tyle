@@ -28,6 +28,14 @@ impl Dependencies {
                 self.inspect(b, arg);
             }
             E::Neg(x) | E::Not(_, x) | E::NamedArg(_, x) => self.inspect(x, arg),
+            E::Record(fields, base) => {
+                for (_, value) in fields {
+                    self.inspect(value, arg);
+                }
+                if let Some(value) = base {
+                    self.inspect(value, arg);
+                }
+            }
             E::Call(_, args) => {
                 for a in args {
                     self.inspect(a, arg)
@@ -159,14 +167,34 @@ impl Extract<'_> {
                 }
             }
             E::Call(name, args) => match (*name, args.as_slice()) {
-                ("text" | "title" | "heading" | "hint", [label]) => {
+                ("text" | "title" | "heading" | "hint", [label, rest @ ..]) if rest.len() <= 1 => {
+                    let label = match &label.kind {
+                        E::NamedArg(n, x) if n.text == "plico_label" => x,
+                        E::NamedArg(..) => {
+                            return Err(invalid(label.span, "expected text before style"));
+                        }
+                        _ => label,
+                    };
+                    let label = self.bind(label, "Text")?;
+                    let style = rest
+                        .first()
+                        .map(|arg| {
+                            self.bind(
+                                match &arg.kind {
+                                    E::NamedArg(_, x) => x,
+                                    _ => arg,
+                                },
+                                "Style",
+                            )
+                        })
+                        .transpose()?;
                     let face = match *name {
                         "title" => Face::Title,
                         "heading" => Face::Heading,
                         "hint" => Face::Hint,
                         _ => Face::Body,
                     };
-                    Ok(Node::Label(face, self.bind(label, "Text")?))
+                    Ok(Node::Label(face, label, style))
                 }
                 ("code", [label, size, wrap, numbers]) => Ok(Node::Code(
                     self.bind(label, "Text")?,
