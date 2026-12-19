@@ -131,7 +131,7 @@ fn worker_can_spawn_after_root_returns() {
 fn bounded_stacks() {
     let m = compile(
         b"
-        fn recurse(n:i64)->void{yield;recurse(n+1);}
+        fn recurse(n:i64)->void{yield;recurse(n+1);yield;}
         fn main()->i64{task recurse(0);return 9;}
     ",
     )

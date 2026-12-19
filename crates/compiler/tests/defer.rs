@@ -291,7 +291,7 @@ fn stack_exhaustion_and_recording() {
     exercise(
         r#"
         import fn release(id:i64);
-        fn recurse(){recurse();}
+        fn recurse(){recurse();release(2);}
         fn main(){defer release(1);recurse();}
     "#,
         |vm, events| {
@@ -306,6 +306,22 @@ fn stack_exhaustion_and_recording() {
                 Trap::PermissionDenied
             );
             assert_eq!(*events.lock().unwrap(), [1]);
+        },
+    );
+}
+
+#[test]
+fn recursive_return_keeps_pending_cleanup() {
+    exercise(
+        "import fn release(id:i64);
+        fn run(n:i64)->i64 {
+            defer release(n);
+            if n == 0 {return 7;}
+            return run(n-1);
+        }",
+        |vm, events| {
+            assert_eq!(vm.call("run", &[Value::I64(3)], 1000), Ok(Value::I64(7)));
+            assert_eq!(*events.lock().unwrap(), [0, 1, 2, 3]);
         },
     );
 }

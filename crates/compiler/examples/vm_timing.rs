@@ -6,6 +6,16 @@ fn main() {
     let compact = std::env::args().any(|a| a == "--compact-ir");
     for (name, src, answer) in [
         (
+            "tail_sum",
+            "fn sum(n:i64,a:i64)->i64{if n<1{return a;}sum(n-1,a+n)} fn main()->i64{sum(100000,0)}",
+            5_000_050_000,
+        ),
+        (
+            "while_sum",
+            "fn main()->i64{let mut n=100000;let mut a=0;while 0<n{a=a+n;n=n-1;}a}",
+            5_000_050_000,
+        ),
+        (
             "leaf",
             "fn inc(x:i64)->i64{x+1} fn main()->i64{let mut x=0;while x<20000{x=inc(x);}x}",
             20000,

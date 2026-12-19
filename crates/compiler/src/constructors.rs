@@ -396,21 +396,5 @@ pub(super) fn optimize(module: VerifiedModule) -> VerifiedModule {
         .iter()
         .map(|f| rewrite(module.registry(), fs, f, &mut work))
         .collect();
-    if patches.iter().all(Option::is_none) {
-        return module;
-    }
-    let functions = patches
-        .into_iter()
-        .zip(fs)
-        .map(|(patch, f)| {
-            patch.unwrap_or_else(|| Function {
-                name: f.name.clone(),
-                params: f.params,
-                result: f.result,
-                regs: f.regs.clone(),
-                code: f.code.clone(),
-            })
-        })
-        .collect();
-    module.try_rewrite(functions)
+    apply_patches(module, patches)
 }
