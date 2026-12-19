@@ -66,7 +66,7 @@ pub fn counter(revision: i64) -> i64 {
 ```sh
 export WAYLAND_DISPLAY=tyle-window-test
 D=experiments/plico
-probe=$(bash "$D/build_templates.sh" /path/to/plico)
+probe=$(bash "$D/build.sh" templates /path/to/plico)
 records=$(mktemp -d)
 bash "$D/run_templates.sh" "$probe" "$records/runs" --component > "$records/summary.csv"
 python3 "$D/template_stats.py" "$records/runs" --component

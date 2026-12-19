@@ -45,7 +45,7 @@ Linux x86_64、Core Ultra 9 285K、Intel ARL 核显、Vulkan Mailbox、Rust rele
 ```sh
 export WAYLAND_DISPLAY=tyle-window-test
 D=experiments/plico
-probe=$(bash "$D/build_templates.sh" /path/to/plico)
+probe=$(bash "$D/build.sh" templates /path/to/plico)
 records=$(mktemp -d)
 bash "$D/run_templates.sh" "$probe" "$records/runs" > "$records/summary.csv"
 python3 "$D/template_stats.py" "$records/runs"

@@ -12,7 +12,7 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory experiments/plico/feed
 
 ```sh
 export PLICO_TARGET_DIR="$PWD/target/plico-updates"
-app=$(bash experiments/plico/build_updates.sh "$HOME/code/projects/plico")
+app=$(bash experiments/plico/build.sh updates "$HOME/code/projects/plico")
 "$app" http://127.0.0.1:8765/latest.json
 ```
 

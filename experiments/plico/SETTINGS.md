@@ -2,12 +2,12 @@
 
 ![Plico 实际窗口截图](settings.png)
 
-在 Tyle 仓库根目录运行。把第一个参数换成本地 Plico 源码目录。构建脚本在临时 Cargo 工作区运行测试并编译桌面程序。运行窗口需要图形会话。
+在 Tyle 仓库根目录运行。把第二个参数换成本地 Plico 源码目录。构建脚本在临时 Cargo 工作区运行测试并编译桌面程序。运行窗口需要图形会话。
 
 ```sh
 D=experiments/plico
 export PLICO_TARGET_DIR="$PWD/target/plico-settings"
-app=$(bash "$D/build_settings.sh" "$HOME/code/projects/plico")
+app=$(bash "$D/build.sh" settings "$HOME/code/projects/plico")
 "$app" "$D/editor_settings.tyl" /tmp/tyle-editor-settings.json
 ```
 
