@@ -1,4 +1,5 @@
 pub mod extension;
+mod tail_recursion;
 mod target;
 pub use target::{Target, Width};
 mod constants;
@@ -148,6 +149,29 @@ fn finish_with(
     }
     let module = literals::fold(pure::fold(&functions, module)?)?;
     let module = constructors::optimize(module);
+    let module = tail_recursion::optimize(module);
     inspect(&functions, &module)?;
     Ok((module, state))
+}
+
+/// Share the unchanged module when no site matches or verification exceeds a limit.
+fn apply_patches(module: VerifiedModule, patches: Vec<Option<Function>>) -> VerifiedModule {
+    let fs = module.functions();
+    if patches.iter().all(Option::is_none) {
+        return module;
+    }
+    let functions = patches
+        .into_iter()
+        .zip(fs)
+        .map(|(patch, f)| {
+            patch.unwrap_or_else(|| Function {
+                name: f.name.clone(),
+                params: f.params,
+                result: f.result,
+                regs: f.regs.clone(),
+                code: f.code.clone(),
+            })
+        })
+        .collect();
+    module.try_rewrite(functions)
 }

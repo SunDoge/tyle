@@ -101,14 +101,14 @@ fn checked_math_and_order() {
 fn budgets_and_reuse() {
     let m = compile(
         b"
- fn recurse(x:i64)->i64{return recurse(x);}
+ fn recurse(x:i64)->i64{return 1+recurse(x);}
  fn id(x:i64)->i64{return x;}
  fn once(x:i64)->type{return type_of(id(x));}
  ",
     )
     .unwrap();
     assert_eq!(m.slots_for_depth(usize::MAX), None);
-    let mut slots = [Slot::default(); 4];
+    let mut slots = vec![Slot::default(); m.slots_for_depth(2).unwrap()];
     let mut frames = [Frame::default(); 2];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
     let arg = [Value::I64(9)];

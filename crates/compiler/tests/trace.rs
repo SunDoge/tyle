@@ -1,7 +1,7 @@
 use tyle_vm::*;
 #[test]
 fn trace_before_cleanup_and_reuse() {
-    let src = "fn main()->i64{f(3)} fn f(x:i64)->i64{if x<1{return 1/0;} f(x-1)} fn ok()->i64{1}";
+    let src = "fn main()->i64{f(3)} fn f(x:i64)->i64{if x<1{return 1/0;} f(x-1)+1} fn ok()->i64{1}";
     let m = tyle_compiler::compile(src.as_bytes()).unwrap();
     let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
@@ -28,4 +28,21 @@ fn trace_before_cleanup_and_reuse() {
         assert!(vm.trace().is_empty());
         assert!(!vm.trace_truncated());
     }
+}
+
+#[test]
+fn tail_recursion_keeps_caller_and_trap_location() {
+    let src = "fn main()->i64{f(500)} fn f(x:i64)->i64{if x<1{return 1/0;} f(x-1)}";
+    let m = tyle_compiler::compile(src.as_bytes()).unwrap();
+    let mut slots = vec![Slot::default(); m.slots_for_depth(2).unwrap()];
+    let mut frames = [Frame::default(); 2];
+    let mut trace = [TraceFrame::default(); 2];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    vm.set_trace_buffer(&mut trace);
+    let e = vm.call("main", &[], 10000).unwrap_err();
+    assert_eq!(e.trap, Trap::DivisionByZero);
+    assert_eq!(vm.trace().len(), 2);
+    assert_eq!(vm.trace()[0].span, e.span);
+    assert_eq!(vm.trace()[1].span.start, src.find("f(500)").unwrap());
+    assert!(!vm.trace_truncated());
 }

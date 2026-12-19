@@ -519,3 +519,23 @@ fn sibling_requests_share_one_parked_stack_scan() {
     // Only the two extra request records are charged on each collection.
     assert_eq!(a.stack_scan_units + 2 * a.collections, b.stack_scan_units);
 }
+
+#[test]
+fn select_targets_after_tail_call() {
+    with_vm(
+        "fn run(n:i64)->i64{
+            if 0<n { return run(n-1); }
+            select {x=fetch(42)=>x,else=>0}
+        }",
+        |vm| {
+            vm.runtime
+                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, args, _| {
+                    Ok(HostResult::Ready(args[0]))
+                });
+            assert_eq!(
+                vm.task("run", &[Value::I64(500)], 20000).next(),
+                Some(Ok(Step::Returned(Value::I64(42))))
+            );
+        },
+    );
+}
