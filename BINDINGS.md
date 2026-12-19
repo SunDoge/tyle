@@ -7,16 +7,34 @@
 ```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bias = 2_i64;
-    let script = tyle::Host::new()
+    let mut script = tyle::Host::new()
         .bind("adjust", 10, move |n: i64| n.saturating_add(bias))
-        .compile("pub fn run(n:i64)->i64 { adjust(n) }")?;
-    let answer: i64 = script.call("run", (40_i64,), 1_000)?;
+        .fuel(1_000)
+        .load("pub fn run(n:i64)->i64 { adjust(n) }")?;
+    let answer: i64 = script.call("run", (40_i64,))?;
     assert_eq!(answer, 42);
     Ok(())
 }
 ```
 
 10 是每次进入 adjust 前扣除的 fuel，1,000 是此次脚本调用的总预算。宿主函数处理脚本提供的数值时也应考虑溢出。运行 `cargo run -q -p tyle --example bindings` 可查看[完整 Rust 示例](crates/tyle/examples/bindings.rs)与[脚本](examples/bindings.tyl)，输出 42。
+
+加载单文件时把 `load(source)` 换成 `load_file(path)`。宿主只读取一个有大小限制的 UTF-8 文件，脚本没有文件权限。两者都返回 Workspace，自动分配并复用栈，`stack_bytes()` 返回槽和帧占用的字节数。只有 `pub fn` 可以作为绑定入口。
+
+`load` 和 `load_file` 自动压缩验证后的 IR。需要直接检查或改写 IR 时，可用 `Host::compile` 保留普通表示。底层压缩与指令格式可以独立选择，见[运行时设计](RUNTIME.md)。
+
+```rust
+let mut app = tyle::Host::new()
+    .stack_depth(64)
+    .task_limit(8)
+    .fuel(1_000_000)
+    .heap_limits(tyle::vm::Limits { bytes: 4 << 20, ..Default::default() })
+    .gc_step_limit(512)
+    .load_file("settings.tyl")?;
+let title: String = app.call("title", ())?;
+```
+
+以上是默认值。任务数包含入口，取值 1 到 32，任务共享栈和本次 fuel。堆上限独立于栈、编译器、宿主分配和进程总内存。Workspace 的 `call` 和 `call_async` 每次建立独立堆与授权。频繁调用时用 `let mut session = app.session()?` 共享堆和闭包，调用 `session.call("title", (), 100_000)?` 时显式指定本次预算。可通过 `session.set_profiling(true)` 和 `session.profile()` 查看会话累计数据。
 
 - `bind` 和 `bind_async` 从函数签名生成导入。脚本里省略对应的 import。支持 0 至 8 个自有参数，闭包需要 Clone、Send、Sync 和静态生命周期。异步调用由宿主执行器驱动。
 - `#[derive(tyle::Tyle)]` 生成的结构体和枚举会按签名自动收集，包含嵌套字段和容器元素。同名冲突、递归派生、未授权调用在编译或链接时返回 BindError。仅脚本入口使用的自定义类型用 `.ty::<Prefs>()` 加入。声明追加到源码之后，用户代码的字节位置保持不变。

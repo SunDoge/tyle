@@ -406,8 +406,12 @@ impl Heap<'_> {
     }
 
     fn copy_range(&mut self, v: Value, r: Range<usize>) -> Result<Value, Trap> {
+        let bytes = self.as_bytes(v)?;
+        if r == (0..bytes.len()) {
+            return Ok(v);
+        }
+        bytes.get(r.clone()).ok_or(Trap::Bounds)?;
         self.prepare_cell()?;
-        self.as_bytes(v)?.get(r.clone()).ok_or(Trap::Bounds)?;
         if let Some((dest, padding)) = self.reuse_bytes(r.len()) {
             self.write_bytes(v, Some(r), dest.start);
             return Ok(self.publish_cell(v.ty(), Stored::Bytes(dest), padding));
@@ -470,19 +474,27 @@ impl Heap<'_> {
         }
         let start = self.values.len();
         let mut at = 0;
+        let mut parts = arrayvec::ArrayVec::<Value, 8>::new();
+        let len = self.as_bytes(v)?.len();
         loop {
             let next = self.next_separator(v, at, sep)?;
-            let end = next.unwrap_or(self.as_bytes(v)?.len());
-            let part = self.copy_range(v, at..end)?;
-            let room = self.limits.bytes.saturating_sub(self.reserved());
-            reserve_tail(
-                &mut self.values,
-                1,
-                self.limits.storage,
-                room,
-                &mut self.profile,
-            )?;
-            self.values.push(part);
+            let end = next.unwrap_or(len);
+            parts.push(self.copy_range(v, at..end)?);
+            if next.is_none() && self.values.len() == start {
+                return self.insert_values(out, &parts);
+            }
+            if parts.is_full() || next.is_none() {
+                let room = self.remaining()?;
+                reserve_tail(
+                    &mut self.values,
+                    parts.len(),
+                    self.limits.storage,
+                    room,
+                    &mut self.profile,
+                )?;
+                self.values.extend_from_slice(&parts);
+                parts.clear();
+            }
             if next.is_none() {
                 break;
             }
@@ -494,10 +506,13 @@ impl Heap<'_> {
 
     fn next_separator(&self, v: Value, start: usize, sep: Value) -> Result<Option<usize>, Trap> {
         let pattern = self.as_bytes(sep)?;
-        Ok(self.as_bytes(v)?[start..]
-            .windows(pattern.len())
-            .position(|s| s == pattern)
-            .map(|i| i + start))
+        let rest = &self.as_bytes(v)?[start..];
+        let pos = if let [byte] = pattern {
+            rest.iter().position(|b| b == byte)
+        } else {
+            rest.windows(pattern.len()).position(|s| s == pattern)
+        };
+        Ok(pos.map(|i| i + start))
     }
 
     fn text_operation(
@@ -616,7 +631,7 @@ impl Heap<'_> {
                         (src.len() / 2).saturating_mul(self.as_bytes(key)?.len()),
                     )?;
                 }
-                let pos = crate::native::find(self, &self.values[src.clone()], key)?;
+                let pos = self.map_find(v, key)?;
                 match op {
                     ContainsKey => return Ok(Value::Bool(pos.is_some())),
                     Entry(_) => {
@@ -652,6 +667,9 @@ impl Heap<'_> {
                 let r = index(args[1])?..index(args[2])?;
                 if r.start > r.end || r.end > src.len() {
                     return Err(Trap::Bounds);
+                }
+                if r == (0..src.len()) {
+                    return Ok(v);
                 }
                 src = src.start + r.start..src.start + r.end;
             }
@@ -690,8 +708,12 @@ impl Heap<'_> {
             self.values.extend_from_within(src.start..r.start);
             self.values.extend_from_within(r.end..src.end);
         } else {
-            for i in src.step_by(stride) {
-                self.values.push(self.values[i]);
+            if stride == 1 {
+                self.values.extend_from_within(src);
+            } else {
+                for i in src.step_by(stride) {
+                    self.values.push(self.values[i]);
+                }
             }
         }
         let slice = &mut self.values[dest.clone()];

@@ -60,6 +60,7 @@ impl<'a> Builder<'a> {
         }
         for i in &fragment.code {
             let extra = match &i.op {
+                Op::Select(cases, _) => cases.iter().map(|c| c.args.len() + 1).sum(),
                 Op::Native(_, Native::Literal(_, b), _) => b.len(),
                 Op::Call(_, _, a) | Op::Native(_, _, a) | Op::Pack(_, _, a) => a.len(),
                 _ => 0,
@@ -68,6 +69,14 @@ impl<'a> Builder<'a> {
         }
         let base = self.code.len();
         self.code.extend(fragment.code.iter().cloned().map(|mut i| {
+            if let Op::Select(cases, fallback) = &mut i.op {
+                for case in cases {
+                    case.target += base;
+                }
+                if let Some(p) = fallback {
+                    *p += base;
+                }
+            }
             if let Op::Jump(p) | Op::JumpIfFalse(_, p) = &mut i.op {
                 *p += base;
             }
@@ -133,6 +142,7 @@ impl<'a> Builder<'a> {
             locals.insert(
                 t.text,
                 Binding {
+                    handle: None,
                     reg: copy,
                     mutable: false,
                     constant: None,

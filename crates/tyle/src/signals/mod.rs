@@ -102,10 +102,19 @@ pub struct ReactiveWorkspace {
 }
 
 /// Resource policy for an isolated reactive workspace.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct ReactiveHeap {
     pub limits: vm::Limits,
     pub incremental: bool,
+}
+
+impl Default for ReactiveHeap {
+    fn default() -> Self {
+        Self {
+            limits: vm::Limits::default(),
+            incremental: true,
+        }
+    }
 }
 
 impl Host {
@@ -115,7 +124,11 @@ impl Host {
         source: &str,
         limit: usize,
     ) -> Result<(ReactiveWorkspace, extension::Artifacts), BindError> {
-        self.compile_reactive_with_heap(compiler, source, limit, ReactiveHeap::default())
+        let heap = ReactiveHeap {
+            limits: self.limits,
+            ..ReactiveHeap::default()
+        };
+        self.compile_reactive_with_heap(compiler, source, limit, heap)
     }
 
     /// Use a fresh, bounded heap for long-lived interactive sessions.
@@ -132,8 +145,8 @@ impl Host {
         let (script, artifacts) = self.build(compiler, &with_library(source))?;
         let (mut slots, mut frames) = script.stack()?;
         let mut runtime = Runtime::new(heap.limits);
-        if heap.incremental {
-            runtime.heap.enable_incremental_gc();
+        if !heap.incremental {
+            runtime.heap.disable_incremental_gc();
         }
         let vm = Vm::with_runtime(
             script.module(),
@@ -179,7 +192,6 @@ impl ReactiveWorkspace {
             .ok_or_else(|| failure(Trap::HostError))?;
         let mut vm = Vm::with_runtime(module, &mut self.slots, &mut self.frames, runtime);
         vm.set_task_limit(1).map_err(failure)?;
-        vm.set_auto_gc(true);
         vm.runtime.heap.begin_cell_edits().map_err(failure)?;
         let mut session = Session { module, vm };
         let result = run(&mut session);

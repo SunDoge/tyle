@@ -10,6 +10,7 @@ mod loops;
 mod validation;
 use loops::{LoopEdges, LoopMode};
 mod patterns;
+mod select;
 mod trailing;
 mod try_block;
 mod typing;
@@ -20,9 +21,15 @@ use std::collections::BTreeMap;
 type Signatures<'a> = BTreeMap<&'a str, (usize, &'a Decl<'a>)>;
 #[derive(Clone, Copy)]
 struct Binding {
+    handle: Option<Annotation>,
     reg: Reg,
     mutable: bool,
     constant: Option<usize>,
+}
+#[derive(Clone, Copy)]
+enum Cleanup {
+    Defer(Reg),
+    Cancel(Reg),
 }
 struct Builder<'a> {
     closures: &'a mut closures::State,
@@ -35,7 +42,7 @@ struct Builder<'a> {
     uses_blocks: bool,
     inline_result: Option<Reg>,
     receiver_pair: Option<Reg>,
-    defers: Vec<Reg>,
+    defers: Vec<Cleanup>,
     loops: Vec<LoopEdges<'a>>,
     tries: Vec<try_block::Boundary>,
     effects: Effects,
@@ -372,6 +379,7 @@ impl<'a> Builder<'a> {
             .insert(
                 t.text,
                 Binding {
+                    handle: None,
                     reg,
                     mutable,
                     constant: None,
@@ -397,7 +405,10 @@ impl<'a> Builder<'a> {
     }
     fn emit(&mut self, op: Op, span: Span) -> usize {
         match &op {
-            Op::Yield(_) | Op::Spawn(..) | Op::Native(_, Native::Suspend(..), _) => {
+            Op::Select(..)
+            | Op::Yield(_)
+            | Op::Spawn(..)
+            | Op::Native(_, Native::Suspend(..) | Native::Start(..), _) => {
                 self.effects.direct = Some(span);
                 if self.inline_depth > 0 || self.initializer.is_some() {
                     self.effects.forbidden = Some(span);
@@ -569,6 +580,18 @@ impl<'a> Builder<'a> {
                 return self.pack(ty, *v, *shape, fields, None, s);
             }
             Construct(..) => return Err(diag("E215", "pattern outside match", s)),
+            Select(arms) => {
+                if let Some(value) = self.select(arms, expected, s)? {
+                    return Ok(value);
+                }
+                // All arms exited. The enclosing expression is unreachable, but
+                // still needs a typed register for structural verification.
+                let hint =
+                    expected.ok_or_else(|| diag("E259", "select has no value-producing arm", s))?;
+                let r = self.reg(hint.ty, s)?;
+                self.known[r] = hint.exact;
+                return Ok(r);
+            }
             Match(subject, arms) => return self.match_expr(subject, arms, expected, s),
             Name(n) => {
                 if self.lookup(n).is_none()
@@ -591,6 +614,9 @@ impl<'a> Builder<'a> {
                         unknown(n, s)
                     }
                 })?;
+                if binding.handle.is_some() {
+                    return Err(diag("E259", "task handles can only be used in select", s));
+                }
                 // Later operands may execute a block that mutates this capture.
                 if self.uses_blocks && binding.mutable {
                     let r = self.reg(self.regs[binding.reg], s)?;
@@ -875,11 +901,20 @@ impl<'a> Builder<'a> {
     // Each registration provides a private scratch destination for Drain.
     // An exit edge must not change compile-time state for its siblings.
     fn cleanup_since(&mut self, base: usize, span: Span) {
-        if let Some(&r) = self.defers.get(base) {
-            self.code.push(Instruction {
-                op: Op::Native(r, Native::Drain(self.defers.len() - base), Box::new([])),
-                span,
-            });
+        let mut end = self.defers.len();
+        while end > base {
+            end -= 1;
+            let op = match self.defers[end] {
+                Cleanup::Cancel(r) => Op::Native(r, Native::Cancel, Box::new([r])),
+                Cleanup::Defer(r) => {
+                    let last = end;
+                    while end > base && matches!(self.defers[end - 1], Cleanup::Defer(_)) {
+                        end -= 1;
+                    }
+                    Op::Native(r, Native::Drain(last - end + 1), Box::new([]))
+                }
+            };
+            self.code.push(Instruction { op, span });
         }
     }
     fn close_scope(&mut self, base: usize, s: Span) {
@@ -916,6 +951,14 @@ impl<'a> Builder<'a> {
                 ReturnVoid => {
                     self.return_void(s)?;
                     true
+                }
+                VoidCall(Expr {
+                    kind: Expression::Select(arms),
+                    ..
+                }) => {
+                    let void = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
+                    self.select(arms, Some(Annotation::plain(void)), s)?
+                        .is_none()
                 }
                 VoidCall(e) => {
                     let r = self.infer(e)?;
@@ -994,7 +1037,26 @@ impl<'a> Builder<'a> {
                         inputs,
                         s,
                     )?;
-                    self.defers.push(r);
+                    self.defers.push(Cleanup::Defer(r));
+                    false
+                }
+                Start(name, expr) => {
+                    if self.defers.len() >= MAX_DEFERRED {
+                        return Err(limit(s));
+                    }
+                    let (import, args, result) = self.request(expr)?;
+                    let Native::Suspend(n, p, t) = import else {
+                        unreachable!()
+                    };
+                    let r = self.native(Native::Start(n, p, t), args, s)?;
+                    self.bind(*name, r, false)?;
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .get_mut(name.text)
+                        .unwrap()
+                        .handle = Some(result);
+                    self.defers.push(Cleanup::Cancel(r));
                     false
                 }
                 Spawn(expr) => {

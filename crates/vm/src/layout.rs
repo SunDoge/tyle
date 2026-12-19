@@ -484,8 +484,7 @@ impl Registry {
 }
 #[derive(Debug)]
 pub(crate) struct Layout {
-    /// One representative register per physical slot containing references.
-    pub roots: Box<[u16]>,
+    pub roots: crate::liveness::RootMap,
     pub offsets: Box<[usize]>,
     pub size: usize,
 }

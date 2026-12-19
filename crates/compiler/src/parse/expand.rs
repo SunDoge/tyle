@@ -564,7 +564,8 @@ pub(super) fn expand_prepared<'a>(
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
         g.iter().any(|t| matches!(t.text, "void" | "loop" | "Cell"))
-            || g.windows(2).any(|w| w[0].text == "]" && w[1].text == "|")
+            || g.windows(2)
+                .any(|w| matches!((w[0].text, w[1].text), ("]", "|") | ("select", "{")))
     }) {
         let mut unit = lex("struct void {}")?;
         unit.pop();

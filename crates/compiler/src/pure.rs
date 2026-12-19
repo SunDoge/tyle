@@ -18,6 +18,9 @@ pub(super) fn fold(decls: &[parse::Decl], m: VerifiedModule) -> Result<VerifiedM
     let mut patches = vec![];
     let mut attempts = 32;
     'functions: for (id, f) in m.functions().iter().enumerate() {
+        if f.code.iter().any(|i| matches!(i.op, Op::Select(..))) {
+            continue;
+        }
         let mut starts = vec![false; f.code.len()];
         for i in &f.code {
             if let Op::Jump(p) | Op::JumpIfFalse(_, p) = i.op {
@@ -64,7 +67,8 @@ pub(super) fn fold(decls: &[parse::Decl], m: VerifiedModule) -> Result<VerifiedM
                 | Pack(d, ..)
                 | Read(d, ..)
                 | Is(d, ..) => (*d, None),
-                Spawn(..) | Yield(_) | Jump(_) | Return(_) | InvalidVariant | JumpIfFalse(..) => {
+                Select(..) | Spawn(..) | Yield(_) | Jump(_) | Return(_) | InvalidVariant
+                | JumpIfFalse(..) => {
                     known.fill(None);
                     continue;
                 }

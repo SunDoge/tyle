@@ -42,6 +42,9 @@ pub enum Native {
     Provider(Type, Type),
     Action,
     Suspend(String, Box<[Type]>, Type),
+    Start(String, Box<[Type]>, Type),
+    Wait(Type),
+    Cancel,
     Host(String, Box<[Type]>, Type),
     Defer(String, Box<[Type]>, Type),
     Drain(usize),
@@ -153,6 +156,16 @@ impl Native {
             {
                 Some(Bool)
             }
+            (Start(n, params, out), _)
+                if !n.is_empty()
+                    && n.len() <= 256
+                    && params.as_ref() == args
+                    && types.valid(*out) =>
+            {
+                Some(Bool)
+            }
+            (Wait(out), [Bool]) if types.valid(*out) => Some(*out),
+            (Cancel, [Bool]) => Some(Bool),
             (Drain(1..=MAX_DEFERRED), []) => Some(Bool),
             (Action, [Str, Str]) => Some(Bool),
             (Host(n, params, out) | Suspend(n, params, out), _)
@@ -184,6 +197,7 @@ impl RequestId {
 }
 /// Resolution runs only when the owning task resumes on its executor.
 pub type Resolve = Box<dyn FnOnce(&mut Heap) -> Result<Value, Trap> + Send>;
+pub(crate) type Request = Result<Value, (RequestId, Option<HostFuture>)>;
 pub type HostFuture = std::pin::Pin<Box<dyn Future<Output = Resolve> + Send>>;
 pub enum HostResult {
     Future(HostFuture),
@@ -270,14 +284,26 @@ impl<'a> Runtime<'a> {
         cleanups: &Cleanups,
         fuel: &mut u64,
     ) -> Result<(), Trap> {
+        let scan = stack.cost();
         let cost = self
             .heap
             .collection_cost()
-            .saturating_add(stack.cost())
+            .saturating_add(scan)
             .saturating_add(args.len())
-            .saturating_add(cleanups.entries.len() * MAX_DEFER_ARGS)
+            .saturating_add(
+                cleanups
+                    .entries
+                    .iter()
+                    .map(|c| 1 + c.args.len())
+                    .sum::<usize>(),
+            )
+            .saturating_add(usize::from(result.is_some()))
             .saturating_add(self.providers.len());
         *fuel = fuel.checked_sub(cost as u64).ok_or(Trap::OutOfFuel)?;
+        if let Some(p) = &mut self.heap.profile {
+            p.stack_scan_units = p.stack_scan_units.saturating_add(scan as u64);
+            p.gc_fuel = p.gc_fuel.saturating_add(cost as u64);
+        }
         let owner = self.heap.identity();
         let mut pending = arrayvec::ArrayVec::new();
         let candidates = stack.values(owner, &mut pending);
@@ -434,7 +460,7 @@ impl<'a> Runtime<'a> {
         name: &str,
         args: &[Value],
         fuel: &mut u64,
-    ) -> Result<Result<Value, (RequestId, Option<HostFuture>)>, Trap> {
+    ) -> Result<Request, Trap> {
         let grant = self.suspend.get_mut(name).ok_or(Trap::PermissionDenied)?;
         *fuel = fuel.checked_sub(grant.cost).ok_or(Trap::OutOfFuel)?;
         let owner = self.heap.identity();
@@ -487,10 +513,19 @@ impl<'a> Runtime<'a> {
                 span: Span::default(),
             })?;
         for &(id, pc) in &module.3 {
-            let i = &module.0[id].code[pc];
-            if let Op::Native(_, ref n, _) = i.op {
-                self.authorize(n)
-                    .map_err(|trap| Failure { trap, span: i.span })?;
+            let f = &module.0[id];
+            let op = module.4[id].payload(f, pc);
+            if let Op::Select(ref cases, _) = *op {
+                for c in cases {
+                    self.authorize(&c.import)
+                        .map_err(|trap| Failure { trap, span: c.span })?;
+                }
+            }
+            if let Op::Native(_, ref n, _) = *op {
+                self.authorize(n).map_err(|trap| Failure {
+                    trap,
+                    span: module.4[id].span(f, pc),
+                })?;
             }
         }
         Ok(())
@@ -501,7 +536,7 @@ impl<'a> Runtime<'a> {
                 Err(Trap::PermissionDenied)
             }
             Native::Action if !self.allow_actions => Err(Trap::PermissionDenied),
-            Native::Suspend(name, params, out) => {
+            Native::Start(name, params, out) | Native::Suspend(name, params, out) => {
                 let grant = self.suspend.get(name).ok_or(Trap::PermissionDenied)?;
                 if grant.params != *params || grant.out != *out {
                     return Err(Trap::SignatureMismatch);
@@ -840,7 +875,7 @@ impl<'a> Runtime<'a> {
             CollectPush => h.collect_push(out, args[0], args[1])?,
             CollectFinish => h.collect_finish(out, args[0])?,
             Put => {
-                let replace = find(h, h.values(args[0])?, args[1])?;
+                let replace = h.map_find(args[0], args[1])?;
                 h.update(out, args[0], &args[1..], replace)?
             }
             Keys(_) => h.keys(out, args[0])?,
@@ -858,8 +893,8 @@ impl<'a> Runtime<'a> {
             }
             Get => {
                 if matches!(container(types, args[0].ty()), Some(Kind::Map(..))) {
-                    let values = h.values(args[0])?;
-                    values[find(h, values, args[1])?.ok_or(Trap::Bounds)? + 1]
+                    let i = h.map_find(args[0], args[1])?.ok_or(Trap::Bounds)?;
+                    h.values(args[0])?[i + 1]
                 } else {
                     let Value::I64(i) = args[1] else {
                         return Err(Trap::SignatureMismatch);
@@ -919,7 +954,7 @@ impl<'a> Runtime<'a> {
                 h.action(args[0], args[1])?;
                 Value::Bool(true)
             }
-            Suspend(..) => return Err(Trap::WouldBlock),
+            Start(..) | Cancel | Wait(_) | Suspend(..) => return Err(Trap::WouldBlock),
             Host(name, ..) => {
                 let owner = h.identity();
                 let v = (self.grants[self.imports[name]].callback)(h, args)?;

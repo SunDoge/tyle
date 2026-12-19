@@ -14,6 +14,7 @@ impl<'a> Builder<'a> {
                     | Native::Action
                     | Native::Host(..)
                     | Native::Defer(..)
+                    | Native::Start(..)
                     | Native::Suspend(..)
                     | Native::CellNew(_)
                     | Native::CellGet

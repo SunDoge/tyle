@@ -2,6 +2,42 @@ const $ = (id) => document.getElementById(id);
 const source = $("source"),
     sample = $("sample"),
     fuel = $("fuel");
+const defaultFuel = "100000000";
+const storageKey = "tyle.playground.fuel";
+const validFuel = (value) => /^\d{1,20}$/.test(value) && BigInt(value) <= 2n ** 64n - 1n;
+for (const value of ["1000000", "10000000", defaultFuel, "1000000000"]) {
+    $("budgets").append(new Option(BigInt(value).toLocaleString(), value));
+}
+function restoreFuel() {
+    let saved;
+    try {
+        saved = localStorage.getItem(storageKey);
+    } catch {
+        // Storage may be unavailable in embedded or private browsing contexts.
+    }
+    fuel.value = validFuel(saved) ? saved : defaultFuel;
+    fuel.removeAttribute("aria-invalid");
+}
+function saveFuel() {
+    const valid = validFuel(fuel.value);
+    fuel.setAttribute("aria-invalid", String(!valid));
+    if (!valid) return;
+    try {
+        if (fuel.value === defaultFuel) localStorage.removeItem(storageKey);
+        else localStorage.setItem(storageKey, fuel.value);
+    } catch {
+        // The current page can still use the selected budget.
+    }
+}
+restoreFuel();
+window.addEventListener("pageshow", (event) => {
+    if (event.persisted) restoreFuel();
+});
+fuel.oninput = saveFuel;
+$("fuel-reset").onclick = () => {
+    fuel.value = defaultFuel;
+    saveFuel();
+};
 const drafts = new Map();
 let worker,
     timer,
@@ -59,7 +95,7 @@ function controls() {
     $("check").disabled = busy || !ready || !examples;
     source.readOnly = busy || !examples;
     sample.disabled = $("reset").disabled = busy || !examples;
-    fuel.disabled = busy;
+    fuel.disabled = $("fuel-reset").disabled = busy;
 }
 function finish() {
     clearTimeout(timer);
@@ -70,7 +106,7 @@ function start() {
     worker?.terminate();
     ready = false;
     finish();
-    const current = (worker = new Worker("./worker.js", { type: "module" }));
+    const current = (worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" }));
     function failed(message) {
         if (current !== worker) return;
         current.terminate();
@@ -130,7 +166,7 @@ function execute(action) {
     }
     if (!ready) return start();
     initial = false;
-    if (action === "run" && (!/^\d+$/.test(fuel.value) || BigInt(fuel.value) > 2n ** 64n - 1n)) {
+    if (action === "run" && !validFuel(fuel.value)) {
         return output("Invalid fuel", "Enter an unsigned 64-bit integer.", true);
     }
     output(action === "run" ? "Running…" : "Checking…");
@@ -176,7 +212,7 @@ try {
     examples = new Map(
         await Promise.all(
             Array.from(sample.options, async ({ value }) => {
-                const response = await fetch(value);
+                const response = await fetch(new URL(value, import.meta.url));
                 if (!response.ok) throw new Error(value);
                 return [value, await response.text()];
             }),

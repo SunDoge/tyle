@@ -444,13 +444,15 @@ fn native_profile_is_opt_in_and_reports_heap_growth_and_calls() {
     assert_eq!(vm.profile().unwrap(), tyle::Profile::default());
     assert_eq!(names.call(&mut vm, (), 100_000).unwrap().len(), 128);
     assert!(vm.call("fail", &[], 1000).is_err());
+    let automatic = vm.runtime.heap.collections();
+    assert!(vm.runtime.heap.incremental_steps() > 0);
     vm.runtime.collect(&[]);
     let profile = vm.profile().unwrap();
     assert_eq!(profile.calls, 2);
     assert_eq!(profile.failed_calls, 1);
     assert!(profile.heap_growths > 0 && profile.heap_growth_bytes > 0);
     assert!(profile.heap_growth_time > std::time::Duration::ZERO);
-    assert_eq!(profile.collections, 1);
+    assert_eq!(profile.collections, automatic as u64 + 1);
     vm.set_profiling(false);
     assert!(vm.profile().is_none());
 }
@@ -919,4 +921,109 @@ fn rust_declares_defaults_and_eq() {
         )
         .unwrap();
     assert!(script.call::<bool>("check", (), 1000).unwrap());
+}
+
+#[tyle::export]
+async fn deadline() -> i64 {
+    408
+}
+
+#[test]
+fn select_with_exported_futures_and_retained_request() {
+    let m = Module::compile(
+        fetch::declaration()
+            + &deadline::declaration()
+            + r#"
+        pub fn load() -> str {
+            let reply = task fetch("hello");
+            let code = select {
+                _ = reply => 200,
+                timeout = deadline() => timeout,
+            };
+            if code == 408 {
+                return select { text = reply => text };
+            }
+            return "unexpected";
+        }
+    "#,
+    )
+    .unwrap();
+    machine!(m, vm);
+    fetch::grant(&m, &mut vm.runtime, 5).unwrap();
+    deadline::grant(&m, &mut vm.runtime, 1).unwrap();
+    let load = m.function::<(), String>("load").unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut future = pin!(load.call_async(&mut vm, (), 1000));
+    assert_eq!(
+        future.as_mut().poll(&mut cx),
+        Poll::Ready(Ok("hello!".into()))
+    );
+}
+
+#[test]
+fn workspace_load_and_limits() {
+    use tyle::{BindError, Host, vm::Limits};
+    let mut script = Host::new()
+        .bind("step", 5, |x: i64| x + 1)
+        .fuel(1)
+        .load("pub fn run(n:i64)->i64{step(n)}")
+        .unwrap();
+    assert!(script.stack_bytes() > 0);
+    assert_eq!(
+        script.call::<i64>("run", (41_i64,)).unwrap_err().trap,
+        Trap::OutOfFuel
+    );
+    let mut session = script.session().unwrap();
+    session.set_profiling(true);
+    assert_eq!(session.call::<i64>("run", (41_i64,), 100).unwrap(), 42);
+    assert_eq!(session.profile().unwrap().calls, 1);
+    assert!(matches!(
+        Host::new().task_limit(33).load(""),
+        Err(BindError::Setup {
+            source: Trap::TaskLimit
+        })
+    ));
+    let mut tasks = Host::new()
+        .task_limit(1)
+        .load("fn child(){} pub fn run(){task child();}")
+        .unwrap();
+    assert_eq!(
+        tasks.call::<()>("run", ()).unwrap_err().trap,
+        Trap::TaskLimit
+    );
+    let mut small = Host::new()
+        .heap_limits(Limits {
+            objects: 0,
+            ..Limits::default()
+        })
+        .load(r#"pub fn run()->str{"hello"}"#)
+        .unwrap();
+    assert_eq!(
+        small.call::<String>("run", ()).unwrap_err().trap,
+        Trap::HeapLimit
+    );
+    let mut file = Host::new()
+        .load_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/sum.tyl"
+        ))
+        .unwrap();
+    assert!(file.call::<i64>("main", ()).is_err());
+    assert!(matches!(
+        Host::new().load_file("missing-file.tyl"),
+        Err(BindError::File { .. })
+    ));
+}
+
+#[test]
+fn async_workspace_defaults() {
+    let mut ws = tyle::Host::new()
+        .bind_async("fetch", 3, || async { String::from("ready") })
+        .load("pub fn run()->str{fetch()}")
+        .unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(
+        pin!(ws.call_async::<String>("run", ())).poll(&mut cx),
+        Poll::Ready(Ok("ready".into()))
+    );
 }

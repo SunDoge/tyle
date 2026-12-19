@@ -38,6 +38,11 @@ pub fn export_params(args: &[(&str, String, &str)], method: bool) -> (String, St
 
 #[derive(Debug, snafu::Snafu)]
 pub enum BindError {
+    #[snafu(display("Cannot read {}: {source}", path.display()))]
+    File {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[snafu(transparent)]
     Compile { source: Diagnostic },
     #[snafu(transparent)]
@@ -110,6 +115,11 @@ pub struct Host {
     types: Declarations,
     imports: Vec<Binding>,
     depth: usize,
+    pub(crate) limits: vm::Limits,
+    step_limit: usize,
+    tasks: usize,
+    fuel: u64,
+    compact: bool,
     invalid: Option<String>,
 }
 impl Default for Host {
@@ -118,6 +128,11 @@ impl Default for Host {
             types: Declarations::default(),
             imports: vec![],
             depth: 64,
+            limits: vm::Limits::default(),
+            tasks: 8,
+            step_limit: 512,
+            fuel: 1_000_000,
+            compact: false,
             invalid: None,
         }
     }
@@ -125,6 +140,56 @@ impl Default for Host {
 impl Host {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Per-call default for Workspace::call and Workspace::call_async.
+    pub fn fuel(mut self, fuel: u64) -> Self {
+        self.fuel = fuel;
+        self
+    }
+    /// Heap arenas only. Stack, compiler and Rust allocations are separate.
+    pub fn heap_limits(mut self, limits: vm::Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+    /// Incremental sweep size, clamped to 64..=512 cells.
+    pub fn gc_step_limit(mut self, cells: usize) -> Self {
+        self.step_limit = cells;
+        self
+    }
+    /// Includes the entry task. Tasks share the configured stack.
+    pub fn task_limit(mut self, tasks: usize) -> Self {
+        self.tasks = tasks;
+        self
+    }
+    pub fn load(mut self, source: &str) -> Result<Workspace, BindError> {
+        self.compact = true;
+        Ok(self.compile(source)?.workspace()?)
+    }
+    /// The host reads one bounded UTF-8 module. Scripts gain no file access.
+    pub fn load_file(self, path: impl AsRef<std::path::Path>) -> Result<Workspace, BindError> {
+        use std::io::Read;
+        let path = path.as_ref();
+        let error = |source| BindError::File {
+            path: path.to_owned(),
+            source,
+        };
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(error)?
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(error)?;
+        if bytes.len() > MAX_BYTES {
+            return Err(Diagnostic {
+                code: "E002",
+                message: "compiler limit exceeded".into(),
+                span: Default::default(),
+            }
+            .into());
+        }
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+        self.load(text)
     }
     pub fn stack_depth(mut self, depth: usize) -> Self {
         self.depth = depth;
@@ -254,9 +319,19 @@ impl Host {
             grants.push(binding.install);
         }
         let (verified, artifacts) = compiler.compile(input)?;
-        let module = Module::from_verified(verified);
+        let module = Module::from_verified(if self.compact {
+            verified.compact_ir()
+        } else {
+            verified
+        });
         for check in self.types.checks {
             check(module.registry())?;
+        }
+        if self.depth == 0 {
+            return Err(Trap::StackLimit.into());
+        }
+        if !(1..=vm::MAX_TASKS).contains(&self.tasks) {
+            return Err(Trap::TaskLimit.into());
         }
         let slots = module.slots_for_depth(self.depth).ok_or(Trap::SlotLimit)?;
         let script = Script {
@@ -264,6 +339,10 @@ impl Host {
             grants: grants.into(),
             slots,
             depth: self.depth,
+            limits: self.limits,
+            tasks: self.tasks,
+            step_limit: self.step_limit,
+            fuel: self.fuel,
         };
         Ok((script, artifacts))
     }
@@ -276,6 +355,10 @@ pub struct Script {
     grants: Arc<[Box<Install>]>,
     slots: usize,
     depth: usize,
+    limits: vm::Limits,
+    step_limit: usize,
+    tasks: usize,
+    fuel: u64,
 }
 fn buffer<T: Default + Clone>(len: usize) -> Result<Vec<T>, Failure> {
     let mut buf = Vec::new();
@@ -292,13 +375,14 @@ impl Script {
         &self,
         mut runtime: Runtime<'static>,
     ) -> Result<Runtime<'static>, Failure> {
+        runtime.heap.set_gc_step_limit(self.step_limit);
         for install in self.grants.iter() {
             install(&self.module, &mut runtime).map_err(failure)?;
         }
         Ok(runtime)
     }
     fn runtime(&self) -> Result<Runtime<'static>, Failure> {
-        let runtime = self.grants(Runtime::default())?;
+        let runtime = self.grants(Runtime::new(self.limits))?;
         runtime.check_links(&self.module)?;
         Ok(runtime)
     }
@@ -325,6 +409,7 @@ impl Script {
         let entry = self.module.function::<_, R>(name).map_err(failure)?;
         let (mut slots, mut frames) = self.stack()?;
         let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
+        vm.set_task_limit(self.tasks).map_err(failure)?;
         entry.call(&mut vm, args, fuel)
     }
 
@@ -337,6 +422,7 @@ impl Script {
         let entry = self.module.function::<_, R>(name).map_err(failure)?;
         let (mut slots, mut frames) = self.stack()?;
         let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
+        vm.set_task_limit(self.tasks).map_err(failure)?;
         entry.call_async(&mut vm, args, fuel).await
     }
 }
@@ -349,15 +435,37 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Reuse stack storage with a fresh heap and fresh grants per call.
+    pub fn call<R: for<'h> Read<'h>>(
+        &mut self,
+        name: &str,
+        args: impl Arguments,
+    ) -> Result<R, Failure> {
+        let fuel = self.script.fuel;
+        self.session()?.call(name, args, fuel)
+    }
+    pub async fn call_async<R: for<'h> Read<'h>>(
+        &mut self,
+        name: &str,
+        args: impl Arguments,
+    ) -> Result<R, Failure> {
+        let fuel = self.script.fuel;
+        self.session()?.call_async(name, args, fuel).await
+    }
+    pub fn stack_bytes(&self) -> usize {
+        std::mem::size_of_val(self.slots.as_slice()) + std::mem::size_of_val(self.frames.as_slice())
+    }
+
     /// A new session resets heap and host closures without reallocating the stack.
     pub fn session(&mut self) -> Result<Session<'_>, Failure> {
         let module = &self.script.module;
-        let vm = Vm::with_runtime(
+        let mut vm = Vm::with_runtime(
             module,
             &mut self.slots,
             &mut self.frames,
             self.script.runtime()?,
         );
+        vm.set_task_limit(self.script.tasks).map_err(failure)?;
         Ok(Session { module, vm })
     }
 }
@@ -368,6 +476,12 @@ pub struct Session<'a> {
     pub(crate) vm: Vm<'a, 'static>,
 }
 impl Session<'_> {
+    pub fn set_profiling(&mut self, enabled: bool) {
+        self.vm.set_profiling(enabled);
+    }
+    pub fn profile(&self) -> Option<Profile> {
+        self.vm.profile()
+    }
     pub fn call<R: for<'h> Read<'h>>(
         &mut self,
         name: &str,

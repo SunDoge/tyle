@@ -2,6 +2,7 @@
 mod numeric;
 mod text_cases;
 pub use text_cases::TextCases;
+mod archive;
 mod bytecode;
 mod forward;
 mod provider;
@@ -14,6 +15,7 @@ pub use heap::*;
 mod native;
 pub use native::*;
 mod layout;
+mod liveness;
 pub use layout::*;
 mod execute;
 mod verify;
@@ -103,7 +105,7 @@ pub struct Span {
 }
 
 pub type Reg = usize;
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bin {
     Add,
     Sub,
@@ -114,7 +116,17 @@ pub enum Bin {
     Ne,
 }
 #[derive(Debug, Clone)]
+pub struct SelectCase {
+    pub import: Native,
+    pub args: Box<[Reg]>,
+    pub dest: Reg,
+    pub target: usize,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub enum Op {
+    Select(Box<[SelectCase]>, Option<usize>),
     Const(Reg, Value),
     Move(Reg, Reg),
     Binary(Reg, Bin, Reg, Reg),
@@ -168,17 +180,15 @@ pub struct VerifiedModule(
     Box<[Layout]>,
     Box<[(usize, usize)]>,
     Box<[bytecode::Stream]>,
+    Option<std::sync::OnceLock<Box<[Function]>>>,
 );
 impl VerifiedModule {
-    /// Consuming the module drops the verification proof and executable code.
-    pub fn into_ir(self) -> (Registry, Box<[Function]>) {
-        (self.1, self.0)
-    }
     pub fn registry(&self) -> &Registry {
         &self.1
     }
-    pub fn functions(&self) -> &[Function] {
-        &self.0
+    /// Dispatch words including wide escapes, excluding IR, constants and metadata.
+    pub fn instruction_bytes(&self) -> usize {
+        self.4.iter().map(bytecode::Stream::code_bytes).sum()
     }
     pub fn slot_offsets(&self, id: usize) -> Option<&[usize]> {
         self.2.get(id).map(|l| l.offsets.as_ref())
@@ -187,7 +197,7 @@ impl VerifiedModule {
         self.2.get(id).map(|l| l.size)
     }
     pub fn function(&self, name: &str) -> Option<&Function> {
-        self.0.iter().find(|f| &*f.name == name)
+        self.functions().iter().find(|f| &*f.name == name)
     }
     /// Conservative slot count for arbitrary call chains of the given depth.
     pub fn slots_for_depth(&self, depth: usize) -> Option<usize> {

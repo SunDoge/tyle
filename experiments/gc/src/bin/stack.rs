@@ -28,8 +28,6 @@ fn main() {
         let mut steps = 0;
         for i in 0..25 {
             let mut vm = Vm::new(&module, &mut slots, &mut frames);
-            vm.runtime.heap.enable_incremental_gc();
-            vm.set_auto_gc(true);
             vm.set_profiling(true);
             let s = vm.runtime.heap.text("kept").unwrap();
             let mut input = vec![Value::I64(48), s];

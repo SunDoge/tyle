@@ -191,6 +191,7 @@ fn compact<'a, T: Copy>(
 struct Cell<'a> {
     generation: u32,
     marked: bool,
+    scalar_array: bool,
     incoming: u16,
     padding: u8,
     data: Option<Stored<'a>>,
@@ -228,6 +229,9 @@ pub struct Heap<'a> {
     atom_bytes: usize,
     owned_capacity: usize,
     incremental: Option<Incremental>,
+    step_limit: usize,
+    step_time: Option<std::time::Duration>,
+    map_hints: [u32; 64],
     last_live: usize,
     last_payload: usize,
 }
@@ -265,7 +269,10 @@ impl<'a> Heap<'a> {
             atoms: Vec::new_in(alloc),
             atom_bytes: 0,
             owned_capacity: 0,
-            incremental: None,
+            incremental: Some(Incremental::default()),
+            step_limit: incremental::MAX_WINDOW,
+            step_time: None,
+            map_hints: [0; 64],
             last_live: 0,
             last_payload: 0,
         }
@@ -525,6 +532,17 @@ impl<'a> Heap<'a> {
         }
         Ok(value)
     }
+    fn publish_scalars(&mut self, t: Type, r: Range<usize>) -> Value {
+        debug_assert!(
+            self.values[r.clone()]
+                .iter()
+                .all(|v| !matches!(v, Value::Ref(_)))
+        );
+        let value = self.publish_cell(t, Stored::Values(r), 0);
+        let Value::Ref(h) = value else { unreachable!() };
+        self.cells[h.index as usize].scalar_array = true;
+        value
+    }
     // Homogeneous scalar arguments have already been verified. Write them
     // directly to their destination without building a second argument list.
     pub(crate) fn scalar_array(
@@ -540,7 +558,7 @@ impl<'a> Heap<'a> {
             for (slot, item) in self.values[r.clone()].iter_mut().zip(items) {
                 *slot = item;
             }
-            return Ok(self.publish(t, Stored::Values(r)));
+            return Ok(self.publish_scalars(t, r));
         }
         let start = self.values.len();
         let end = start.checked_add(items.len()).ok_or(Trap::HeapLimit)?;
@@ -556,7 +574,7 @@ impl<'a> Heap<'a> {
         }
         let r = start..end;
         self.values.extend(items);
-        Ok(self.publish(t, Stored::Values(r)))
+        Ok(self.publish_scalars(t, r))
     }
     // Keep source ranges as indices across a possible arena relocation.
     pub(crate) fn copy_bytes(&mut self, ty: Type, inputs: &[Value]) -> Result<Value, Trap> {
@@ -565,6 +583,19 @@ impl<'a> Heap<'a> {
             n = n
                 .checked_add(self.as_bytes(v)?.len())
                 .ok_or(Trap::HeapLimit)?;
+        }
+        // Immutable concatenation can return the sole nonempty input.
+        if let [a, b] = inputs
+            && a.ty() == ty
+            && b.ty() == ty
+        {
+            let len = self.as_bytes(*a)?.len();
+            if len == 0 {
+                return Ok(*b);
+            }
+            if len == n {
+                return Ok(*a);
+            }
         }
         self.prepare_cell()?;
         let hole = self.reuse_bytes(n);
@@ -764,6 +795,7 @@ impl<'a> Heap<'a> {
 
         cell.generation = generation;
         cell.padding = padding;
+        cell.scalar_array = false;
         assert!(cell.data.is_none(), "free cell is occupied");
         cell.data = Some(data);
         Value::Ref(Handle {
@@ -983,6 +1015,30 @@ impl<'a> Heap<'a> {
             _ => Err(Trap::InvalidHandle),
         }
     }
+    // Immutable maps have unique keys. A hint owns no handle and is always
+    // checked against the current map, including after compaction and reuse.
+    pub(crate) fn map_find(&mut self, map: Value, key: Value) -> Result<Option<usize>, Trap> {
+        let values = self.values(map)?;
+        if values.len() < 32 {
+            return crate::native::find(self, values, key);
+        }
+        let hash = match key {
+            Value::Ref(h) => h.bits(),
+            _ => key.number_bits().unwrap_or_default(),
+        };
+        let bucket = hash.wrapping_mul(0x9e3779b97f4a7c15) as usize >> (usize::BITS - 6);
+        let at = self.map_hints[bucket] as usize;
+        if let Some(&candidate) = values.get(at)
+            && self.equal(candidate, key)?
+        {
+            return Ok(Some(at));
+        }
+        let pos = crate::native::find(self, values, key)?;
+        if let Some(i) = pos {
+            self.map_hints[bucket] = i as u32;
+        }
+        Ok(pos)
+    }
     pub fn equal(&self, a: Value, b: Value) -> Result<bool, Trap> {
         if a.ty() != b.ty() {
             return Ok(false);
@@ -1035,7 +1091,13 @@ impl<'a> Heap<'a> {
         {
             return true;
         }
-        let threshold = if self.incremental.is_some() { 96 } else { 32 };
+        let threshold = if self.incremental.is_some() && self.step_time.is_some() {
+            16
+        } else if self.incremental.is_some() {
+            96.min(self.step_limit / 2)
+        } else {
+            32
+        };
         let objects = (self.limits.objects.saturating_sub(self.last_live) / 2).clamp(1, threshold);
         let bytes = (self.limits.bytes.saturating_sub(self.last_payload) / 4).clamp(1, 16384);
         growth >= objects || self.active_payload() - self.last_payload >= bytes
@@ -1050,7 +1112,6 @@ impl<'a> Heap<'a> {
             return self
                 .step_cost()
                 .saturating_add(self.atoms.len())
-                .saturating_add(self.roots.len())
                 .saturating_add(saved);
         }
         let passes =
@@ -1070,7 +1131,8 @@ impl<'a> Heap<'a> {
         self.collections = self.collections.saturating_add(1);
         self.empty_values.fill(None);
         self.literals.fill(None);
-        if scheduled && self.can_step() {
+        let partial = scheduled && self.can_step();
+        if partial {
             self.step(roots);
         } else {
             self.collect_inner(roots);
@@ -1081,7 +1143,10 @@ impl<'a> Heap<'a> {
         }
         if let (Some(started), Some(profile)) = (started, &mut self.profile) {
             profile.collections += 1;
-            profile.collection_time += started.elapsed();
+            let elapsed = started.elapsed();
+            profile.full_collections += u64::from(!partial);
+            profile.collection_time += elapsed;
+            profile.max_collection_time = profile.max_collection_time.max(elapsed);
         }
     }
 
@@ -1134,6 +1199,9 @@ impl<'a> Heap<'a> {
         drop(scan);
         while self.free.len() > prefix {
             let i = self.free.pop().unwrap() as usize;
+            if self.cells[i].scalar_array {
+                continue;
+            }
             if let Some(Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _)) =
                 &self.cells[i].data
             {
@@ -1268,6 +1336,9 @@ impl Heap<'_> {
             return self.empty_values(ty);
         }
         let range = self.copy_values(values)?;
+        if element.is_numeric() || *element == Type::Bool {
+            return Ok(self.publish_scalars(ty, range));
+        }
         // All handles were checked above. No safe point can intervene.
         // Count edges only once all fallible operations have succeeded.
         if self.incremental.is_some() {

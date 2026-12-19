@@ -1,4 +1,6 @@
 use super::*;
+use std::task::Waker;
+mod select;
 
 /// Raw bits. The verified instruction and layout determine the representation.
 /// No tag bits are taken from integers, floats, or NaN payloads.
@@ -129,6 +131,7 @@ impl<'mem> Task<'_, '_, 'mem> {
             .iter()
             .filter(|_| !self.done)
             .map(|p| p.id)
+            .chain(self.used.group.handles.iter().filter_map(|h| h.pending()))
     }
     /// Keep a yielded value alive across later resumes with automatic GC.
     pub fn persist(&mut self, value: Value) -> Result<Persistent<Value>, Trap> {
@@ -152,13 +155,35 @@ impl<'mem> Task<'_, '_, 'mem> {
     /// terminates the entire group at the original import location.
     pub fn complete(&mut self, id: RequestId, result: Result<Value, Trap>) -> Result<(), Failure> {
         let g = &mut self.used.group;
+        if let Some(h) = g.handles.iter_mut().find(|h| h.pending() == Some(id)) {
+            let checked = result.and_then(|value| {
+                if value.ty() != h.ty {
+                    return Err(Trap::SignatureMismatch);
+                }
+                self.vm.runtime.heap.validate(&self.vm.module.1, value)?;
+                Ok(value)
+            });
+            match checked {
+                Ok(value) => {
+                    h.state = Some(Ok(value));
+                    return Ok(());
+                }
+                Err(trap) => {
+                    let span = h.span;
+                    self.vm.capture(Some((h.lane * g.frames, h.top)), span);
+                    self.vm.finish(&mut self.used, self.checkpoint, true);
+                    self.done = true;
+                    return Err(Failure { trap, span });
+                }
+            }
+        }
         let Some(i) = g.parked.iter().position(|p| p.id == id && !self.done) else {
             return Err(Failure {
                 trap: Trap::InvalidHandle,
                 span: Span::default(),
             });
         };
-        let p = g.parked.swap_remove(i);
+        let p = g.parked.remove(i);
         let types = &self.vm.module.1;
         let heap = &self.vm.runtime.heap;
         let stored = result.and_then(|v| {
@@ -173,6 +198,14 @@ impl<'mem> Task<'_, '_, 'mem> {
             self.vm.finish(&mut self.used, self.checkpoint, true);
             self.done = true;
             return Err(Failure { trap, span: p.span });
+        }
+        if let Some(choice) = p.choice {
+            g.cancel_race(p.lane);
+            let frame = &mut self.vm.frames[p.top];
+            self.vm
+                .select_cursors
+                .insert((frame.id, frame.pc), choice.index + 1);
+            frame.pc = choice.target;
         }
         if g.waiting {
             g.current = p.lane;
@@ -231,7 +264,7 @@ impl<'mem> Task<'_, '_, 'mem> {
                     }
                     return Poll::Pending;
                 }
-                match self.advance(&mut budget) {
+                match self.advance(&mut budget, cx.waker()) {
                     Some(Ok(Step::TimeSliceExpired)) => break,
                     Some(Ok(Step::Returned(v))) => return Poll::Ready(Ok(v)),
                     Some(Err(e)) => return Poll::Ready(Err(e)),
@@ -258,10 +291,10 @@ impl<'mem> Task<'_, '_, 'mem> {
     /// operations are atomic and can cost additional fuel or wall-clock time.
     /// Returns Waiting while blocked and None only after a terminal event.
     pub fn resume(&mut self, mut instructions: u64) -> Option<Result<Step, Failure>> {
-        self.advance(&mut instructions)
+        self.advance(&mut instructions, Waker::noop())
     }
 
-    fn advance(&mut self, budget: &mut u64) -> Option<Result<Step, Failure>> {
+    fn advance(&mut self, budget: &mut u64, waker: &Waker) -> Option<Result<Step, Failure>> {
         if self.done {
             return None;
         }
@@ -282,8 +315,14 @@ impl<'mem> Task<'_, '_, 'mem> {
             Ok(())
         };
         let result = links.and_then(|()| {
-            self.vm
-                .execute(self.entry, self.args, self.fuel, &mut self.used, budget)
+            self.vm.execute(
+                self.entry,
+                self.args,
+                self.fuel,
+                &mut self.used,
+                budget,
+                waker,
+            )
         });
         if matches!(result, Err(_) | Ok(Step::Returned(_))) {
             if let Err(e) = result {
@@ -327,6 +366,7 @@ pub struct Vm<'a, 'mem> {
     pub runtime: Runtime<'mem>,
     module: &'a VerifiedModule,
     task_limit: usize,
+    select_cursors: std::collections::BTreeMap<(usize, usize), usize>,
     auto_gc: bool,
     forward: Option<forward::Forward<'a>>,
     snapshot: Option<ProviderSnapshot<'a>>,
@@ -351,7 +391,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
             runtime,
             module,
             task_limit: 8,
-            auto_gc: false,
+            select_cursors: Default::default(),
+            auto_gc: true,
             forward: None,
             snapshot: None,
             trace: &mut [],
@@ -361,8 +402,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
             frames,
         }
     }
-    /// Allow metered collections at interpreter safe points. Persist host
-    /// values before enabling this, including handles retained by imports.
+    /// Automatic metered collection is on by default. Persist host references
+    /// retained across calls. Disable this for manual safe points or short-lived VMs.
+    /// Explicit Runtime::collect and collect_if_needed still work when disabled.
     pub fn set_auto_gc(&mut self, enabled: bool) {
         self.auto_gc = enabled;
     }
@@ -394,7 +436,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
             let span = if i == 0 {
                 span
             } else {
-                self.module.0[f.id].code[f.pc - 1].span
+                self.module.4[f.id].span(&self.module.0[f.id], f.pc - 1)
             };
             *dst = TraceFrame {
                 function: f.id,
@@ -546,7 +588,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
         let checkpoint = self.runtime.checkpoint();
         let mut used = Usage::default();
         let mut budget = u64::MAX;
-        let result = self.execute(entry, args, fuel, &mut used, &mut budget);
+        let result = self.execute(entry, args, fuel, &mut used, &mut budget, Waker::noop());
         if let Err(e) = result {
             self.capture(used.active, e.span);
         }
@@ -557,6 +599,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
         })
     }
     fn finish(&mut self, used: &mut Usage, checkpoint: usize, failed: bool) {
+        used.group.parked.clear();
+        used.group.handles.clear();
         used.cleanups
             .unwind(&mut self.runtime, self.module.registry());
         if failed {
@@ -572,6 +616,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
         mut fuel: u64,
         used: &mut Usage,
         budget: &mut u64,
+        waker: &Waker,
     ) -> Result<Step, Failure> {
         use Trap::*;
         let initial_fuel = fuel;
@@ -654,7 +699,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                 let here = pc;
                 let fail = |trap| Failure {
                     trap,
-                    span: f.code[here].span,
+                    span: stream.span(f, here),
                 };
                 if fuel == 0 {
                     return Err(fail(OutOfFuel));
@@ -670,7 +715,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     *fuel -= n;
                     *budget -= n;
                 };
-                let mut word = stream.words[pc];
+                let mut word = stream.word(pc);
                 if let Word(Reduce, k, ..) = word {
                     let reduction = &stream.reductions[k as usize];
                     let available = fuel.min(*budget);
@@ -704,12 +749,19 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             | CellSet
                             | ClosureIs
                             | Capture
+                            | Select
                             | Native
                             | Yield
                             | Return
                     )
                     && self.runtime.heap.should_collect()
                 {
+                    self.frames[top] = Frame {
+                        id,
+                        pc: here,
+                        base,
+                        dest,
+                    };
                     self.runtime
                         .collect_stack(
                             StackRoots {
@@ -742,17 +794,17 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = Slot(value as u64);
                         if fuel.min(*budget) >= 2 {
                             let lt = (slots[r].0 as i64) < value;
-                            slots[base + stream.words[pc].1 as usize] = Slot(lt as u64);
+                            slots[base + stream.word(pc).1 as usize] = Slot(lt as u64);
                             pc = if lt {
                                 pc + 2
                             } else {
-                                stream.words[pc + 1].2 as usize
+                                stream.word(pc + 1).2 as usize
                             };
                             debit(&mut fuel, budget, 2);
                             // A one-slot return can pop the caller immediately.
                             if fuel.min(*budget) > 0
                                 && top > bottom
-                                && let Word(Return, src, 1, _) = stream.words[pc]
+                                && let Word(Return, src, 1, _) = stream.word(pc)
                             {
                                 debit(&mut fuel, budget, 1);
                                 slots[dest] = slots[base + src as usize];
@@ -773,13 +825,13 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         if fuel.min(*budget) > 0
                             && let Some(result) = (slots[r].0 as i64).checked_sub(value)
                         {
-                            slots[base + stream.words[pc].1 as usize] = Slot(result as u64);
+                            slots[base + stream.word(pc).1 as usize] = Slot(result as u64);
                             pc += 1;
                             debit(&mut fuel, budget, 1);
                             // On any failed precondition resume at the call PC
                             // so the ordinary path preserves the precise trap.
                             if fuel.min(*budget) > 0
-                                && let Word(CallOne, target, callee, arg) = stream.words[pc]
+                                && let Word(CallOne, target, callee, arg) = stream.word(pc)
                                 && callee as usize == id
                                 && top + 1 < frame_end
                                 && base + 2 * layout.size <= slot_end
@@ -824,7 +876,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = value;
                         if matches!(op, AddMove) && fuel.min(*budget) != 0 {
                             debit(&mut fuel, budget, 1);
-                            slots[base + stream.words[pc].1 as usize] = value;
+                            slots[base + stream.word(pc).1 as usize] = value;
                             pc += 1;
                         }
                     }
@@ -840,7 +892,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             pc = if lt {
                                 pc + 1
                             } else {
-                                stream.words[pc].2 as usize
+                                stream.word(pc).2 as usize
                             };
                         }
                     }
@@ -865,7 +917,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         )
                     }
                     Convert => {
-                        let Op::Convert(dst, src) = f.code[here].op else {
+                        let Op::Convert(dst, src) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         let input = f.regs[src].number_from_bits(slots[l].0).unwrap();
@@ -879,7 +931,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = value;
                         if matches!(op, AddMoveN(_)) && fuel.min(*budget) != 0 {
                             debit(&mut fuel, budget, 1);
-                            slots[base + stream.words[pc].1 as usize] = value;
+                            slots[base + stream.word(pc).1 as usize] = value;
                             pc += 1;
                         }
                     }
@@ -915,7 +967,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = v;
                     }
                     TextEq | TextNe => {
-                        let Op::Binary(_, _, reg, _) = f.code[here].op else {
+                        let Op::Binary(_, _, reg, _) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         let h = &self.runtime.heap;
@@ -935,7 +987,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     }
                     Literal => {
                         let Op::Native(_, crate::Native::Literal(t, ref bytes), _) =
-                            f.code[here].op
+                            *stream.payload(f, here)
                         else {
                             unreachable!()
                         };
@@ -958,7 +1010,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         );
                     }
                     Concat | Indexed => {
-                        let Op::Native(_, _, ref regs) = f.code[here].op else {
+                        let Op::Native(_, _, ref regs) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         let t = f.regs[regs[0]];
@@ -981,7 +1033,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = Slot::encode(result);
                     }
                     FixedGet => {
-                        let Op::Native(target, _, ref regs) = f.code[here].op else {
+                        let Op::Native(target, _, ref regs) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         let len = types.variant(f.regs[regs[0]], 0).unwrap().fields.len();
@@ -1007,7 +1059,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         if top == 0
                             && used.group.count == 0
                             && fuel.min(*budget) > 0
-                            && matches!(stream.words[pc],Word(Return,src,1,_) if src==a)
+                            && matches!(stream.word(pc),Word(Return,src,1,_) if src==a)
                             && v.ty() == f.result
                             && (f.result.is_numeric() || f.result == Type::Bool)
                         {
@@ -1016,7 +1068,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = Slot::encode(v);
                     }
                     IntegerSlice => {
-                        let Op::Native(_, crate::Native::Array(ty), _) = f.code[here].op else {
+                        let Op::Native(_, crate::Native::Array(ty), _) = *stream.payload(f, here)
+                        else {
                             unreachable!()
                         };
                         fuel = fuel.checked_sub(1).ok_or_else(|| fail(OutOfFuel))?;
@@ -1026,7 +1079,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] =
                             Slot::encode(self.runtime.heap.scalar_array(ty, items).map_err(fail)?);
                         if fuel.min(*budget) > 0
-                            && let Word(Move, target, src, 1) = stream.words[pc]
+                            && let Word(Move, target, src, 1) = stream.word(pc)
                             && src == a
                         {
                             slots[base + target as usize] = slots[d];
@@ -1035,7 +1088,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         }
                     }
                     ScalarArray => {
-                        let Op::Native(_, crate::Native::Array(ty), ref regs) = f.code[here].op
+                        let Op::Native(_, crate::Native::Array(ty), ref regs) =
+                            *stream.payload(f, here)
                         else {
                             unreachable!()
                         };
@@ -1053,7 +1107,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             Slot::encode(self.runtime.heap.scalar_array(ty, items).map_err(fail)?);
                     }
                     SmallArray => {
-                        let Op::Native(_, crate::Native::Array(ty), ref regs) = f.code[here].op
+                        let Op::Native(_, crate::Native::Array(ty), ref regs) =
+                            *stream.payload(f, here)
                         else {
                             unreachable!()
                         };
@@ -1084,7 +1139,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     // Verification fixes these signatures. Preserve the native
                     // payload charges, GC safe points and one PC per operation.
                     CellGet | CellSet | ClosureIs | Capture => {
-                        let Op::Native(target, ref n, ref regs) = f.code[here].op else {
+                        let Op::Native(target, ref n, ref regs) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         let v = slots[l]
@@ -1156,17 +1211,90 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         self.runtime.heap.validate(types, value).map_err(fail)?;
                         store_value(&self.runtime.heap, types, slots, d, value).map_err(fail)?;
                     }
+                    Select => {
+                        let Op::Select(ref cases, fallback) = *stream.payload(f, here) else {
+                            unreachable!()
+                        };
+                        if !used.observe {
+                            return Err(fail(WouldBlock));
+                        }
+                        let site = (id, here);
+                        let cursor = self.select_cursors.get(&site).copied().unwrap_or(0);
+                        let mut selection = select::Selection {
+                            runtime: &mut self.runtime,
+                            types,
+                            slots,
+                            base,
+                            layout,
+                            f,
+                            top,
+                            group: &mut used.group,
+                            fuel: &mut fuel,
+                        };
+                        match selection.start(cases, cursor, fallback.is_some(), waker)? {
+                            select::Outcome::Selected(choice) => {
+                                self.select_cursors.insert(site, choice.index + 1);
+                                pc = choice.target;
+                            }
+                            select::Outcome::Default => pc = fallback.unwrap(),
+                            select::Outcome::Pending(request) => {
+                                self.frames[top] = Frame {
+                                    id,
+                                    pc: here,
+                                    base,
+                                    dest,
+                                };
+                                let g = &mut used.group;
+                                if g.ready.is_empty() {
+                                    g.waiting = true;
+                                } else {
+                                    top = g.next();
+                                }
+                                used.paused = Some((top, fuel));
+                                return Ok(Step::Pending(request));
+                            }
+                        }
+                    }
                     Native => {
-                        let Op::Native(target, ref n, ref regs) = f.code[here].op else {
+                        let Op::Native(target, ref n, ref regs) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         for &s in regs {
                             charge(&mut fuel, width(s))?
                         }
                         charge(&mut fuel, width(target))?;
-                        let mut invoke = |args: &mut [Value]| {
+                        let invoke = |args: &mut [Value]| {
                             for (v, &s) in args.iter_mut().zip(regs) {
                                 *v = load_value(&mut self.runtime, types, slots, at(s), f.regs[s])?;
+                            }
+                            if let crate::Native::Cancel = n {
+                                used.group
+                                    .handles
+                                    .retain(|h| h.top != top || h.reg != regs[0]);
+                                return Ok(Ok(Value::Bool(false)));
+                            }
+                            if let crate::Native::Start(name, _, ty) = n {
+                                if !used.observe {
+                                    return Err(WouldBlock);
+                                }
+                                let g = &mut used.group;
+                                if g.handles.len() >= MAX_TASKS {
+                                    return Err(TaskLimit);
+                                }
+                                if g.handles.iter().any(|h| h.top == top && h.reg == target) {
+                                    return Err(InvalidHandle);
+                                }
+                                let state =
+                                    Some(self.runtime.start_request(types, name, args, &mut fuel)?);
+                                g.handles.push(select::Bound {
+                                    top,
+                                    reg: target,
+                                    ty: *ty,
+                                    state,
+                                    lane: g.current,
+                                    span: stream.span(f, here),
+                                });
+                                return Ok(Ok(Value::Bool(true)));
                             }
                             if let crate::Native::Suspend(name, ..) = n {
                                 if !used.observe {
@@ -1185,27 +1313,25 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                     .map(Ok)
                             }
                         };
-                        let v = if regs.len() <= 4 {
-                            invoke(&mut [Value::Bool(false); 4][..regs.len()])
-                        } else {
-                            wide_call(regs.len(), invoke)
-                        }
-                        .map_err(fail)?;
+                        let v = with_args(regs.len(), invoke).map_err(fail)?;
                         match v {
                             Ok(value) => store_value(&self.runtime.heap, types, slots, d, value)
                                 .map_err(fail)?,
                             Err((request, future)) => {
                                 self.frames[top] = Frame { id, pc, base, dest };
                                 let g = &mut used.group;
-                                g.parked.push(Parked {
-                                    id: request,
-                                    future,
-                                    lane: g.current,
-                                    top,
-                                    dest: d,
-                                    ty: f.regs[target],
-                                    span: f.code[here].span,
-                                });
+                                g.parked
+                                    .try_push(Parked {
+                                        id: request,
+                                        choice: None,
+                                        future,
+                                        lane: g.current,
+                                        top,
+                                        dest: d,
+                                        ty: f.regs[target],
+                                        span: stream.span(f, here),
+                                    })
+                                    .map_err(|_| fail(TaskLimit))?;
                                 if g.ready.is_empty() {
                                     g.waiting = true;
                                 } else {
@@ -1217,7 +1343,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         }
                     }
                     Pack => {
-                        let Op::Pack(_, _, ref regs) = f.code[here].op else {
+                        let Op::Pack(_, _, ref regs) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         charge(&mut fuel, c as usize)?;
@@ -1234,7 +1360,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         if slots[l].0 != c as u64 {
                             return Err(fail(InvalidVariant));
                         }
-                        let Op::Read(target, s, tag, k) = f.code[here].op else {
+                        let Op::Read(target, s, tag, k) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         let start = l + types.field(f.regs[s], tag, k).unwrap().0;
@@ -1263,6 +1389,26 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             debit(&mut fuel, budget, 4);
                             continue;
                         }
+                        // Keep frame/slot checks, instruction budgets and GC safe points.
+                        // Overflow takes the original path for the exact source span.
+                        if let Some(leaf) = self.module.4[callee].leaf
+                            && !(self.auto_gc && self.runtime.heap.should_collect())
+                        {
+                            use bytecode::Leaf;
+                            let x = slots[r].0 as i64;
+                            let (cost, value) = match leaf {
+                                Leaf::Identity => (1, Some(x)),
+                                Leaf::Square => (2, x.checked_mul(x)),
+                                Leaf::Offset(k) => (3, x.checked_add(k)),
+                            };
+                            if let Some(v) = value
+                                && fuel.min(*budget) >= cost
+                            {
+                                slots[d] = Slot(v as u64);
+                                debit(&mut fuel, budget, cost);
+                                continue;
+                            }
+                        }
                         slots[next] = slots[r];
                         self.frames[top].pc = pc;
                         top += 1;
@@ -1282,7 +1428,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         pc = 0;
                     }
                     Call => {
-                        let Op::Call(_, callee, ref regs) = f.code[here].op else {
+                        let Op::Call(_, callee, ref regs) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         if top + 1 >= frame_end {
@@ -1315,7 +1461,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         continue 'frame;
                     }
                     Spawn => {
-                        let Op::Spawn(child, ref args) = f.code[here].op else {
+                        let Op::Spawn(child, ref args) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         let group = &mut used.group;
@@ -1365,7 +1511,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         continue 'frame;
                     }
                     Yield => {
-                        let Op::Yield(source) = f.code[here].op else {
+                        let Op::Yield(source) = *stream.payload(f, here) else {
                             unreachable!()
                         };
                         if let Some(r) = source {
@@ -1401,7 +1547,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         }
                     }
                     Return => {
-                        if used.cleanups.has_frame(top) {
+                        if used.cleanups.has_frame(top)
+                            || used.group.handles.iter().any(|h| h.top == top)
+                        {
                             return Err(fail(Trap::InvalidHandle));
                         }
                         charge(&mut fuel, b as usize)?;
@@ -1458,6 +1606,17 @@ impl<'a, 'mem> Vm<'a, 'mem> {
     }
 }
 
+fn with_args<T>(
+    count: usize,
+    invoke: impl FnOnce(&mut [Value]) -> Result<T, Trap>,
+) -> Result<T, Trap> {
+    if count <= 4 {
+        invoke(&mut [Value::Bool(false); 4][..count])
+    } else {
+        wide_call(count, invoke)
+    }
+}
+
 // Keep large scratch arrays out of the dispatcher's native stack frame.
 #[inline(never)]
 fn wide_call<T>(
@@ -1472,6 +1631,7 @@ fn wide_call<T>(
 /// Hard bound for the inline FIFO. No heap allocation on spawn or switch.
 pub const MAX_TASKS: usize = 32;
 struct Parked {
+    choice: Option<select::Choice>,
     future: Option<HostFuture>,
     id: RequestId,
     lane: usize,
@@ -1482,6 +1642,7 @@ struct Parked {
 }
 #[derive(Default)]
 struct Group {
+    handles: Vec<select::Bound>,
     parked: arrayvec::ArrayVec<Parked, MAX_TASKS>,
     waiting: bool,
     count: usize,
@@ -1530,9 +1691,25 @@ pub(crate) struct StackRoots<'a> {
 }
 
 impl StackRoots<'_> {
+    fn active(&self) -> impl Iterator<Item = &Frame> {
+        let g = self.group;
+        let mut seen = 0u32;
+        std::iter::once((g.current, self.top))
+            .chain(g.ready.iter().copied())
+            .chain(g.parked.iter().map(|p| (p.lane, p.top)))
+            .filter(move |&(lane, _)| {
+                let mask = 1u32 << lane;
+                let fresh = seen & mask == 0;
+                seen |= mask;
+                fresh
+            })
+            .flat_map(|(lane, top)| &self.frames[lane * g.frames..=top])
+    }
     pub(crate) fn cost(&self) -> usize {
-        // Preserve the conservative high-water fuel charge.
-        self.slots.len()
+        self.active().fold(
+            self.group.parked.len() + self.group.handles.len(),
+            |cost, frame| cost.saturating_add(1 + self.module.2[frame.id].roots.at(frame.pc).1),
+        )
     }
 
     pub(crate) fn values<'b>(
@@ -1540,20 +1717,15 @@ impl StackRoots<'_> {
         owner: u32,
         pending: &'b mut arrayvec::ArrayVec<(usize, Type), MAX_WIDTH>,
     ) -> impl Iterator<Item = Value> + 'b {
-        let g = self.group;
         let types = &self.module.1;
-        let mut roots = std::iter::once((g.current, self.top))
-            .chain(g.ready.iter().copied())
-            .chain(g.parked.iter().map(|p| (p.lane, p.top)))
-            .flat_map(|(lane, top)| &self.frames[lane * g.frames..=top])
-            .flat_map(|frame| {
-                let f = &self.module.0[frame.id];
-                let layout = &self.module.2[frame.id];
-                layout.roots.iter().map(move |&r| {
-                    let r = usize::from(r);
-                    (frame.base + layout.offsets[r], f.regs[r])
-                })
-            });
+        let mut roots = self.active().flat_map(|frame| {
+            let f = &self.module.0[frame.id];
+            let layout = &self.module.2[frame.id];
+            layout.roots.at(frame.pc).0.iter().map(move |&r| {
+                let r = usize::from(r);
+                (frame.base + layout.offsets[r], f.regs[r])
+            })
+        });
         // Inline payloads overlap between variants. Follow only the active
         // tag, including nested records. Each pending field owns >= one slot.
         std::iter::from_fn(move || {
@@ -1580,6 +1752,7 @@ impl StackRoots<'_> {
                 }
             }
         })
+        .chain(self.group.handles.iter().filter_map(|h| h.ready()))
     }
 }
 
@@ -1710,10 +1883,10 @@ mod tests {
             Box::new([Function {
                 name: "f".into(),
                 params: 3,
-                result: Type::I64,
+                result: outer,
                 regs: Box::new([Type::I64, Type::F64, outer]),
                 code: Box::new([Instruction {
-                    op: Op::Return(0),
+                    op: Op::Return(2),
                     span: Span::default(),
                 }]),
             }]),

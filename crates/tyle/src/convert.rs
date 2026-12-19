@@ -482,7 +482,7 @@ impl<A: Arguments, R: Tyle> Tyle for Callback<A, R> {
         if !Arc::ptr_eq(&self.module.0, &m.0) {
             return Err(Trap::InvalidHandle);
         }
-        h.text(&m.functions()[self.id].name)
+        h.text(m.signature(self.id).ok_or(Trap::UnknownFunction)?.0)
     }
 }
 impl<A: Arguments, R: Tyle> Read<'_> for Callback<A, R> {

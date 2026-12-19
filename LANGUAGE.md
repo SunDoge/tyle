@@ -15,7 +15,7 @@
 | 错误 | 缺失用 `Option<T>`，可恢复错误用 `Result<T,E>`。用 `?` 传播、`try` 建立局部 Result 边界、`match` 消费。Trap 交给宿主 |
 | 迭代 | `for x in source`、`while`、`loop`。标签和 `break value;` 用于明确退出路径 |
 | 回调 | 类型写 `fn(i64) -> i64`，保存闭包写 `[base] |x| base + x`。只有标记 `#[trailing]` 的调用可接尾随块 |
-| 并发和清理 | 普通调用可以挂起，`task` 创建协作任务，`yield` 让出执行权，宿主驱动。块内 `defer` 只登记同步 void 导入 |
+| 并发和清理 | 普通调用可以挂起，`task` 启动任务，`select` 等待多个宿主操作，`yield` 让出执行权，宿主驱动。块内 `defer` 只登记同步 void 导入 |
 | 模块与权限 | 项目使用 `tyle.toml`、`use` 和 `pub`。`import fn` 需宿主授权，公开可见性不授予能力 |
 
 ## 类型值和求值时机
@@ -340,6 +340,34 @@ fn main() -> i64 {
 - 单次宿主调用构成一个任务组。即使入口函数先返回，仍须等所有子孙任务结束才交付结果。任何任务的 Trap 都会中止整组。丢弃未完成的宿主迭代器取消整组。
 - 通过寄存器 VM 的 `Vm::task` 可按序观察示例中的 0、1、2、11、12 和最终结果 42。CLI 只输出 42。Wasm 后端拒绝含 Spawn 指令的模块。见[工作区规则](RUNTIME.md#并发任务组)。
 
+## select 多路等待
+
+`select { ... }` 同时等待多个宿主操作，只执行一个分支。这里的 `select` 是上下文关键字，已有的 `fn select(...)` 和普通调用仍然可用。操作必须是直接的 `#[suspend]` 导入调用或局部任务句柄。宿主负责提供计时器、网络和取消等能力。
+
+```tyle
+#[suspend] import fn read() -> str;
+#[suspend] import fn tick() -> i64;
+
+fn main() -> str {
+    let message = task read();
+    loop {
+        select {
+            text = message => break text,
+            n = tick() => { yield n; },
+        }
+    }
+}
+```
+
+执行 `cargo run -q -p tyle-compiler --example select` 运行[完整宿主示例](crates/compiler/examples/select.rs)。第一次计时器就绪，原来的读取操作会保留到下一轮。
+
+- 每个分支用 `名称 = 操作 => 结果`，用 `_` 忽略结果。名称只在该分支可见，绑定不可变。候选操作的结果类型可以不同，各分支最终产生的值必须同型。分支支持表达式、块、`break` 和 `continue`。块内可以提前返回。
+- 作为语句使用时，正常结束的分支应返回 void。作为表达式使用时可以写 `let n = select { x = tick() => x, else => 0 };`。至少要有一个操作，`else` 只能出现一次且放在最后。
+- 先按源码顺序求各调用的实参，每个实参只求值一次，再按源码顺序登记临时请求。参数里的普通调用仍可能挂起。多个操作同时就绪时，同一 VM 的同一处 `select` 从上次胜者的下一项开始轮询。若全部未就绪，有 `else` 就立即执行它，否则挂起当前协程。其他协程可继续运行。
+- `let h = task read();` 登记一次宿主请求。Rust Future 由宿主驱动，在参与等待时轮询。未选中的句柄可继续等待，选中后即消费，再次等待会触发 InvalidHandle。同一轮不能重复使用一个句柄。句柄只能用于当前作用域内的等待，不能复制、捕获、传参或返回。退出作用域时释放请求。
+- 未选中的临时 Future 会被丢弃，手动请求 ID 会失效。宿主已产生的副作用无法撤销。若需要保留请求，先用 `let h = task ...;` 绑定。普通 `task worker();` 的协作任务语义不变。
+- `#[pure]` 和 `#[no_suspend]` 中禁止多路等待和启动请求，即使带有 `else`。需要寄存器 VM，详见[宿主请求的调度规则](RUNTIME.md#多路等待)。
+
 ## Result、try 与错误传播
 
 `try` 是保留字。表达式 `try { 语句… 末尾表达式 }` 产生 `Result<T,E>`，末尾表达式不带分号。可在任何返回类型的函数中局部处理错误。见[完整示例](examples/try.tyl)。
@@ -484,6 +512,10 @@ LoopStmt     = LoopExpr, [ ";" ] | [ Label, ":" ], ( "while", Expression |
 LoopJump     = "break", [ Label ], [ Expression ], ";" | "continue", [ Label ], ";" ;
 DeferStmt    = "defer", FnName, Arguments, ";" ;
 TaskStmt     = "task", FnName, Arguments, ";" ;
+TaskBinding  = "let", Identifier, "=", "task", FnName, Arguments, ";" ;
+SelectExpr   = "select", "{", SelectArm, { ",", SelectArm }, [ ",", "else", "=>", SelectBody ], [ "," ], "}" ;
+SelectArm    = ( Identifier | "_" ), "=", ( FnName, Arguments | Identifier ), "=>", SelectBody ;
+SelectBody   = Expression | BlockValue | "break", [ Label ], [ Expression ] | "continue", [ Label ] ;
 YieldStmt    = "yield", [ Expression ], ";" ;
 Trailing     = [ "|", Identifier, { ",", Identifier }, "|" ], BlockValue ;
 TryBlock     = "try", "{", { Statement }, Expression, "}" ;
@@ -519,6 +551,7 @@ Postfix      = Arguments | "?" | ".", Identifier, [ Arguments ] | ".", TupleInde
 | E239 / E240 | 需要闭包参数类型或闭包体引用了未绑定的名字 |
 | E237 | 状态结构体或初始化签名不合法 |
 | E255 / T019 | defer 目标不合法或任务组登记数超限 |
+| E259 | select 分支、候选操作或任务句柄用法不合法 |
 | E236 | task 所在函数、调用形式或目标返回类型不符合要求 |
 | E234 | 禁止挂起的上下文调用了可能挂起的操作或启动任务 |
 | E235 | 接口组合、方法、约束或实现断言不成立 |

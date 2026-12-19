@@ -92,7 +92,7 @@ pub(super) fn convert(value: Value, to: Type) -> Result<Value, Trap> {
 // Keep the width in the spare byte of the opcode. The hot path never
 // decodes tagged Values or revisits the verifier's instruction stream.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Width {
     I8,
     I16,

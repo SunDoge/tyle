@@ -352,7 +352,6 @@ pub unsafe extern "C" fn tyle_call(
                 .map(|v| v.decode(types, &mut runtime.heap))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut machine = Vm::with_runtime(module, &mut vm.slots, &mut vm.frames, runtime);
-            machine.set_auto_gc(true);
             let v = machine
                 .call(name, &values, fuel)
                 .map_err(|e| Error(2, e.span, format!("{:?}", e.trap)))?;

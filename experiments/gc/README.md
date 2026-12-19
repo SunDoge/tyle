@@ -1,6 +1,6 @@
 # Tyle GC 实验 · 2026-12-18
 
-长生命周期 VM 可以选择 Tyle 自研的增量回收。大根集上，它缩短了回收步骤的尾延迟，峰值内存也低于 gc-arena。Anvix 每包创建的短生命周期 VM 建议继续关闭自动 GC。gc-arena 仅链接到独立实验程序，主工作区没有新增依赖。默认回收策略保持不变。
+寄存器 VM 现在默认开启自动增量回收。大根集上，它缩短了回收步骤的尾延迟，峰值内存也低于 gc-arena。Anvix 每包创建的短生命周期 VM 建议继续关闭自动 GC。gc-arena 仅链接到独立实验程序，主工作区没有新增依赖。下表保留测量当时的数据，各基准显式区分回收策略。
 
 ## 复现
 
@@ -21,7 +21,7 @@ taskset -c 4 python3 experiments/gc/run.py --runs 7 --stack --anvix ../anvix
 
 用真实 SDK、模块导入和三个 BUILD.tyl 的 build 函数。每个文件编译一次，三种配置分别预热 100 次，测 1,000 次。复用 Slot 和 Frame，每次新建和销毁 VM，使用与 Anvix 相同的 64 MiB、524,288 对象和 1,600 万 fuel 上限。测试入口在脚本内构造固定 Linux release 上下文，核对返回数组长度。未包含 Rust 绑定转换、规则展开及构建执行。这里仅比较 Tyle VM 的三种配置。
 
-| 文件 | 规则 | 默认关闭 P50 / P99 µs | 自动全量 P50 / P99 µs | 自动增量 P50 / P99 µs |
+| 文件 | 规则 | 关闭自动回收 P50 / P99 µs | 自动全量 P50 / P99 µs | 自动增量 P50 / P99 µs |
 | --- | ---: | ---: | ---: | ---: |
 | examples/tyle/BUILD.tyl | 3 | 1.43 / 1.58 | 2.04 / 2.30 | 1.49 / 1.68 |
 | release/BUILD.tyl | 1 | 0.84 / 0.94 | 0.86 / 0.97 | 0.89 / 0.95 |
@@ -99,3 +99,58 @@ size -A /tmp/tyle-minimal | grep '^.text'
 堆实验对比相同逻辑对象图的两种实现。Tyle 路径包含带代际的句柄、动态类型校验和堆上限，gc-arena 路径使用静态类型和直接引用。计时没有覆盖 VM 栈扫描和 fuel。不能将速度比解释成替换 Tyle GC 后的整机加速比。
 
 如果继续评估，先为相同 VM 指令流实现实验后端，验证 8 字节 Slot、跨回收的宿主强弱引用、暂停任务、固定工作区和宿主 allocator、OOM 恢复及确定性 fuel。增量步骤的 P99 不能作为最坏停顿保证。参考 [gc-arena 0.7.0](https://docs.rs/gc-arena/0.7.0/gc_arena/arena/struct.Arena.html)。
+
+## 寄存器 VM 微基准 · 2026-12-19
+
+本节使用早期宽指令表实现。下节记录改用 AUX 后的结果。
+
+Intel Core Ultra 9 285K，x86_64-unknown-linux-gnu，rustc 1.100.1，Cargo release。固定 CPU 0。编译与栈分配在计时外。每次调用使用独立 VM，开启 profiling，预热 5 次后取 50 次耗时的下中位数，再取 3 轮的中位数。基线取 698c025，显式开启自动与增量回收，使用同一组源码，去掉旧版没有的统计字段。表中时间是每次运行整个脚本的微秒数。
+
+| 负载 | 698c025 | 当前默认 | 紧凑指令 | 默认 / 紧凑指令字节 |
+| --- | ---: | ---: | ---: | ---: |
+| 调用 20,000 次加一函数 | 464.17 | 250.47 | 246.08 | 96 / 56 |
+| 建 128 项 Map，重复查同一键 5,000 次 | 1877.84 | 493.10 | 495.20 | 280 / 148 |
+| 拼接空串 5,000 次 | 282.47 | 199.00 | 197.51 | 152 / 84 |
+| 字符串分割和读取 4,000 次 | 997.21 | 1011.64 | 1019.63 | 192 / 104 |
+
+最后一项默认格式比基线慢约 1.4%，三轮共 150 个样本中观测到最长单次回收 5.56 微秒。这个值不能推断真实窗口帧时间。前几项专门覆盖可内联小函数、重复键命中与空串复用，随机查询和一般拼接不具备同样收益。指令字节数不含原始 IR、常量、存活表、堆和可执行文件。紧凑格式在这些程序上共从 720 字节减至 392 字节，耗时没有一致优势，保持可选。
+
+```sh
+cargo build --release -p tyle-compiler --example vm_timing
+taskset -c 0 target/release/examples/vm_timing
+cargo build --release -p tyle-compiler --example vm_timing --features tyle-vm/compact-bytecode
+taskset -c 0 target/release/examples/vm_timing
+```
+
+## IR 压缩与 AUX 实验 · 2026-12-19
+
+同一台机器，固定 CPU 0。生成 256 个数值函数，源码 57,380 字节。使用独立的 `module_memory` 进程预热一次后统计编译返回时仍持有的 Rust 堆分配请求字节数，包含模块元数据、IR、指令和常量。释放模块后核对净分配归零。源码已预先读入，栈、分配器内部开销、RSS 与编译峰值均未计入。编译耗时使用无分配计数器的 `compile_timing`，包含验证和可选压缩，每轮预热后取 101 次的中位数，表中列出 3 轮中位数。
+
+| 配置 | 指令流 B | 模块保留 B | 编译 μs | sum.tyl 保留 B | containers.tyl 保留 B | closures.tyl 保留 B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 字节 | 34,816 | 619,158 | 1,813.92 | 2,028 | 7,990 | 7,649 |
+| 8 字节 + 压缩 IR | 34,816 | 279,190 | 1,844.13 | 940 | 6,038 | 6,129 |
+| 4 字节 + AUX | 17,408 | 603,798 | 1,834.83 | 1,980 | 7,834 | 7,549 |
+| 4 字节 + AUX + 压缩 IR | 17,408 | 263,830 | 1,883.04 | 892 | 5,882 | 6,029 |
+
+沿用上节的执行负载与采样方法。每次脚本执行耗时单位为微秒。微基准有硬件和调度噪声，几个百分点的差异需要结合目标应用复测。
+
+| 配置 | 小函数 | Map | 空串 | 分割 | 四项指令总字节 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 字节 | 227.94 | 479.57 | 183.54 | 976.53 | 720 |
+| 8 字节 + 压缩 IR | 227.00 | 478.24 | 188.68 | 981.89 | 720 |
+| 4 字节 + AUX | 257.03 | 476.83 | 189.25 | 983.81 | 364 |
+| 4 字节 + AUX + 压缩 IR | 256.23 | 487.89 | 198.36 | 1,002.13 | 364 |
+
+默认的 `Host::load` 采用 8 字节指令与压缩 IR。复现四组配置可从仓库根目录执行以下命令，替换 `--functions 256` 为脚本路径可测单个样例。
+
+```bash
+for feature in "" "--features tyle-vm/compact-bytecode"; do
+  cargo build --release -p tyle-compiler --example vm_timing --example module_memory --example compile_timing $feature
+  for ir in "" "--compact-ir"; do
+    taskset -c 0 target/release/examples/module_memory --functions 256 $ir
+    taskset -c 0 target/release/examples/compile_timing --functions 256 $ir
+    taskset -c 0 target/release/examples/vm_timing $ir
+  done
+done
+```
