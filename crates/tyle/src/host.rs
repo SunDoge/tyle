@@ -4,6 +4,38 @@ use super::*;
 use std::collections::BTreeMap;
 use vm::{Frame, Slot};
 
+/// Shared by function and trait exports. Rust patterns may use Tyle keywords.
+#[doc(hidden)]
+pub fn export_params(args: &[(&str, String, &str)], method: bool) -> (String, String) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut params = String::new();
+    let mut inputs = String::new();
+    for (i, (label, ty, default)) in args.iter().enumerate() {
+        let mut name = if tyle_compiler::is_identifier(label)
+            && !matches!(*label, "usize" | "isize" | "host_receiver" | "self")
+        {
+            (*label).to_owned()
+        } else {
+            format!("arg{i}")
+        };
+        while !names.insert(name.clone()) {
+            name.push('_');
+        }
+        if method || i > 0 {
+            params.push(',');
+        }
+        params.push_str(&name);
+        params.push(':');
+        params.push_str(ty);
+        params.push_str(default);
+        if method {
+            inputs.push(',');
+            inputs.push_str(&name);
+        }
+    }
+    (params, inputs)
+}
+
 #[derive(Debug, snafu::Snafu)]
 pub enum BindError {
     #[snafu(transparent)]

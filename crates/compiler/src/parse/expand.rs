@@ -27,6 +27,20 @@ fn end(tokens: &[Token], start: usize, left: &str, right: &str) -> Result<usize>
     }
     Err(bad(tokens[start].span))
 }
+// Parameter defaults may contain record literals. Only a brace outside
+// the parameter list starts the item body.
+pub(super) fn body_start(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    tokens.iter().position(|t| {
+        match t.text {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            "{" if depth == 0 => return true,
+            _ => {}
+        }
+        false
+    })
+}
 pub(super) fn group<'a>(src: &[Token<'a>], arena: &'a Bump) -> Result<Vec<Tokens<'a>>> {
     group_with(src, arena, None)
 }
@@ -119,9 +133,7 @@ fn group_with<'a>(
                 .map(|j| i + j)
                 .ok_or_else(|| bad(first.span))?,
             "interface" | "impl" | "module" | "fn" | "enum" | "struct" => {
-                let start = src[i..]
-                    .iter()
-                    .position(|t| t.text == "{")
+                let start = body_start(&src[i..])
                     .map(|j| i + j)
                     .ok_or_else(|| syntax(first.span))?;
                 end(src, start, "{", "}")?
@@ -548,7 +560,7 @@ pub(super) fn expand_prepared<'a>(
     arena: &'a Bump,
     eof: Token<'a>,
     stage: bool,
-    mut generics: lower::generic::Generics,
+    mut generics: lower::generic::Generics<'a>,
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
         g.iter().any(|t| matches!(t.text, "void" | "loop" | "Cell"))
@@ -783,7 +795,7 @@ pub(super) fn expand_prepared<'a>(
             types,
             &mut nodes,
             arena,
-            &mut generics.interfaces,
+            &mut generics,
             &mut constants,
         )?;
         for (actual, target, span) in state.checks.drain(..) {
@@ -889,7 +901,7 @@ fn signature(
                 }
                 ")" if depth > 0 => depth -= 1,
                 ">" => depth = depth.checked_sub(1).ok_or_else(error)?,
-                "," | ")" | "{" if depth == 0 => break,
+                "," | ")" | "{" | "=" if depth == 0 => break,
                 _ => {}
             }
             name.push_str(aliases.get(t.text).map_or(t.text, |alias| alias.text));
@@ -916,6 +928,16 @@ fn signature(
                 return Err(error());
             }
             inputs.push(read(&mut i)?);
+            // Defaults don't participate in inference. Parse them on the
+            // specialized declaration, once the parameter types are known.
+            if eat(&mut i, "=") {
+                while !matches!(item.get(i).ok_or_else(error)?.text, "," | ")") {
+                    if item[i].text == "{" {
+                        i = end(item, i, "{", "}")?;
+                    }
+                    i += 1;
+                }
+            }
             if eat(&mut i, ")") {
                 break;
             }

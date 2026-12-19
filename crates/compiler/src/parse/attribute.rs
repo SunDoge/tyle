@@ -11,6 +11,7 @@ pub(super) enum Attribute {
     NoSuspend,
     Suspend,
     State,
+    DeriveEq,
     Pure,
     Trailing,
 }
@@ -33,6 +34,24 @@ pub(super) fn prefix_with(
 ) -> Result<Option<Attribute>> {
     let mut found = None;
     while let Some(hash) = src.get(*i).filter(|t| t.text == "#") {
+        if src.get(*i + 2).is_some_and(|t| t.text == "derive") {
+            if found.is_some()
+                || !src[*i..]
+                    .iter()
+                    .take(7)
+                    .map(|t| t.text)
+                    .eq(["#", "[", "derive", "(", "Eq", ")", "]"])
+                || !matches!(src.get(*i + 7).map(|t| t.text), Some("struct" | "enum"))
+            {
+                return Err(diag(
+                    "E106",
+                    "expected #[derive(Eq)] on a struct or enum",
+                    hash.span,
+                ));
+            }
+            *i += 7;
+            return Ok(Some(Attribute::DeriveEq));
+        }
         let malformed = || diag("E106", "expected #[name] without arguments", hash.span);
         let [_, left, name, right, ..] = &src[*i..] else {
             return Err(malformed());
@@ -98,7 +117,7 @@ pub(super) fn parameters(item: &mut Vec<Token>) -> Result<()> {
     let mut write = 0;
     while read < item.len() {
         match item[read].text {
-            "{" => break,
+            "{" if depth == 0 => break,
             "(" => depth += 1,
             ")" if depth == 1 => break,
             ")" => depth = depth.saturating_sub(1),

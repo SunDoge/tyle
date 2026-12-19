@@ -6,7 +6,41 @@ use syn::{
     Data, DeriveInput, Fields, FnArg, Item, ReturnType, Signature, TraitItem, parse_macro_input,
 };
 
-#[proc_macro_derive(Tyle)]
+fn default_suffix(attrs: &[syn::Attribute]) -> syn::Result<String> {
+    use syn::{Expr, Lit};
+    let mut suffix = String::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("tyle")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("default") || !suffix.is_empty() {
+                return Err(meta.error("expected one default = literal"));
+            }
+            let expr: Expr = meta.value()?.parse()?;
+            let (value, negative) = match &expr {
+                Expr::Unary(u) if matches!(u.op, syn::UnOp::Neg(_)) => (&*u.expr, true),
+                _ => (&expr, false),
+            };
+            let literal = match value {
+                Expr::Lit(l) => match &l.lit {
+                    Lit::Int(n) => n.base10_digits().to_owned(),
+                    Lit::Float(n) => n.base10_digits().to_owned(),
+                    Lit::Bool(b) if !negative => b.value.to_string(),
+                    Lit::Str(s) if !negative => serde_json::to_string(&s.value())
+                        .unwrap()
+                        .replace('$', "\\u0024"),
+                    _ => return Err(meta.error("expected a number, boolean or string")),
+                },
+                Expr::Array(a) if !negative && a.elems.is_empty() => "[]".into(),
+                Expr::Path(p) if !negative && p.path.is_ident("None") => ".None".into(),
+                _ => return Err(meta.error("expected a literal, [] or None")),
+            };
+            suffix = format!(" = {}{}", if negative { "-" } else { "" }, literal);
+            Ok(())
+        })?;
+    }
+    Ok(suffix)
+}
+
+#[proc_macro_derive(Tyle, attributes(tyle))]
 pub fn derive(input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as DeriveInput);
     expand_derive(item)
@@ -15,6 +49,16 @@ pub fn derive(input: TokenStream) -> TokenStream {
 }
 fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     let name = &item.ident;
+    let mut marker = "";
+    for attr in item.attrs.iter().filter(|a| a.path().is_ident("tyle")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("eq") || !marker.is_empty() {
+                return Err(meta.error("expected a single #[tyle(eq)]"));
+            }
+            marker = "#[derive(Eq)] ";
+            Ok(())
+        })?;
+    }
     let lifetime = match item.generics.params.iter().collect::<Vec<_>>().as_slice() {
         [] => None,
         [syn::GenericParam::Lifetime(p)] if p.bounds.is_empty() => Some(&p.lifetime),
@@ -75,6 +119,13 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
         for (i, field) in fields.iter().enumerate() {
             let id = format_ident!("value_{}", i);
             let ty = &field.ty;
+            let default = default_suffix(&field.attrs)?;
+            if field.ident.is_none() && !default.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "defaults require named fields",
+                ));
+            }
             dependencies.push(quote!(types.add::<#ty>();));
             let key = field
                 .ident
@@ -90,7 +141,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
             values.push(quote!(#member fields.read::<#ty>()?));
             ids.push(id);
             decls.push(quote!(
-                format!("{}{}{}", if public && !#is_enum { "pub " } else { "" }, #prefix,<#ty as ::tyle::Tyle>::name())
+                format!("{}{}{}{}", if public && !#is_enum { "pub " } else { "" }, #prefix,<#ty as ::tyle::Tyle>::name(),#default)
             ));
             metadata.push(quote!{
                 if case.fields[#i].0!=#key || case.fields[#i].1!=<#ty as ::tyle::Tyle>::ty(types)? {return Err(::tyle::Trap::SignatureMismatch);}
@@ -137,11 +188,11 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
             fn name()->String{stringify!(#name).into()}
             fn dependencies(types:&mut ::tyle::Declarations){#(#dependencies)*}
             fn matches_name(name:&str)->bool{name==stringify!(#name)}
-            fn declaration()->String{let public = false; let cases:[String;#count]=[#(#declarations),*]; #declaration}
+            fn declaration()->String{let public = false; let cases:[String;#count]=[#(#declarations),*]; format!("{}{}",#marker,#declaration)}
             fn public_declaration()->String{
                 let public = true;
                 let cases:[String;#count]=[#(#declarations),*];
-                format!("pub {}", #declaration)
+                format!("{}pub {}",#marker, #declaration)
             }
             fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
                 struct SchemaSite;
@@ -182,13 +233,31 @@ pub fn export(attr: TokenStream, input: TokenStream) -> TokenStream {
         .into_compile_error()
         .into();
     }
-    let item = parse_macro_input!(input as Item);
+    let mut item = parse_macro_input!(input as Item);
     let generated = match &item {
         Item::Fn(f) if !trailing || f.sig.asyncness.is_none() => function(&f.sig, &f.vis, trailing),
         Item::Trait(t) if !trailing => interface(t),
         _ => Err(syn::Error::new_spanned(&item, "expected function or trait")),
     }
     .unwrap_or_else(syn::Error::into_compile_error);
+    let strip = |sig: &mut Signature| {
+        for arg in &mut sig.inputs {
+            if let FnArg::Typed(a) = arg {
+                a.attrs.retain(|a| !a.path().is_ident("tyle"));
+            }
+        }
+    };
+    match &mut item {
+        Item::Fn(f) => strip(&mut f.sig),
+        Item::Trait(t) => {
+            for member in &mut t.items {
+                if let TraitItem::Fn(f) = member {
+                    strip(&mut f.sig);
+                }
+            }
+        }
+        _ => {}
+    }
     quote!(#item #generated).into()
 }
 
@@ -196,6 +265,7 @@ struct Params<'a> {
     args: Vec<&'a syn::Type>,
     ret: syn::Type,
     names: Vec<String>,
+    defaults: Vec<String>,
 }
 fn params(sig: &Signature, method: bool) -> syn::Result<Params<'_>> {
     let bad = || {
@@ -223,14 +293,24 @@ fn params(sig: &Signature, method: bool) -> syn::Result<Params<'_>> {
     }
     let mut args = vec![];
     let mut names = vec![];
+    let mut defaults = vec![];
     for (i, arg) in inputs.enumerate() {
         let FnArg::Typed(arg) = arg else {
             return Err(bad());
         };
         args.push(&*arg.ty);
-        names.push(format!("arg{i}"));
+        defaults.push(default_suffix(&arg.attrs)?);
+        names.push(match &*arg.pat {
+            syn::Pat::Ident(p) => p.ident.to_string().trim_start_matches("r#").to_owned(),
+            _ => format!("arg{i}"),
+        });
     }
-    Ok(Params { args, ret, names })
+    Ok(Params {
+        args,
+        ret,
+        names,
+        defaults,
+    })
 }
 // A reference may point into the borrowed receiver or an input arena.
 // End the shared borrow before writing the result back into the heap.
@@ -250,7 +330,12 @@ fn write_output(ret: &syn::Type) -> Tokens {
     quote!(::tyle::Tyle::write(result, &module, heap))
 }
 fn function(sig: &Signature, vis: &syn::Visibility, trailing: bool) -> syn::Result<Tokens> {
-    let Params { args, ret, names } = params(sig, false)?;
+    let Params {
+        args,
+        ret,
+        names,
+        defaults,
+    } = params(sig, false)?;
     let name = &sig.ident;
     let write = write_output(&ret);
     let n = args.len();
@@ -288,8 +373,8 @@ fn function(sig: &Signature, vis: &syn::Visibility, trailing: bool) -> syn::Resu
                 },move |module,runtime| grant(module,runtime,cost))
             }
             pub fn declaration()->String{
-                let args:[String;#n]=[#(format!("{}:{}",#names,<#args as ::tyle::Tyle>::name())),*];
-                format!("{}import fn {}({})->{};",#marker,stringify!(#name),args.join(","),<#ret as ::tyle::Tyle>::name())
+                let (args,_)=::tyle::export_params(&[#((#names,<#args as ::tyle::Tyle>::name(),#defaults)),*],false);
+                format!("{}import fn {}({})->{};",#marker,stringify!(#name),args,<#ret as ::tyle::Tyle>::name())
             }
             pub fn grant(module:&::tyle::Module,runtime:&mut ::tyle::Runtime,cost:u64)->::std::result::Result<(),::tyle::Trap>{
                 let module=module.clone();
@@ -322,7 +407,12 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
         let TraitItem::Fn(f) = member else {
             return Err(syn::Error::new_spanned(member, "only methods can be bound"));
         };
-        let Params { args, ret, names } = params(&f.sig, true)?;
+        let Params {
+            args,
+            ret,
+            names,
+            defaults,
+        } = params(&f.sig, true)?;
         dependencies.push(quote! {
             #(types.add::<#args>();)*
             types.add::<#ret>();
@@ -332,12 +422,10 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
         let indices = 1..=args.len();
         let write = write_output(&ret);
         methods.push(quote!{
-            let mut params=String::new();
-            let mut inputs=String::new();
-            #(params.push_str(&format!(",{}:{}",#names,<#args as ::tyle::Tyle>::name()));inputs.push_str(concat!(",",#names));)*
+            let (params,inputs)=::tyle::export_params(&[#((#names,<#args as ::tyle::Tyle>::name(),#defaults)),*],true);
             let ret=<#ret as ::tyle::Tyle>::name();
             api.push_str(&format!("fn {}(self{})->{};", stringify!(#method),params,ret));
-            imports.push_str(&format!("import fn {}(obj:{}{})->{};",#import,#ptr,params,ret));
+            imports.push_str(&format!("import fn {}(host_receiver:{}{})->{};",#import,#ptr,params,ret));
             body.push_str(&format!("fn {}(self{})->{} {{ return {}(self.handle{}); }}",stringify!(#method),params,ret,#import,inputs));
         });
         grants.push(quote!{{

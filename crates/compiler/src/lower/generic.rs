@@ -4,7 +4,10 @@ use super::*;
 use std::cell::Cell;
 
 #[derive(Default)]
-pub(crate) struct Generics {
+pub(crate) struct Generics<'a> {
+    pub fields: BTreeMap<(Type, usize, usize), Expr<'a>>,
+    pub method_defaults: Vec<BTreeMap<usize, (Annotation, Expr<'a>)>>,
+    pub equality: BTreeMap<Type, Span>,
     pub lengths: BTreeMap<String, usize>,
     pub interfaces: super::interfaces::Interfaces,
     pub reserved: std::collections::BTreeSet<String>,
@@ -202,7 +205,9 @@ impl<'a> Builder<'a> {
             Arguments::Expressions(a) => a.len(),
             Arguments::Registers(r) => r.len(),
         };
-        if count != sig.inputs.len() {
+        if count > sig.inputs.len()
+            || count < sig.inputs.len() && matches!(args, Arguments::Registers(_))
+        {
             return Err(arity(span));
         }
         let mut solution = Solution {
@@ -215,12 +220,13 @@ impl<'a> Builder<'a> {
         }
         // All arguments see the same initial constraints. Never feed an
         // earlier argument's defaults into the next one's contextual check.
-        let mut inputs = vec![0; count];
-        let mut locations = vec![span; count];
+        let mut inputs = vec![usize::MAX; sig.inputs.len()];
+        let mut locations = vec![span; sig.inputs.len()];
         let ordered = match args {
             Arguments::Expressions(a) => Some(arguments::plan(
-                a,
+                arguments::actuals(a),
                 sig.labels.iter().map(String::as_str),
+                arguments::Site::Call { trailing: false },
                 span,
             )?),
             Arguments::Registers(_) => None,
@@ -292,8 +298,17 @@ impl<'a> Builder<'a> {
             return Err(arity(span));
         }
         for (i, (&r, (_, t))) in inputs.iter().zip(&f.params).enumerate() {
-            let location = locations[i];
-            self.require(r, *t, location)?;
+            if r != usize::MAX {
+                self.require(r, *t, locations[i])?;
+            }
+        }
+        if count < inputs.len() {
+            self.fill_defaults(
+                &mut inputs,
+                |i| arguments::parameter(f, i),
+                arguments::Site::Call { trailing: false },
+                span,
+            )?;
         }
         let r = self.reg(f.result.ty, span)?;
         self.known[r] = f.result.exact;

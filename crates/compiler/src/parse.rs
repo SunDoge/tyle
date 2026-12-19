@@ -49,6 +49,7 @@ pub struct Decl<'a> {
     pub extension: Option<u16>,
     pub name: Token<'a>,
     pub params: Vec<(Token<'a>, Annotation)>,
+    pub defaults: std::collections::BTreeMap<usize, Expr<'a>>,
     pub result: Annotation,
     pub test: bool,
     pub imported: bool,
@@ -131,6 +132,7 @@ pub enum Expression<'a> {
     Tuple(Vec<Expr<'a>>),
     Construct(Option<Type>, Token<'a>, Shape, Fields<'a>, bool),
     Update(Type, Token<'a>, Fields<'a>, Box<Expr<'a>>),
+    Record(Fields<'a>, Option<Box<Expr<'a>>>),
     Match(Box<Expr<'a>>, Vec<Arm<'a>>),
     Call(&'a str, Vec<Expr<'a>>),
     Neg(Box<Expr<'a>>),
@@ -442,6 +444,8 @@ fn scan<'a>(
 }
 
 struct Parser<'a> {
+    fields: std::collections::BTreeMap<(Type, usize, usize), Expr<'a>>,
+    equality: std::collections::BTreeMap<Type, Span>,
     tokens: Vec<Token<'a>>,
     pos: usize,
     nodes: usize,
@@ -470,10 +474,13 @@ fn parse_tokens<'a>(
     types: Registry,
     nodes: &mut usize,
     arena: &'a bumpalo::Bump,
-    interfaces: &mut lower::interfaces::Interfaces,
+    generics: &mut lower::generic::Generics<'a>,
     constants: &mut Vec<Stmt<'a>>,
 ) -> Result<(Vec<Decl<'a>>, Registry)> {
+    let interfaces = &mut generics.interfaces;
     let mut p = Parser {
+        fields: Default::default(),
+        equality: Default::default(),
         nested: 0,
         uses_blocks: false,
         in_pattern: false,
@@ -547,6 +554,7 @@ fn parse_tokens<'a>(
         let marked = marker == Some(Attribute::Trailing);
         let mut name = p.name()?;
         p.expect("(")?;
+        let mut defaults = std::collections::BTreeMap::new();
         let mut callback = None;
         let mut params = Vec::new();
         let mutable_receiver = owner.is_some() && p.eat("mut");
@@ -589,6 +597,9 @@ fn parse_tokens<'a>(
                     break;
                 }
                 params.push((param, p.annotation()?));
+                if p.eat("=") {
+                    defaults.insert(params.len() - 1, p.default_value()?);
+                }
                 if params.len() > MAX_REGS {
                     return Err(limit(param.span));
                 }
@@ -620,13 +631,29 @@ fn parse_tokens<'a>(
             return Err(diag("E256", "#[test] expects fn() -> bool", name.span));
         }
         if let Some((ty, requirement)) = owner {
+            let default_id = if defaults.is_empty() {
+                None
+            } else {
+                let id = generics.method_defaults.len();
+                generics.method_defaults.push(
+                    std::mem::take(&mut defaults)
+                        .into_iter()
+                        .map(|(i, value)| (i - 1, (params[i].1, value)))
+                        .collect(),
+                );
+                Some(id)
+            };
             interfaces.method(
                 ty,
                 requirement,
                 name,
                 &params,
                 result,
-                (marker == Some(Attribute::NoSuspend), mutable_receiver),
+                (
+                    marker == Some(Attribute::NoSuspend),
+                    mutable_receiver,
+                    default_id,
+                ),
             )?;
             if requirement {
                 p.expect(";")?;
@@ -649,6 +676,7 @@ fn parse_tokens<'a>(
             },
             name,
             params,
+            defaults,
             result,
             test,
             imported,
@@ -669,6 +697,8 @@ fn parse_tokens<'a>(
     p.types
         .validate()
         .map_err(|m| diag("E210", m, Span::default()))?;
+    generics.fields.extend(p.fields);
+    generics.equality.extend(p.equality);
     *nodes = p.nodes;
     Ok((out, p.types))
 }
@@ -749,6 +779,9 @@ impl<'a> Parser<'a> {
             .types
             .lookup(name.text)
             .ok_or_else(|| syntax(name.span))?;
+        if keyword.attribute == Some(Attribute::DeriveEq) {
+            self.equality.insert(ty, keyword.span);
+        }
         if keyword.validates
             && let Some(n) = keyword.assertion
         {
@@ -759,7 +792,7 @@ impl<'a> Parser<'a> {
             let mut variants = vec![];
             while !self.eat("}") {
                 let v = self.name()?;
-                variants.push(self.variant(v, None)?);
+                variants.push(self.variant(v, ty, Some(variants.len()))?);
                 if self.eat("}") {
                     break;
                 }
@@ -767,13 +800,34 @@ impl<'a> Parser<'a> {
             }
             Kind::Enum(variants)
         } else {
-            Kind::Struct(self.variant(name, Some(ty))?)
+            Kind::Struct(self.variant(name, ty, None)?)
         };
         self.types
             .define(ty, kind)
             .map_err(|m| diag("E210", m, name.span))
     }
-    fn variant(&mut self, v: Token, owner: Option<Type>) -> Result<Variant> {
+    fn default_value(&mut self) -> Result<Expr<'a>> {
+        fn validate(e: &Expr) -> Result<()> {
+            use Expression::*;
+            match &e.kind {
+                Literal(_) | Number(_) | Data(..) | Construct(_, _, Shape::Unit, _, false) => {
+                    Ok(())
+                }
+                Array(items, None) if items.is_empty() => Ok(()),
+                Record(fields, None) => fields.iter().try_for_each(|(_, value)| validate(value)),
+                _ => Err(diag(
+                    "E263",
+                    "expected a literal, empty vector, unit variant or .{...} with constant fields",
+                    e.span,
+                )),
+            }
+        }
+        let e = self.expr(0, 0)?;
+        validate(&e)?;
+        Ok(e)
+    }
+    fn variant(&mut self, v: Token, ty: Type, tag: Option<usize>) -> Result<Variant> {
+        let owner = tag.is_none().then_some(ty);
         let mut fields = vec![];
         let shape = if self.eat("(") {
             Shape::Tuple
@@ -804,6 +858,11 @@ impl<'a> Parser<'a> {
                 if let (Some(t), Some(attr)) = (owner, rule) {
                     self.types
                         .set_json_rule(t, fields.len(), attr.resolve(a.ty)?);
+                }
+                if shape == Shape::Named && self.eat("=") {
+                    let value = self.default_value()?;
+                    self.fields
+                        .insert((ty, tag.unwrap_or(0), fields.len()), value);
                 }
                 fields.push((n, a.ty));
                 if self.eat(end) {
@@ -840,6 +899,13 @@ impl<'a> Parser<'a> {
             while !self.eat(end) {
                 if shape == Shape::Named && self.eat("..") {
                     if !self.in_pattern {
+                        let base = self.expr(0, depth + 1)?;
+                        *height = (*height).max(1 + base.height);
+                        self.eat(",");
+                        self.expect("}")?;
+                        if v.text == "." {
+                            return Ok(Expression::Record(fields, Some(Box::new(base))));
+                        }
                         let ty = ty
                             .filter(|&ty| {
                                 matches!(
@@ -848,10 +914,6 @@ impl<'a> Parser<'a> {
                                 )
                             })
                             .ok_or_else(|| diag("E211", "only structs support ..base", v.span))?;
-                        let base = self.expr(0, depth + 1)?;
-                        *height = (*height).max(1 + base.height);
-                        self.eat(",");
-                        self.expect("}")?;
                         return Ok(Expression::Update(ty, v, fields, Box::new(base)));
                     }
                     rest = true;
@@ -888,6 +950,9 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(",")?;
             }
+        }
+        if v.text == "." {
+            return Ok(Expression::Record(fields, None));
         }
         Ok(Expression::Construct(ty, v, shape, fields, rest))
     }
@@ -1389,6 +1454,9 @@ impl<'a> Parser<'a> {
                 let body = self.block(0)?;
                 self.nested -= depth + 2;
                 Loop(label, body)
+            }
+            "." if self.peek().text == "{" && !self.in_pattern => {
+                self.construct(None, t, depth, &mut height, true)?
             }
             "." => {
                 let variant = self.name()?;

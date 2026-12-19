@@ -35,6 +35,28 @@ let script = tyle::Host::new()
 let reply: Result<String, String> = script.call_async("load", (), 100_000).await?;
 ```
 
+## 从 Rust 同步默认值和比较
+
+```rust
+#[derive(tyle::Tyle)]
+#[tyle(eq)]
+struct Prefs {
+    #[tyle(default = 16)]
+    size: i64,
+    #[tyle(default = true)]
+    wrap: bool,
+}
+
+#[tyle::export]
+fn resize(prefs: Prefs, #[tyle(default = 1)] delta: i64) -> Prefs {
+    Prefs { size: prefs.size + delta, ..prefs }
+}
+```
+
+用 `.export(resize::binding(1))` 注册后，脚本可以写 `resize(Prefs {}) != Prefs {}`。具名字段和导出函数或 trait 方法的参数支持数值、布尔、字符串、`[]` 和 `None`。导出宏保留可用的 Rust 参数名，解构模式及保留字回退到 `arg0` 等名称。原来使用编号命名实参的调用方需要按生成的声明更新。
+
+`#[tyle(eq)]` 显式生成 Tyle 的 `#[derive(Eq)]`。Rust 的 Default、PartialEq 和 Eq 由宿主独立定义。普通声明和包公开声明都携带这些标记，VM 仍按完整签名调用，宿主收到的是补齐后的参数。手写 Tyle 声明时，布局校验只核对类型和字段，不核对默认值或比较标记。
+
 ## 重复调用与扩展
 
 ```rust

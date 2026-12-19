@@ -8,6 +8,8 @@ pub struct FunctionView<'a> {
     pub name: &'a str,
     pub span: Span,
     pub params: &'a [(Token<'a>, Annotation)],
+    /// Checked default expressions keyed by zero-based parameter index.
+    pub defaults: &'a BTreeMap<usize, Expr<'a>>,
     pub result: Annotation,
     pub body: &'a [Stmt<'a>],
     pub module: &'a VerifiedModule,
@@ -56,7 +58,8 @@ impl Compiler {
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             || matches!(
                 name,
-                "state"
+                "derive"
+                    | "state"
                     | "pure"
                     | "test"
                     | "noescape"
@@ -111,6 +114,7 @@ impl Compiler {
                     name: f.name.text,
                     span: f.name.span,
                     params: &f.params,
+                    defaults: &f.defaults,
                     result: f.result,
                     body: &f.body,
                     module,

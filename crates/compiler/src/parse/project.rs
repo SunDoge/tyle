@@ -143,7 +143,7 @@ impl ProjectIndex {
                         }
                         break;
                     }
-                    "{" => break,
+                    "{" if parens == 0 => break,
                     _ => {}
                 }
             }
@@ -185,7 +185,7 @@ fn private(s: Span, name: &str) -> Diagnostic {
         span: s,
     }
 }
-fn valid(name: &str) -> bool {
+pub fn valid(name: &str) -> bool {
     name.as_bytes().first().is_some_and(|&b| ident(b))
         && name != "_"
         && !keyword(name)
@@ -895,23 +895,17 @@ fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
             .skip(2)
             .take_while(|t| t.text != "=")
             .try_for_each(check)?,
-        "fn" if g[0].public => g
+        "fn" if g[0].public => g[..expand::body_start(g).unwrap_or(g.len())]
             .iter()
             .skip(2)
-            .take_while(|t| t.text != "{")
             .try_for_each(check)?,
         "interface" | "enum" if g[0].public => g.iter().skip(2).try_for_each(check)?,
         "impl" => {
-            let mut signature = false;
-            for t in &g[2..] {
+            for (i, t) in g.iter().enumerate().skip(2) {
                 if t.text == "fn" && t.public {
-                    signature = true;
-                }
-                if t.text == "{" {
-                    signature = false;
-                }
-                if signature {
-                    check(t)?;
+                    let method = &g[i..];
+                    let end = expand::body_start(method).ok_or_else(|| syntax(t.span))?;
+                    method[..end].iter().try_for_each(check)?;
                 }
             }
         }
@@ -926,8 +920,8 @@ fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
                     continue;
                 }
                 match t.text {
-                    "<" | "(" => nested += 1,
-                    ">" | ")" => nested = nested.saturating_sub(1),
+                    "<" | "(" | "{" => nested += 1,
+                    ">" | ")" | "}" => nested = nested.saturating_sub(1),
                     "," if nested == 0 => exposed = false,
                     _ => check(t)?,
                 }

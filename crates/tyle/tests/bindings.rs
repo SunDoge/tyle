@@ -137,7 +137,7 @@ fn derive_nested_and_borrowed_conversion() {
 
 #[tyle::export]
 trait Widget {
-    fn draw(&self, scale: i64) -> i64;
+    fn draw(&self, #[tyle(default = 2)] scale: i64) -> i64;
     fn visible(&self) -> bool;
 }
 impl Widget for i64 {
@@ -154,7 +154,7 @@ fn generated_trait_adapter() {
     let m = Module::compile(
         WidgetBinding::declaration()
             + r#"
-        fn render(w:Widget)->i64{if w.visible(){return w.draw(2);}return 0;}
+        fn render(w:Widget)->i64{if w.visible(){return w.draw();}return 0;}
         pub fn paint(p:ptr<RustWidget>)->i64{return render(WidgetAdapter{handle:p});}
     "#,
     )
@@ -865,4 +865,58 @@ fn exported_traits_pass_as_typed_adapter_arguments() {
             .trap,
         Trap::SignatureMismatch
     );
+}
+
+#[derive(Tyle)]
+#[tyle(eq)]
+struct Appearance {
+    #[tyle(default = 16)]
+    size: i64,
+    #[tyle(default = true)]
+    wrap: bool,
+    #[tyle(default = "${label}")]
+    label: String,
+}
+#[tyle::export]
+fn adjust(
+    style: Appearance,
+    #[tyle(default = -1)] delta: i64,
+    #[tyle(default = false)] flip: bool,
+) -> Appearance {
+    Appearance {
+        size: style.size + delta,
+        wrap: style.wrap ^ flip,
+        ..style
+    }
+}
+
+#[derive(Tyle)]
+enum BuildRule {
+    App {
+        #[tyle(default = [])]
+        deps: Vec<String>,
+        #[tyle(default = None)]
+        output: Option<String>,
+    },
+}
+#[test]
+fn rust_declares_defaults_and_eq() {
+    assert!(Appearance::public_declaration().starts_with("#[derive(Eq)] pub struct"));
+    let script = tyle::Host::new()
+        .ty::<BuildRule>()
+        .export(adjust::binding(1))
+        .compile(
+            r#"
+        pub fn check()->bool {
+            let a=Appearance{};
+            let b=adjust(a,flip:true);
+            let rule=BuildRule::App{};
+            a!=b && b==Appearance{size:15,wrap:false} && match rule{
+                .App{deps,output}=>deps.len()==0 && output.is_none()
+            }
+        }
+    "#,
+        )
+        .unwrap();
+    assert!(script.call::<bool>("check", (), 1000).unwrap());
 }

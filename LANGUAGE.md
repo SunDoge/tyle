@@ -191,9 +191,31 @@ fn select(valid: bool) -> Result<Option<i64>, str> {
 }
 ```
 
-编译器从已知返回类型、绑定标注、赋值目标、函数参数或字段类型确定枚举。嵌套载荷逐层检查。具名载荷要写全字段，例如 `let event: Event = .Data { value: 42 };`。没有预期枚举时，`let x = .Some(42);` 报 E258，改为 `let x: Option<i64> = .Some(42);` 或写完整路径。编译器不会按变体名搜索所有枚举。
+编译器从已知返回类型、绑定标注、赋值目标、函数参数或字段类型确定枚举。嵌套载荷逐层检查。具名载荷要写全没有默认值的字段，例如 `let event: Event = .Data { value: 42 };`。没有预期枚举时，`let x = .Some(42);` 报 E258，改为 `let x: Option<i64> = .Some(42);` 或写完整路径。编译器不会按变体名搜索所有枚举。
 
 ## 具名字段和结构体更新
+
+有明确的结构体类型时，可用 `.{ ... }` 省略类型名。变量标注、赋值目标、函数返回值、形参、外层字段和已知的容器元素类型都可以提供上下文。
+
+```tyl
+struct ButtonOptions {
+    width: i64 = 120,
+    disabled: bool = false,
+}
+
+fn width(options: ButtonOptions = .{}) -> i64 {
+    if options.disabled { return 0; }
+    options.width
+}
+
+fn main() -> bool {
+    let primary: ButtonOptions = .{ width: 160 };
+    width() == 120 && width(.{ width: 180 }) == 180 &&
+        width(.{ disabled: true, ..primary }) == 0
+}
+```
+
+嵌套写法如 `let b: Button = .{ options: .{ width: 160 } };`。编译器逐层使用声明的字段类型。`let b = .{ width: 160 };` 缺少上下文，报 E258。即使当前只有一个结构体含有该字段，也不会按字段查找类型。`..base` 用于补值，仍需提供目标类型。枚举使用 `.Variant { ... }`，模式匹配继续写明结构体名。
 
 构造结构体或枚举具名变体时，可以用同名变量初始化字段。`Point { x, y }` 等同于 `Point { x: x, y: y }`。字段名和类型仍须匹配。
 
@@ -450,7 +472,8 @@ Bounds       = Bound, { "+", Bound } ;
 TypeParams   = "<", TypeParam, { ",", TypeParam }, ">" ;
 TypeParam    = Identifier, [ ":", Bounds ] ;
 Impl         = "impl", Path, "{", { MethodHead, BlockValue }, "}" ;
-MethodHead   = [ NoSuspend ], "fn", Identifier, "(", [ "mut" ], "self", { ",", Identifier, ":", Type }, ")", [ "->", Type ] ;
+NamedParam   = Identifier, ":", Type, [ "=", DefaultValue ] ;
+MethodHead   = [ NoSuspend ], "fn", Identifier, "(", [ "mut" ], "self", { ",", NamedParam }, ")", [ "->", Type ] ;
 Assertion    = "#", "[", "implements", "(", Bound, ")", "]" ;
 SuspendImport = "#", "[", "suspend", "]", ImportDefinition ;
 NoSuspend    = "#", "[", "no_suspend", "]" ;
@@ -467,8 +490,10 @@ TryBlock     = "try", "{", { Statement }, Expression, "}" ;
 BlockValue   = "{", { Statement }, [ Expression ], "}" ;
 Binding      = "let", [ "mut" ], Identifier, [ ":", Type ], "=", Expression, ";" ;
 Discard      = "let", "_", "=", Expression, ";" ;
-Field        = Identifier, ":", Expression ;
+Field        = Identifier, [ ":", Expression ] ;
 Fields       = "{", [ Field, { ",", Field }, [ "," ] ], "}" ;
+StructValue  = ( Type | "." ), "{", [ ( "..", Expression | Field, { ",", Field }, [ ",", "..", Expression ] ), [ "," ] ], "}" ;
+DefaultValue = Literal | "[", "]" | ( Type, "::" | "." ), Identifier | ".", Fields ;
 FieldPattern = Identifier, [ ":", Pattern ] ;
 NamedPattern = "{", [ ( ".." | FieldPattern, { ",", FieldPattern }, [ ",", ".." ] ), [ "," ] ], "}" ;
 TuplePattern = "(", [ Pattern, { ",", Pattern }, [ "," ] ], ")" ;
@@ -557,9 +582,36 @@ fn main() -> i64 {
 }
 ```
 
-`argument = [identifier ":"] expression`。调用列表允许结尾逗号。位置实参必须在所有命名实参之前，每个形参恰好提供一次。名字只在当前调用签名里解析。先按书写顺序求值，再按声明顺序传递寄存器。拒绝 `size(width = 7, ...)`，等号保留给赋值。现有位置调用无需修改。
+`argument = [identifier ":"] expression`。调用列表允许结尾逗号。位置实参必须在所有命名实参之前，每个形参最多提供一次，必填参数不能缺失。名字只在当前调用签名里解析。先按书写顺序求值，再按声明顺序传递寄存器。拒绝 `size(width = 7, ...)`，等号保留给赋值。现有位置调用无需修改。
 
-具名函数、导入、泛型函数、方法、task 和尾随块前的普通参数都适用。接口调用采用静态接口声明中的名字。参数改名会影响使用该名字的调用方。尾随块占据最后一个回调位置。闭包类型和内建操作没有公开参数名，按位置调用。见[正反例](crates/compiler/)tests/named_arguments.rs)。
+具名函数、导入、泛型函数、方法、task 和尾随块前的普通参数都适用。接口调用采用静态接口声明中的名字。参数改名会影响使用该名字的调用方。尾随块占据最后一个回调位置。闭包类型和内建操作没有公开参数名，按位置调用。见[正反例](crates/compiler/tests/named_arguments.rs)。
+
+## 默认值与派生比较
+
+```tyl
+#[derive(Eq)]
+struct Prefs { size: i64 = 16, wrap: bool = true }
+
+enum Rule {
+    Binary { name: str, locked: bool = true, deps: Vec<str> = [] },
+}
+
+fn binary(name: str, locked: bool = true, deps: Vec<str> = []) -> Rule {
+    .Binary { name, locked, deps }
+}
+
+fn main() -> bool {
+    let cli = binary("app", deps: ["core"]);
+    let saved = Prefs {};
+    let draft = Prefs { size: 18, ..saved };
+    draft != saved
+}
+```
+
+- 在具名字段或形参的类型后写 `= 默认值`。可以用数值、布尔、文本、字节串、空向量 `[]`、无载荷枚举变体（如 `.None`）和由这些值递归组成的 `.{ ... }`。结构体默认值允许省略有默认值的字段，禁止字段简写和 `..base`，默认值展开最多嵌套 32 层。默认值按声明类型检查，禁止引用调用者变量、其他参数或执行函数。泛型在具体化时检查，省略的参数不提供推断依据。
+- 显式实参按源码顺序求值，然后按声明顺序补缺。要跳过中间参数，后续使用命名实参。尾随块始终对应最后一个回调。方法的默认值来自接收者的静态类型，接口和实现可以各自声明。闭包调用和宿主直接调用 VM 仍需传齐参数。
+- 具名构造可以省略有默认值的字段。写了 `..base` 时所有省略字段都取自基值。字段默认值不影响模式匹配，JSON 缺失字段仍由 `#[json(default = ...)]` 单独控制。
+- `#[derive(Eq)]` 为结构体和枚举生成同型的 `==` 与 `!=`。枚举先比较标签，再比较当前载荷。字段比较在首个差异处停止，浮点沿用数值比较规则。嵌套自定义类型也要声明 Eq。Option、Result、元组和定长数组字段递归检查内部类型。Vec、Map、Cell、指针、闭包和接口字段不能派生。跨包比较仍遵守字段可见性。
 
 ## 数据校验
 

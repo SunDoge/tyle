@@ -420,7 +420,11 @@ fn package_cache_depends_on_referenced_api_and_transitive_layout() {
 
 #[test]
 fn package_checks_preserve_field_access_and_parameter_types() {
-    for (body, expected) in [("lib::get(true).n", "E251"), ("lib::get(1).n", "E202")] {
+    for (body, expected) in [
+        ("lib::get(true).n", "E251"),
+        ("lib::get(1).n", "E202"),
+        ("lib::read(.{n:1})", "E251"),
+    ] {
         let mut files = Files::default();
         files.add(
             "local",
@@ -430,7 +434,7 @@ fn package_checks_preserve_field_access_and_parameter_types() {
         files.add(
             "local/lib",
             "lib",
-            "pub struct Num {n:i64} pub fn get(ok:bool)->Num{Num{n:42}}",
+            "pub struct Num {n:i64} pub fn get(ok:bool)->Num{Num{n:42}} pub fn read(v:Num)->i64{v.n}",
         );
         let mut project = Project::default();
         let arena = bumpalo::Bump::new();
@@ -459,4 +463,49 @@ fn update_cannot_copy_private_fields_across_packages() {
         .unwrap_err();
     assert_eq!(err.code, "E251");
     assert!(err.message.contains("secret"), "{err}");
+}
+
+#[test]
+fn imported_defaults_and_derived_eq() {
+    let mut files = Files::default();
+    files.add(
+        "app",
+        "main",
+        r#"import "ui"; fn main()->bool{ui::Prefs{}==ui::prefs()}"#,
+    );
+    files.add("ui","lib","#[derive(Eq)] pub struct Prefs{pub size:i64=16} pub fn prefs(size:i64=16)->Prefs{Prefs{size}}");
+    let module = Project::default().compile("app", &mut files, true).unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    assert_eq!(
+        Vm::new(&module, &mut slots, &mut [Frame::default(); 8]).call("main", &[], 500),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn inferred_structs_and_parameter_defaults_cross_packages() {
+    let mut files = Files::default();
+    files.add(
+        "app",
+        "main",
+        r#"import "ui";fn main()->i64{ui::size()+ui::size(.{x:22})}"#,
+    );
+    files.add(
+        "ui",
+        "lib",
+        "pub struct Size{pub x:i64=1} pub fn size(s:Size=.{x:20})->i64{s.x}",
+    );
+    let mut project = Project::default();
+    let arena = bumpalo::Bump::new();
+    let plan =
+        tyle_compiler::PackagePlan::load(&mut project, &arena, "app", &mut Files(files.0.clone()))
+            .unwrap()
+            .unwrap();
+    plan.compile("app").unwrap();
+    let module = Project::default().compile("app", &mut files, true).unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    assert_eq!(
+        Vm::new(&module, &mut slots, &mut [Frame::default(); 8]).call("main", &[], 500),
+        Ok(Value::I64(42))
+    );
 }

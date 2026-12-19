@@ -6,9 +6,9 @@ fn settings(s: Editor) {
         behavior(s);
         preview(s);
         row(10) {
-            submit("Save changes") { Editor { saved: s.draft, ..s } };
-            button("Revert") { Editor { draft: s.saved, ..s } };
-            button("Restore defaults") { Editor { draft: defaults(), ..s } };
+            submit("Save changes") { .{ saved: s.draft, ..s } };
+            button("Revert") { .{ draft: s.saved, ..s } };
+            button("Restore defaults") { .{ draft: defaults(), ..s } };
             hint(status(s));
         };
     };
@@ -33,10 +33,10 @@ fn behavior(s: Editor) {
     card(12) {
         heading("Reading code");
         toggle("Line numbers", s.draft.numbers) {
-            Editor { draft: Prefs { numbers: !s.draft.numbers, ..s.draft }, ..s }
+            .{ draft: .{ numbers: !s.draft.numbers, ..s.draft }, ..s }
         };
         toggle("Word wrap", s.draft.wrap) {
-            Editor { draft: Prefs { wrap: !s.draft.wrap, ..s.draft }, ..s }
+            .{ draft: .{ wrap: !s.draft.wrap, ..s.draft }, ..s }
         };
     };
 }
@@ -53,11 +53,11 @@ fn preview(s: Editor) {
 fn resize(s: Editor, delta: i64) -> Editor {
     let size = s.draft.size + delta;
     if size < 12 || 24 < size { return s; }
-    Editor { draft: Prefs { size, ..s.draft }, ..s }
+    .{ draft: .{ size, ..s.draft }, ..s }
 }
 
 fn status(s: Editor) -> str {
-    if s.draft.size != s.saved.size || s.draft.numbers != s.saved.numbers || s.draft.wrap != s.saved.wrap {
+    if s.draft != s.saved {
         return "Unsaved changes";
     }
     "Saved"
@@ -67,4 +67,4 @@ fn sample() -> str {
     "fn greeting() -> str {\n    let message = \"Welcome back. Your workspace is ready.\";\n    message\n}"
 }
 
-pub fn defaults() -> Prefs { Prefs { size: 16, numbers: true, wrap: true } }
+pub fn defaults() -> Prefs { .{} }

@@ -139,10 +139,7 @@ impl<'a> PackagePlan<'a> {
                 if !g[0].public {
                     None
                 } else {
-                    let end = g
-                        .iter()
-                        .position(|t| t.text == "{")
-                        .ok_or_else(|| syntax(g[0].span))?;
+                    let end = expand::body_start(&g).ok_or_else(|| syntax(g[0].span))?;
                     let mut sig = vec![Token::new("import", g[0].span)];
                     sig.extend_from_slice(&g[..end]);
                     sig.push(Token::new(";", g[end].span));

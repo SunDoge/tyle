@@ -9,9 +9,13 @@ use tyle::{Host, Script, Tyle};
 
 type Error = Box<dyn std::error::Error>;
 #[derive(Debug, Clone, PartialEq, Tyle)]
+#[tyle(eq)]
 struct Prefs {
+    #[tyle(default = 16)]
     size: i64,
+    #[tyle(default = true)]
     numbers: bool,
+    #[tyle(default = true)]
     wrap: bool,
 }
 #[derive(Debug, Clone, Tyle)]

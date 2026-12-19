@@ -140,7 +140,7 @@ impl<'a> Builder<'a> {
         shape: Shape,
         fields: &Fields,
         rest: bool,
-    ) -> Result<(usize, Vec<(usize, Type)>)> {
+    ) -> Result<usize> {
         let invalid = || Diagnostic {
             code: "E211",
             span: v.span,
@@ -179,29 +179,7 @@ impl<'a> Builder<'a> {
                 .into(),
             });
         }
-        let mut order = vec![];
-        let mut used = vec![false; desc.fields.len()];
-        for (i, (name, _)) in fields.iter().enumerate() {
-            let index = if let Some(n) = name {
-                desc.fields
-                    .iter()
-                    .position(|(k, _)| k == n.text)
-                    .ok_or_else(|| Diagnostic {
-                        code: "E211",
-                        span: n.span,
-                        message: format!("unknown field `{}` on {}", n.text, self.types.name(ty))
-                            .into(),
-                    })?
-            } else {
-                i
-            };
-            if used[index] {
-                return Err(invalid());
-            }
-            used[index] = true;
-            order.push((index, desc.fields[index].1));
-        }
-        Ok((tag, order))
+        Ok(tag)
     }
     pub(super) fn pack(
         &mut self,
@@ -212,24 +190,21 @@ impl<'a> Builder<'a> {
         base: Option<&Expr<'a>>,
         s: Span,
     ) -> Result<Reg> {
-        let (tag, order) = self.fields(ty, v, shape, fields, base.is_some())?;
-        let layout = &self.types.descriptor(ty).unwrap().variants()[tag].fields;
-        let mut regs = vec![usize::MAX; layout.len()];
-        for ((_, e), (i, t)) in fields.iter().zip(order) {
-            regs[i] = self.check(e, t)?;
-        }
-        // Even when every field was supplied, the base can have side effects.
-        if let Some(base) = base {
-            let source = self.check(base, ty)?;
-            for (index, slot) in regs.iter_mut().enumerate() {
-                if *slot == usize::MAX {
-                    let field_ty =
-                        self.types.descriptor(ty).unwrap().variants()[tag].fields[index].1;
-                    *slot = self.reg(field_ty, base.span)?;
-                    self.emit(Op::Read(*slot, source, tag, index), base.span);
-                }
-            }
-        }
+        let tag = self.fields(ty, v, shape, fields, shape == Shape::Named)?;
+        let layout = &self.types.variant(ty, tag).unwrap().fields;
+        let defaults = &self.generics.fields;
+        let regs = self.bind_inputs(
+            fields.iter().map(|(n, e)| (*n, e)),
+            layout.len(),
+            |i| arguments::Formal {
+                name: &layout[i].0,
+                annotation: Annotation::plain(layout[i].1),
+                default: defaults.get(&(ty, tag, i)),
+            },
+            arguments::Site::Fields,
+            base.map(|expr| (ty, expr)),
+            v.span,
+        )?;
         let r = self.reg(ty, s)?;
         self.emit(Op::Pack(r, tag, regs.into()), s);
         Ok(r)
@@ -334,14 +309,21 @@ impl<'a> Builder<'a> {
                 {
                     return Err(diag("E215", "expected enum for inferred variant", v.span));
                 }
-                let (tag, order) = self.fields(ty, *v, *shape, args, *rest)?;
+                let tag = self.fields(ty, *v, *shape, args, *rest)?;
+                let layout = &self.types.variant(ty, tag).unwrap().fields;
+                let order = arguments::plan(
+                    args.iter().map(|(n, e)| (*n, e)),
+                    layout.iter().map(|(name, _)| name.as_str()),
+                    arguments::Site::Fields,
+                    v.span,
+                )?;
                 self.emit(Op::Is(test, r, tag), s);
                 miss.push(self.emit(Op::JumpIfFalse(test, 0), s));
                 // Keep the full matrix width. Omitted fields need no runtime reads.
                 let mut children =
                     vec![Pat::Any; self.types.variant(ty, tag).unwrap().fields.len()];
-                for ((_, arg), (i, t)) in args.iter().zip(order) {
-                    let field = self.reg(t, arg.span)?;
+                for (i, arg) in order {
+                    let field = self.reg(layout[i].1, arg.span)?;
                     self.emit(Op::Read(field, r, tag, i), arg.span);
                     children[i] = self.pattern(field, arg, miss)?;
                 }
