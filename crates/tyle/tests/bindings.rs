@@ -822,3 +822,47 @@ fn cancelled_and_trapped_sessions_can_continue() {
     assert!(f.as_mut().poll(&mut cx).is_pending());
     assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(Ok("ok!".to_owned())));
 }
+
+#[tyle::export]
+trait Directory {
+    fn find(&self, key: &str) -> Option<Person>;
+}
+impl Directory for Person {
+    fn find(&self, key: &str) -> Option<Person> {
+        (self.name == key).then(|| self.clone())
+    }
+}
+
+#[test]
+fn exported_traits_pass_as_typed_adapter_arguments() {
+    let script = tyle::Host::new()
+        .export(DirectoryBinding::binding(10))
+        .compile(
+            r#"
+        fn query(d:Directory,name:str)->Option<Person>{d.find(name)}
+        pub fn lookup(d:DirectoryAdapter,name:str)->Option<Person>{query(d,name)}
+    "#,
+        )
+        .unwrap();
+    let person = Person {
+        name: "Alice".into(),
+        age: Some(32),
+        scores: vec![42],
+    };
+    let directory = DirectoryBinding::new(person.clone());
+    assert_eq!(
+        script.call::<Option<Person>>("lookup", (directory.clone(), "Alice"), 1000),
+        Ok(Some(person))
+    );
+    assert_eq!(
+        script.call::<Option<Person>>("lookup", (directory, "Bob"), 1000),
+        Ok(None)
+    );
+    assert_eq!(
+        script
+            .call::<Option<Person>>("lookup", (WidgetBinding::new(21i64), "Bob"), 1000)
+            .unwrap_err()
+            .trap,
+        Trap::SignatureMismatch
+    );
+}

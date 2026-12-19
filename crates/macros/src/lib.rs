@@ -317,11 +317,16 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
     let ptr = format!("ptr<{marker}>");
     let mut methods = vec![];
     let mut grants = vec![];
+    let mut dependencies = vec![];
     for member in &item.items {
         let TraitItem::Fn(f) = member else {
             return Err(syn::Error::new_spanned(member, "only methods can be bound"));
         };
         let Params { args, ret, names } = params(&f.sig, true)?;
+        dependencies.push(quote! {
+            #(types.add::<#args>();)*
+            types.add::<#ret>();
+        });
         let method = &f.sig.ident;
         let import = format!("host_{name}_{method}");
         let indices = 1..=args.len();
@@ -347,8 +352,16 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
         }});
     }
     Ok(quote! {
-        #vis struct #binding;
+        #[derive(Clone)]
+        #vis struct #binding(::std::sync::Arc<Box<dyn #name+Send+Sync>>);
         impl #binding{
+            pub fn new(value:impl #name+Send+Sync+'static)->Self{
+                Self(::std::sync::Arc::new(Box::new(value)))
+            }
+            pub fn binding(cost:u64)->::tyle::Binding{
+                ::tyle::Binding::new(Self::declaration(), |types|{#(#dependencies)*},
+                    move |module,runtime| Self::grant(module,runtime,cost).map(|_|()))
+            }
             pub fn declaration()->String{
                 let mut api=String::new();
                 let mut imports=String::new();
@@ -361,6 +374,25 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
                 runtime.bind_registry(module.registry())?;
                 #(#grants)*
                 Ok(binding)
+            }
+        }
+        impl ::tyle::Tyle for #binding {
+            fn name()->String{#adapter.into()}
+            fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
+                let bad=::tyle::Trap::SignatureMismatch;
+                let ty=types.lookup(#adapter).ok_or(bad)?;
+                let ::tyle::Kind::Struct(record)=&types.descriptor(ty).ok_or(bad)?.kind else{return Err(bad)};
+                let pointer=::tyle::HostPtr::<Box<dyn #name+Send+Sync>>::bind(types,#ptr)?;
+                if !matches!(record.fields.as_slice(),[(name,t)] if name=="handle" && *t==pointer.ty()){
+                    return Err(bad);
+                }
+                Ok(ty)
+            }
+            fn write(self,module:&::tyle::Module,heap:&mut ::tyle::Heap)->::std::result::Result<::tyle::Value,::tyle::Trap>{
+                let types=module.registry();
+                let ty=<Self as ::tyle::Tyle>::ty(types)?;
+                let handle=::tyle::HostPtr::bind(types,#ptr)?.share(heap,self.0)?;
+                heap.pack(types,ty,0,&[handle])
             }
         }
     })

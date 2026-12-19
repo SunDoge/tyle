@@ -68,6 +68,27 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 - `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/tests/bindings.rs)。
 - 绑定宏依赖 Rust crate 名 `tyle`。生成的声明参与正常的名称检查和语法检查，源位置按拼接后的文本计算。程序员仍需选择权限、执行预算和宿主对象的生命周期。
 
+## 直接传入 Rust trait 对象
+
+```rust
+#[tyle::export]
+trait Widget {
+    fn draw(&self, scale: i64) -> i64;
+}
+
+impl Widget for i64 {
+    fn draw(&self, scale: i64) -> i64 { self.saturating_mul(scale) }
+}
+
+let script = tyle::Host::new()
+    .export(WidgetBinding::binding(10))
+    .compile("pub fn paint(w: WidgetAdapter) -> i64 { w.draw(2) }")?;
+let widget = WidgetBinding::new(21_i64);
+assert_eq!(script.call::<i64>("paint", (widget,), 1000)?, 42);
+```
+
+宏会收集方法签名依赖的派生类型。WidgetBinding 持有实现对象，克隆时共享同一个对象。每次传入脚本都会在本次 VM 中登记句柄，生成的 WidgetAdapter 可以传给脚本里的 Widget 接口。只有注册 binding 才会授权方法。若要使用借用对象或提前撤销句柄，使用底层 grant 和 HostPtr。
+
 ## 类型映射
 
 | Rust | Tyle | 说明 |
