@@ -22,13 +22,11 @@ path = "$here/$source.rs"
 [dependencies]
 plico-tree = { path = "$plico/crates/plico-tree" }
 plico-desktop = { path = "$plico/crates/plico-desktop", features = ["profiling"] }
-tyle = { path = "$tyle/crates/tyle" }
+tyle = { path = "$tyle/crates/tyle", features = ["signals"] }
 TOML
 case "$1" in
     settings) echo 'tempfile = "3"' ;;
-    templates) echo 'tracing-subscriber = "0.3"'
-        echo '[features]'
-        echo 'default = ["tyle/signals"]' ;;
+    templates) echo 'tracing-subscriber = "0.3"' ;;
     updates) cat <<TOML
 tokio = { version = "1", features = ["rt-multi-thread","time","net"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

@@ -18,7 +18,7 @@ struct Prefs {
     #[tyle(default = true)]
     wrap: bool,
 }
-#[derive(Debug, Clone, Tyle)]
+#[derive(Debug, Clone, PartialEq, Tyle)]
 struct Editor {
     draft: Prefs,
     saved: Prefs,

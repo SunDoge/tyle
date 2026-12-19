@@ -9,6 +9,10 @@ pub fn compile(source: &str) -> Result<Module, Diagnostic> {
     if source.len() > MAX_BYTES {
         return Module::compile(source);
     }
+    Module::compile(with_library(source))
+}
+
+fn with_library(source: &str) -> String {
     let mut code = source.to_owned();
     code.push('\n');
     code.push_str(include_str!("base.tyl"));
@@ -35,7 +39,7 @@ pub fn compile(source: &str) -> Result<Module, Diagnostic> {
             );
         }
     }
-    Module::compile(code)
+    code
 }
 
 /// Owns one VM and one graph. Register other host imports before wrapping.
@@ -84,5 +88,85 @@ impl<'a, 'mem> ReactiveVm<'a, 'mem> {
     pub fn collect(&mut self, roots: &[Value]) -> Result<(), Trap> {
         self.vm.runtime.collect(roots);
         Ok(())
+    }
+}
+
+/// A long-lived heap and dependency graph with a reusable, owned VM stack.
+/// Each transaction can run several typed callbacks before accepting the edits.
+pub struct ReactiveWorkspace {
+    script: Script,
+    slots: Vec<vm::Slot>,
+    frames: Vec<vm::Frame>,
+    runtime: Option<Runtime<'static>>,
+    pool: Arc<Mutex<pool::Pool>>,
+}
+
+impl Host {
+    pub fn compile_reactive_with(
+        self,
+        compiler: &extension::Compiler,
+        source: &str,
+        limit: usize,
+    ) -> Result<(ReactiveWorkspace, extension::Artifacts), BindError> {
+        if source.len() > MAX_BYTES {
+            return Err(Trap::HeapLimit.into());
+        }
+        let (script, artifacts) = self.build(compiler, &with_library(source))?;
+        let (mut slots, mut frames) = script.stack()?;
+        let vm = Vm::with_runtime(script.module(), &mut slots, &mut frames, script.grants()?);
+        let ReactiveVm { vm, pool } = ReactiveVm::new(vm, limit)?;
+        let runtime = Some(vm.runtime);
+        Ok((
+            ReactiveWorkspace {
+                script,
+                slots,
+                frames,
+                runtime,
+                pool,
+            },
+            artifacts,
+        ))
+    }
+}
+impl ReactiveWorkspace {
+    /// Returning Err rolls back Signal subscriptions and Cell writes. The host
+    /// must stage any external effects until the last fallible operation.
+    pub fn transaction<T, E: From<Failure>>(
+        &mut self,
+        run: impl FnOnce(&mut Session<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let module = self.script.module();
+        let runtime = self
+            .runtime
+            .take()
+            .ok_or_else(|| failure(Trap::HostError))?;
+        let mut vm = Vm::with_runtime(module, &mut self.slots, &mut self.frames, runtime);
+        vm.set_task_limit(1).map_err(failure)?;
+        vm.set_auto_gc(true);
+        vm.runtime.heap.begin_cell_edits().map_err(failure)?;
+        let mut session = Session { module, vm };
+        let result = run(&mut session);
+        let mut runtime = session.vm.runtime;
+        let finish = runtime.heap.finish_cell_edits(result.is_ok());
+        self.runtime = Some(runtime);
+        self.pool
+            .lock()
+            .map_err(|_| failure(Trap::HostError))?
+            .finish(result.is_ok());
+        finish.map_err(failure)?;
+        result
+    }
+}
+impl Session<'_> {
+    pub fn persist<T: vm::RootValue>(&mut self, value: T) -> Result<Persistent<T>, Failure> {
+        self.vm.runtime.heap.persist(value).map_err(failure)
+    }
+    pub fn invoke<A: Arguments, R: for<'h> Read<'h>>(
+        &mut self,
+        callback: &Closure<A, R>,
+        args: A,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        callback.call(&mut self.vm, args, fuel)
     }
 }

@@ -29,6 +29,12 @@ fn increment(count:Signal<i64>) {
 }
 ```
 
+## 持久化面板与多次调用
+
+嵌入带有编译器扩展的 UI 时，用 `Host::compile_reactive_with(&compiler, source, max_nodes)` 得到 `ReactiveWorkspace` 和扩展产物。工作区持有模块、堆、响应式图和固定栈，开启自动 GC。用 `workspace.transaction(|session| ...)` 在同一事务中执行多个同步调用。用 `session.persist(closure)` 持有跨调用的脚本闭包，再用 `session.invoke(&handle, args, fuel)` 调用。返回 Err 会撤销本次事务中的 Cell 写入和响应式节点注册，宿主 I/O 与堆分配不会回滚。每次调用单独计量 fuel。
+
+[工作区测试](crates/tyle/tests/signals.rs)覆盖跨调用回滚与持续调用。[Plico 设置面板](experiments/plico/SETTINGS.md)展示实例挂载、订阅和卸载。普通 `Workspace::session()` 仍然按次创建独立运行时。
+
 ## 实现
 
 [依赖图、动态订阅、失效传播和调度](crates/tyle/src/signals/graph.tyl)以及[值操作](crates/tyle/src/signals/graph_typed.tyl)都由 Tyle 实现。节点是 `Cell<RxRecord>`，只有一条输入边时，下一次求值的首次读取若命中原输入即可保留该边。首次读取改变或整次没有读取都会移除旧边。多输入仍按读取重建。第二个订阅者加入后，订阅列表改用可变数组 Cell。待通知队列按整数编号去重，批末排序执行。有序编号可快速追加，较大的乱序队列在扩容时可建立索引。跨层传播会复用第一组子节点，存在多组时才构建可变队列。快照、稳定删除和排序仍有开销。

@@ -12,20 +12,26 @@ fn updates(s: Feed) {
                 button("Cancel") { cancel(s) };
             };
         };
-        card(12) {
-            heading("Local interaction");
-            row(12) {
-                button("Count") {
-                    Feed { count: s.count + 1, ..s }
-                };
-                text("Clicks: ${s.count}");
-            };
-            hint("Try clicking while the request is in progress.");
-        };
+        counter();
     };
 }
 
 fn cancel(s: Feed) -> Feed {
     if !s.loading { return s; }
     Feed { loading: false, message: "Cancelled", ..s }
+}
+
+#[component]
+fn counter() {
+    let clicks = state(0);
+    card(12) {
+        heading("Local interaction");
+        row(12) {
+            action("Count") {
+                clicks.set(clicks.get() + 1);
+            };
+            text("Clicks: ${clicks.get()}");
+        };
+        hint("Try clicking while the request is in progress.");
+    };
 }

@@ -30,7 +30,7 @@ struct RxContext {
 }
 
 import fn poolReady()->bool;
-import fn poolInit(state:RxContext)->bool;
+import fn poolInit(rxState:RxContext)->bool;
 import fn poolLocal()->RxContext;
 import fn poolBind(record:Cell<RxRecord>)->ptr<RxNode>;
 import fn poolPin(record:Cell<RxRecord>)->ptr<RxEffect>;
@@ -40,7 +40,7 @@ import fn poolAt(id:i64)->Cell<RxRecord>;
 import fn poolRelease(id:i64)->bool;
 import fn poolDead()->i64;
 import fn poolLimit()->i64;
-import fn poolFail(code:i64)->bool;
+import fn poolFail(rxCode:i64)->bool;
 
 fn rxContext()->RxContext {
     if !poolReady() {

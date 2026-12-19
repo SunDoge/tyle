@@ -74,11 +74,10 @@ struct Request {
     waker: Waker,
     job: Option<Job>,
 }
-#[derive(Clone, Tyle)]
+#[derive(Clone, PartialEq, Tyle)]
 struct Feed {
     loading: bool,
     message: String,
-    count: i64,
 }
 struct Updates {
     panel: Panel<Feed>,
@@ -91,7 +90,6 @@ impl Updates {
             Ok(Feed {
                 loading: true,
                 message: "Checking for updates...".into(),
-                count: 0,
             })
         })?;
         Ok(Self { panel, source })
@@ -240,6 +238,7 @@ mod tests {
         ui.click_button("Count");
         ui.frame();
         assert!(ui.has_text("Clicks: 1"));
+        assert_eq!(ui.view().panel.last_updates(), 1);
         let _ = respond(old, "200 OK", "broken");
         respond(
             second,
@@ -251,6 +250,7 @@ mod tests {
             u.has_text("Version 1.2 · New themes").then_some(())
         });
         assert!(ui.has_text("Clicks: 1"));
+        assert_eq!(ui.view().panel.last_updates(), 1);
         for (status, body, expected) in [
             ("503 Busy", "", "Failed: HTTP 503"),
             ("200 OK", "broken", "Failed: Invalid release data"),

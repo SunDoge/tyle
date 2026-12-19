@@ -214,6 +214,16 @@ impl Host {
         compiler: &extension::Compiler,
         source: &str,
     ) -> Result<(Script, extension::Artifacts), BindError> {
+        let (script, artifacts) = self.build(compiler, source)?;
+        script.runtime()?;
+        Ok((script, artifacts))
+    }
+
+    pub(crate) fn build(
+        self,
+        compiler: &extension::Compiler,
+        source: &str,
+    ) -> Result<(Script, extension::Artifacts), BindError> {
         if let Some(name) = self.invalid {
             return Err(BindError::InvalidName { name });
         }
@@ -255,7 +265,6 @@ impl Host {
             slots,
             depth: self.depth,
         };
-        script.runtime()?;
         Ok((script, artifacts))
     }
 }
@@ -279,15 +288,19 @@ impl Script {
     pub fn module(&self) -> &Module {
         &self.module
     }
-    fn runtime(&self) -> Result<Runtime<'static>, Failure> {
+    pub(crate) fn grants(&self) -> Result<Runtime<'static>, Failure> {
         let mut runtime = Runtime::default();
         for install in self.grants.iter() {
             install(&self.module, &mut runtime).map_err(failure)?;
         }
+        Ok(runtime)
+    }
+    fn runtime(&self) -> Result<Runtime<'static>, Failure> {
+        let runtime = self.grants()?;
         runtime.check_links(&self.module)?;
         Ok(runtime)
     }
-    fn stack(&self) -> Result<(Vec<Slot>, Vec<Frame>), Failure> {
+    pub(crate) fn stack(&self) -> Result<(Vec<Slot>, Vec<Frame>), Failure> {
         Ok((buffer(self.slots)?, buffer(self.depth)?))
     }
 
@@ -349,8 +362,8 @@ impl Workspace {
 
 /// Calls within a session share a VM. Each still has its own fuel budget.
 pub struct Session<'a> {
-    module: &'a Module,
-    vm: Vm<'a, 'static>,
+    pub(crate) module: &'a Module,
+    pub(crate) vm: Vm<'a, 'static>,
 }
 impl Session<'_> {
     pub fn call<R: for<'h> Read<'h>>(

@@ -393,3 +393,41 @@ fn layered_invalidation_handles_wide_diamonds_and_repeated_batched_writes() {
         },
     );
 }
+
+#[test]
+fn owned_workspace_keeps_closures_and_rolls_back_multi_call_edits() {
+    use tyle::{Closure, Failure, Host, extension::Compiler};
+    let (mut workspace, _) = Host::new()
+        .compile_reactive_with(
+            &Compiler::default(),
+            r#"
+        pub fn mount()->fn(i64)->i64{
+            let n=signal(0);
+            [n] |delta| {
+                n.set(n.get()+delta);
+                n.get()
+            }
+        }
+        pub fn fail()->i64{1/0}
+    "#,
+            8,
+        )
+        .unwrap();
+    let handle = workspace
+        .transaction(|session| {
+            let f: Closure<(i64,), i64> = session.call("mount", (), 10_000)?;
+            session.persist(f)
+        })
+        .unwrap();
+    let rejected = workspace.transaction(|session| -> Result<_, Failure> {
+        session.invoke(&handle, (7,), 10_000)?;
+        session.call::<i64>("fail", (), 100)
+    });
+    assert_eq!(rejected.unwrap_err().trap, Trap::DivisionByZero);
+    for expected in 1..=2000 {
+        let n = workspace
+            .transaction(|session| session.invoke(&handle, (1,), 500_000))
+            .unwrap();
+        assert_eq!(n, expected);
+    }
+}
