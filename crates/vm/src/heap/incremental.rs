@@ -4,7 +4,7 @@
 //! Explicit full collections also reclaim cycles and coalesce all free ranges.
 use super::*;
 
-const MAX_WINDOW: usize = 512;
+pub(super) const MAX_WINDOW: usize = 512;
 const MIN_WINDOW: usize = 64;
 const EDGES: usize = 1024;
 const BINS: usize = 8;
@@ -135,14 +135,17 @@ impl Incremental {
 
 fn edges(data: &Stored<'_>) -> Range<usize> {
     match data {
-        Stored::Values(r) | Stored::Collect(r, _) => r.clone(),
+        // Only homogeneous i64 arrays can acquire these lookup modes. Their
+        // items and the optional bucket table contain no heap references.
+        Stored::Buffer(_, _, buffer::Lookup::Ordered | buffer::Lookup::Hashed) => 0..0,
+        Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => r.clone(),
         _ => 0..0,
     }
 }
 
 // Saturation pins a cell until the next full collection. Never wrap an edge count.
 #[inline]
-fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
+pub(super) fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
     let mut saturated = false;
     for &field in fields {
         if let Value::Ref(h) = field
@@ -165,8 +168,8 @@ fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bo
 }
 
 impl<'a> Heap<'a> {
-    /// Enable incremental safe points for a long-lived heap. This scans existing
-    /// edges once. Explicit Runtime::collect always performs a full collection.
+    /// Restore the default incremental policy, scanning existing edges once.
+    /// Explicit Runtime::collect always performs a full collection.
     pub fn enable_incremental_gc(&mut self) {
         if self.incremental.is_none() {
             self.incremental = Some(Incremental::default());
@@ -174,7 +177,13 @@ impl<'a> Heap<'a> {
         }
     }
 
-    /// Number of incremental passes included in collections().
+    /// Use full traces at scheduled safe points. This does not collect or
+    /// invalidate handles. Existing holes are reclaimed by the next full trace.
+    pub fn disable_incremental_gc(&mut self) {
+        self.incremental = None;
+    }
+
+    /// Number of incremental passes since incremental mode was last enabled.
     pub fn incremental_steps(&self) -> usize {
         self.incremental.as_ref().map_or(0, |gc| gc.steps)
     }
@@ -186,7 +195,9 @@ impl<'a> Heap<'a> {
             c.padding = 0;
         }
         for i in 0..self.cells.len() {
-            if let Some(r) = self.cells[i].data.as_ref().map(edges) {
+            if !self.cells[i].scalar_array
+                && let Some(r) = self.cells[i].data.as_ref().map(edges)
+            {
                 adjust(&mut self.cells, self.owner, &self.values[r], true);
             }
         }
@@ -206,7 +217,7 @@ impl<'a> Heap<'a> {
                         return self.publish_cell(ty, Stored::Bytes(hole), padding);
                     }
                 }
-                Stored::Values(r) | Stored::Collect(r, _) => {
+                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => {
                     debug_assert_eq!(r.end, self.values.len());
                     if let Some(hole) = gc.take_values(&self.values, r.len()) {
                         self.values.copy_within(r.clone(), hole.start);
@@ -238,30 +249,66 @@ impl<'a> Heap<'a> {
         }
     }
 
+    /// A sweep requested a full trace or left enough holes to require compaction.
+    /// A host with a separate maintenance budget can call Runtime::collect with
+    /// all live roots between invocations. Allocation pressure can still force
+    /// a full collection inside a call even if this currently returns false.
+    pub fn compaction_pending(&self) -> bool {
+        self.incremental.as_ref().is_some_and(|gc| {
+            gc.force_full
+                || gc.holes
+                    >= (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
+        })
+    }
+
+    /// Cap the incremental sweep in cells, clamped to 64..=512.
+    /// Does not bound root tracing, full collections or wall time.
+    pub fn set_gc_step_limit(&mut self, cells: usize) {
+        self.step_limit = cells.clamp(MIN_WINDOW, MAX_WINDOW);
+    }
+
+    /// Optional soft time budget on native targets. Checked every 32 cells.
+    /// This makes collection scheduling nondeterministic. Full traces and root
+    /// enumeration are indivisible. None (the default) never reads a clock.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_gc_step_time(&mut self, limit: Option<std::time::Duration>) {
+        self.step_time = limit;
+    }
+
     pub(super) fn can_step(&self) -> bool {
         self.incremental.as_ref().is_some_and(|gc| {
-            !gc.force_full
-                && self.live().saturating_add(gc.window(self.live() - self.last_live)) < self.limits.objects
+            !self.compaction_pending()
+                && self
+                    .live()
+                    .saturating_add(gc.window(self.live() - self.last_live).min(self.step_limit))
+                    < self.limits.objects
                 && self.has_headroom()
-                // Bound fragmentation even when exact-size reuse rarely hits.
-                && gc.holes < (self.limits.bytes / 4).min((self.active_payload() / 2).max(256 << 10))
         })
     }
 
     pub(super) fn step_cost(&self) -> usize {
         let gc = self.incremental.as_ref().unwrap();
-        let budget = gc.window(self.live() - self.last_live);
-        (self.cells.len() - gc.cursor).min(budget) * 2 + self.values.len().min(EDGES)
+        let budget = gc.window(self.live() - self.last_live).min(self.step_limit);
+        let end = (gc.cursor + budget).min(self.cells.len());
+        let lo = self
+            .roots
+            .partition_point(|&(i, _)| (i as usize) < gc.cursor);
+        let hi = self.roots.partition_point(|&(i, _)| (i as usize) < end);
+        (end - gc.cursor) * 2
+            + self.values.len().min(EDGES)
+            + (hi - lo)
+            + self.roots.len().max(1).ilog2() as usize
     }
 
     pub(super) fn step(&mut self, roots: impl Iterator<Item = Value>) {
         let growth = self.live() - self.last_live;
+        let timer = self.step_time.map(|limit| (Instant::now(), limit));
         let before = self.free.len();
         let gc = self.incremental.as_mut().unwrap();
         gc.steps = gc.steps.saturating_add(1);
         let start = gc.cursor;
         let end = start
-            .saturating_add(gc.window(growth))
+            .saturating_add(gc.window(growth).min(self.step_limit))
             .min(self.cells.len());
         gc.cursor = if end == self.cells.len() { 0 } else { end };
         let window = &mut self.cells[start..end];
@@ -274,7 +321,19 @@ impl<'a> Heap<'a> {
                 c.marked = true;
             }
         };
-        for w in &self.roots {
+        if let Some(undo) = &self.undo {
+            for &(cell, v) in undo.values() {
+                protect(cell);
+                protect(v);
+            }
+        }
+        // A strong guard outside this window cannot be swept. Still check
+        // generations in protect() because dead registrations can linger.
+        let lo = self.roots.partition_point(|&(i, _)| (i as usize) < start);
+        for (index, w) in &self.roots[lo..] {
+            if *index as usize >= end {
+                break;
+            }
             if let Some(v) = w.upgrade() {
                 protect(*v);
             }
@@ -284,7 +343,24 @@ impl<'a> Heap<'a> {
         }
         let mut remaining = EDGES;
         // New parents often follow their children. Walk backwards to free both.
-        for i in (start..end).rev() {
+        // Timed sweeps advance in ascending order so an early stop can
+        // resume at the next unvisited cell. Clear temporary protection
+        // before returning so a later full trace will revisit these roots.
+        let mut scanned = end - start;
+        for offset in 0..end - start {
+            let i = if let Some((clock, limit)) = timer {
+                if offset != 0 && offset % 32 == 0 && clock.elapsed() >= limit {
+                    scanned = offset;
+                    gc.cursor = start + offset;
+                    for cell in &mut self.cells[gc.cursor..end] {
+                        cell.marked = false;
+                    }
+                    break;
+                }
+                start + offset
+            } else {
+                end - 1 - offset
+            };
             let c = &mut self.cells[i];
             if std::mem::take(&mut c.marked) || c.incoming != 0 {
                 continue;
@@ -292,7 +368,7 @@ impl<'a> Heap<'a> {
             let Some(data) = c.data.as_ref() else {
                 continue;
             };
-            let fields = edges(data);
+            let fields = if c.scalar_array { 0..0 } else { edges(data) };
             if fields.len() > remaining {
                 gc.force_full |= fields.len() > EDGES;
                 continue;
@@ -300,9 +376,9 @@ impl<'a> Heap<'a> {
             remaining -= fields.len();
             let data = c.data.take().unwrap();
             match data {
-                Stored::Values(r) | Stored::Collect(r, _) => {
+                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => {
                     gc.force_full |=
-                        adjust(&mut self.cells, self.owner, &self.values[r.clone()], false);
+                        adjust(&mut self.cells, self.owner, &self.values[fields], false);
                     gc.release_values(&mut self.values, r);
                 }
                 Stored::Bytes(r) => {
@@ -313,6 +389,12 @@ impl<'a> Heap<'a> {
             }
             self.free.push(i as u32);
         }
+        if let Some(p) = &mut self.profile {
+            p.incremental_cells += scanned as u64;
+            p.interrupted_steps += u64::from(scanned < end - start);
+            p.max_incremental_cells = p.max_incremental_cells.max(scanned);
+            p.incremental_edges += (EDGES - remaining) as u64;
+        }
         gc.feedback(growth, self.free.len() - before);
         self.last_live = self.live();
         self.last_payload = self.active_payload();
@@ -320,6 +402,38 @@ impl<'a> Heap<'a> {
 
     pub(super) fn active_payload(&self) -> usize {
         self.payload() - self.incremental.as_ref().map_or(0, |gc| gc.holes)
+    }
+}
+
+impl Heap<'_> {
+    // Cell<T> uses one traced value. Update both incoming edge counts even
+    // when the new referent is older than its owner.
+    pub(crate) fn write_cell(&mut self, cell: Value, value: Value) -> Result<(), Trap> {
+        let Stored::Values(range) = self.stored(cell)? else {
+            return Err(Trap::InvalidHandle);
+        };
+        if range.len() != 1 {
+            return Err(Trap::InvalidHandle);
+        }
+        let i = range.start;
+        if let (Some(undo), Value::Ref(h)) = (&mut self.undo, cell) {
+            undo.entry(h.bits()).or_insert((cell, self.values[i]));
+        }
+        self.replace_fields(i..i + 1, std::slice::from_ref(&value));
+        Ok(())
+    }
+
+    pub(super) fn replace_fields(&mut self, range: Range<usize>, data: &[Value]) {
+        if let Some(gc) = &mut self.incremental {
+            gc.force_full |= adjust(
+                &mut self.cells,
+                self.owner,
+                &self.values[range.clone()],
+                false,
+            );
+            adjust(&mut self.cells, self.owner, data, true);
+        }
+        self.values[range].copy_from_slice(data);
     }
 }
 

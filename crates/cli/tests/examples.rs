@@ -155,7 +155,7 @@ fn native_profile_keeps_program_output_and_reports_heap_growth() {
     let path = std::env::temp_dir().join(format!("tyle-{}-profile.tyl", std::process::id()));
     std::fs::write(
         &path,
-        "fn main() -> i64 { (0..128).map(|i| i+1).collect().len() }",
+        r#"fn main() -> i64 { (0..128).map(|i| "row ${i}").collect().len() }"#,
     )
     .unwrap();
     let command = |args: &[&str]| {
@@ -177,6 +177,7 @@ fn native_profile_keeps_program_output_and_reports_heap_growth() {
     assert!(plain.stderr.is_empty());
     let profile: serde_json::Value = serde_json::from_slice(&profiled.stderr).unwrap();
     assert_eq!(profile["type"], "tyle_profile");
+    assert!(profile["incremental_steps"].as_u64().unwrap() > 0);
     assert!(profile["heap_growths"].as_u64().unwrap() > 0);
     assert!(profile["heap_growth_ns"].as_u64().unwrap() > 0);
 }

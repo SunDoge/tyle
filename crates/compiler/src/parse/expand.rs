@@ -4,6 +4,7 @@ use bumpalo::Bump;
 use std::collections::{BTreeMap, BTreeSet};
 type Tokens<'a> = Vec<Token<'a>>;
 type Names<'a> = BTreeMap<&'a str, &'a str>;
+type Aliases<'a> = BTreeMap<&'a str, Token<'a>>;
 const PRELUDE: &str = "enum Option<T>{Some(T),None} enum Result<T,E>{Ok(T),Err(E)} interface Iterator<T>{fn next(mut self)->Option<T>;}";
 fn bad(s: Span) -> Diagnostic {
     diag("E220", "invalid generic, alias or module declaration", s)
@@ -26,7 +27,28 @@ fn end(tokens: &[Token], start: usize, left: &str, right: &str) -> Result<usize>
     }
     Err(bad(tokens[start].span))
 }
+// Parameter defaults may contain record literals. Only a brace outside
+// the parameter list starts the item body.
+pub(super) fn body_start(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    tokens.iter().position(|t| {
+        match t.text {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            "{" if depth == 0 => return true,
+            _ => {}
+        }
+        false
+    })
+}
 pub(super) fn group<'a>(src: &[Token<'a>], arena: &'a Bump) -> Result<Vec<Tokens<'a>>> {
+    group_with(src, arena, None)
+}
+fn group_with<'a>(
+    src: &[Token<'a>],
+    arena: &'a Bump,
+    extensions: Option<&extension::Compiler>,
+) -> Result<Vec<Tokens<'a>>> {
     let mut groups = vec![];
     let mut i = 0;
     while i < src.len() {
@@ -54,7 +76,7 @@ pub(super) fn group<'a>(src: &[Token<'a>], arena: &'a Bump) -> Result<Vec<Tokens
             assertion = Some(&*arena.alloc_slice_copy(&src[i + 4..close]));
             i = close + 2;
         }
-        let marker = attribute::prefix(src, &mut i)?;
+        let marker = attribute::prefix_with(src, &mut i, extensions)?;
         let public = src[i].text == "pub";
         if public {
             if marker == Some(Attribute::Trailing)
@@ -72,6 +94,11 @@ pub(super) fn group<'a>(src: &[Token<'a>], arena: &'a Bump) -> Result<Vec<Tokens
             i += 1;
         }
         let first = src[i];
+        if matches!(marker, Some(Attribute::Extension(_)))
+            && (first.text != "fn" || src.get(i + 2).is_none_or(|t| t.text != "("))
+        {
+            return Err(attribute::misplaced(first.span));
+        }
         if marker == Some(Attribute::Test)
             && (first.text != "fn" || src.get(i + 2).is_none_or(|t| t.text != "("))
         {
@@ -106,9 +133,7 @@ pub(super) fn group<'a>(src: &[Token<'a>], arena: &'a Bump) -> Result<Vec<Tokens
                 .map(|j| i + j)
                 .ok_or_else(|| bad(first.span))?,
             "interface" | "impl" | "module" | "fn" | "enum" | "struct" => {
-                let start = src[i..]
-                    .iter()
-                    .position(|t| t.text == "{")
+                let start = body_start(&src[i..])
                     .map(|j| i + j)
                     .ok_or_else(|| syntax(first.span))?;
                 end(src, start, "{", "}")?
@@ -317,11 +342,12 @@ pub(super) fn modules<'a>(
 }
 
 struct Expand<'a> {
+    lengths: BTreeMap<String, usize>,
     arena: &'a Bump,
     bounds: BTreeMap<&'a str, Vec<(usize, Tokens<'a>)>>,
     checks: Vec<(&'a str, &'a str, Span)>,
     templates: BTreeMap<&'a str, (Vec<&'a str>, Tokens<'a>)>,
-    aliases: Names<'a>,
+    aliases: Aliases<'a>,
     seen: BTreeSet<&'a str>,
     arguments: BTreeMap<&'a str, Span>,
     containers: Vec<(&'a str, Vec<&'a str>)>,
@@ -339,7 +365,7 @@ impl<'a> Expand<'a> {
             return Ok(t);
         }
         if let Some(name) = self.aliases.get(t.text) {
-            t.text = name
+            t.text = name.text;
         }
         let explicit = g.get(*i).is_some_and(|x| x.text == "::")
             && g.get(*i + 1).is_some_and(|x| x.text == "<");
@@ -358,8 +384,10 @@ impl<'a> Expand<'a> {
             && !tuple
             && (function
                 || g.get(*i).is_none_or(|v| v.text != "<")
-                || (!matches!(t.text, "Map" | "Array" | "ptr" | "Type" | "Tuple")
-                    && !self.templates.contains_key(t.text)))
+                || (!matches!(
+                    t.text,
+                    "Map" | "Array" | "Vec" | "Cell" | "ptr" | "Type" | "Tuple"
+                ) && !self.templates.contains_key(t.text)))
         {
             return Ok(t);
         }
@@ -373,6 +401,13 @@ impl<'a> Expand<'a> {
         let close = if callable || tuple { ")" } else { ">" };
         if !callable || g.get(*i).is_none_or(|x| x.text != ")") {
             loop {
+                if name == "Array" && args.len() == 1 {
+                    let size = g.get(*i).ok_or_else(|| bad(t.span))?;
+                    let n = lower::generic::array_length(size, &self.lengths)?;
+                    args.push(self.arena.alloc_str(&n.to_string()) as &str);
+                    *i += 1;
+                    break;
+                }
                 let a = self.specialize(g, i, depth + 1)?;
                 if !a.text.as_bytes().first().is_some_and(|b| ident(*b)) || args.len() >= 16 {
                     return Err(bad(t.span));
@@ -417,8 +452,8 @@ impl<'a> Expand<'a> {
         match name {
             "Tuple" if args.len() >= 2 => self.containers.push((t.text, args)),
             "fn" => self.containers.push((t.text, args)),
-            "Map" if args.len() == 2 => self.containers.push((t.text, args)),
-            "Array" | "ptr" if args.len() == 1 => self.containers.push((t.text, args)),
+            "Map" | "Array" if args.len() == 2 => self.containers.push((t.text, args)),
+            "Vec" | "Cell" | "ptr" if args.len() == 1 => self.containers.push((t.text, args)),
             "Type" if args.len() == 1 => {}
             _ => {
                 let (params, body) = self.templates.get(name).ok_or_else(|| bad(t.span))?;
@@ -507,11 +542,17 @@ pub(super) fn expand<'a>(
     mut tokens: Tokens<'a>,
     mut types: Registry,
     arena: &'a Bump,
+    extensions: Option<&extension::Compiler>,
 ) -> Result<Checked<'a>> {
     let eof = tokens.pop().unwrap();
     let tokens = explicit_results(tokens)?;
     let mut reserved = BTreeSet::new();
-    let mut all = modules(group(&tokens, arena)?, arena, &mut reserved, |_| false)?;
+    let mut all = modules(
+        group_with(&tokens, arena, extensions)?,
+        arena,
+        &mut reserved,
+        |_| false,
+    )?;
     for item in &all {
         if item[0].public && item[0].text == "fn" {
             types
@@ -523,16 +564,33 @@ pub(super) fn expand<'a>(
     expand_groups(all, types, arena, eof, false, reserved)
 }
 pub(super) fn expand_groups<'a>(
-    mut all: Vec<Tokens<'a>>,
+    all: Vec<Tokens<'a>>,
     types: Registry,
     arena: &'a Bump,
     eof: Token<'a>,
     stage: bool,
     reserved: BTreeSet<String>,
 ) -> Result<Checked<'a>> {
+    let generics = lower::generic::Generics {
+        lengths: stage::array_lengths(&all, arena)?,
+        reserved,
+        ..Default::default()
+    };
+    expand_prepared(all, types, arena, eof, stage, generics)
+}
+
+pub(super) fn expand_prepared<'a>(
+    mut all: Vec<Tokens<'a>>,
+    types: Registry,
+    arena: &'a Bump,
+    eof: Token<'a>,
+    stage: bool,
+    mut generics: lower::generic::Generics<'a>,
+) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
-        g.iter().any(|t| matches!(t.text, "void" | "loop"))
-            || g.windows(2).any(|w| w[0].text == "]" && w[1].text == "|")
+        g.iter().any(|t| matches!(t.text, "void" | "loop" | "Cell"))
+            || g.windows(2)
+                .any(|w| matches!((w[0].text, w[1].text), ("]", "|") | ("select", "{")))
     }) {
         let mut unit = lex("struct void {}")?;
         unit.pop();
@@ -549,6 +607,7 @@ pub(super) fn expand_groups<'a>(
         }
     }
     let mut state = Expand {
+        lengths: generics.lengths.clone(),
         arena,
         bounds: BTreeMap::new(),
         checks: vec![],
@@ -560,10 +619,7 @@ pub(super) fn expand_groups<'a>(
         queue: vec![],
         budget: MAX_TOKENS,
     };
-    let mut generics = lower::generic::Generics {
-        reserved,
-        ..Default::default()
-    };
+
     let mut assertions = vec![];
     let mut state_name = None;
     for item in &all {
@@ -722,7 +778,7 @@ pub(super) fn expand_groups<'a>(
                 return Err(bad(g[1].span));
             }
             state.arguments.insert(target.text, target.span);
-            state.aliases.insert(name, target.text);
+            state.aliases.insert(name, target);
         }
     }
 
@@ -765,7 +821,7 @@ pub(super) fn expand_groups<'a>(
             types,
             &mut nodes,
             arena,
-            &mut generics.interfaces,
+            &mut generics,
             &mut constants,
         )?;
         for (actual, target, span) in state.checks.drain(..) {
@@ -809,7 +865,7 @@ pub(super) fn expand_groups<'a>(
         let mut call = vec![tok(arena.alloc_str(&request.name))];
         if !matches!(
             request.name.as_str(),
-            "Result" | "fn" | "Array" | "Option" | "Tuple"
+            "Result" | "fn" | "Vec" | "Array" | "Option" | "Tuple"
         ) {
             call.push(tok("::"));
         }
@@ -842,7 +898,11 @@ pub(super) fn expand_groups<'a>(
 
 // Collect canonical formal type names once. Concrete instantiations still
 // pass through the full parser and declaration checker.
-fn signature(vars: &[&str], item: &[Token], aliases: &Names) -> Result<lower::generic::Signature> {
+fn signature(
+    vars: &[&str],
+    item: &[Token],
+    aliases: &Aliases,
+) -> Result<lower::generic::Signature> {
     let error = || bad(item[1].span);
     let mut i = 2;
     let eat = |i: &mut usize, text: &str| {
@@ -867,10 +927,10 @@ fn signature(vars: &[&str], item: &[Token], aliases: &Names) -> Result<lower::ge
                 }
                 ")" if depth > 0 => depth -= 1,
                 ">" => depth = depth.checked_sub(1).ok_or_else(error)?,
-                "," | ")" | "{" if depth == 0 => break,
+                "," | ")" | "{" | "=" if depth == 0 => break,
                 _ => {}
             }
-            name.push_str(aliases.get(t.text).copied().unwrap_or(t.text));
+            name.push_str(aliases.get(t.text).map_or(t.text, |alias| alias.text));
             if name.len() > 256 {
                 return Err(limit(t.span));
             }
@@ -894,6 +954,16 @@ fn signature(vars: &[&str], item: &[Token], aliases: &Names) -> Result<lower::ge
                 return Err(error());
             }
             inputs.push(read(&mut i)?);
+            // Defaults don't participate in inference. Parse them on the
+            // specialized declaration, once the parameter types are known.
+            if eat(&mut i, "=") {
+                while !matches!(item.get(i).ok_or_else(error)?.text, "," | ")") {
+                    if item[i].text == "{" {
+                        i = end(item, i, "{", "}")?;
+                    }
+                    i += 1;
+                }
+            }
             if eat(&mut i, ")") {
                 break;
             }
@@ -967,7 +1037,7 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
     let mut key_arrays = vec![];
     for (container, args) in &containers {
         if container.starts_with("Map<") {
-            let name: &str = arena.alloc_str(&format!("Array<{}>", args[0]));
+            let name: &str = arena.alloc_str(&format!("Vec<{}>", args[0]));
             if arrays.insert(name) && types.lookup(name).is_none() {
                 state.seen.insert(name);
                 key_arrays.push((name, vec![args[0]]))
@@ -989,6 +1059,14 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
                 captures: vec![],
                 dispatch: None,
             }
+        } else if name.starts_with("Array<") {
+            let element = resolve(args[0])?;
+            let n = args[1].parse::<usize>().map_err(|_| bad(eof.span))?;
+            Kind::Struct(Variant {
+                name: name.into(),
+                shape: Shape::Tuple,
+                fields: (0..n).map(|i| (i.to_string(), element)).collect(),
+            })
         } else if name.starts_with("Tuple<") {
             let mut fields = Vec::with_capacity(args.len());
             for (i, a) in args.iter().enumerate() {
@@ -999,6 +1077,8 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
                 shape: Shape::Tuple,
                 fields,
             })
+        } else if name.starts_with("Cell<") {
+            Kind::Cell(resolve(args[0])?)
         } else if name.starts_with("ptr<") {
             Kind::Ptr(resolve(args[0])?)
         } else if args.len() == 1 {

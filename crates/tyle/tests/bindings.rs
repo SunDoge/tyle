@@ -88,7 +88,7 @@ fn derive_nested_and_borrowed_conversion() {
         r#"
         pub fn send(e:Event)->Result<Option<Event>,str>{return process(e);}
         pub fn measure(s:str,b:bytes)->i64{return lengths(s,b);}
-        pub fn array(a:Array<Event>)->Array<Event>{return a;}
+        pub fn array(a:Vec<Event>)->Vec<Event>{return a;}
         pub fn shared(p:ptr<Person>)->ptr<Person>{return p;}
     "#
         .into(),
@@ -137,7 +137,7 @@ fn derive_nested_and_borrowed_conversion() {
 
 #[tyle::export]
 trait Widget {
-    fn draw(&self, scale: i64) -> i64;
+    fn draw(&self, #[tyle(default = 2)] scale: i64) -> i64;
     fn visible(&self) -> bool;
 }
 impl Widget for i64 {
@@ -154,7 +154,7 @@ fn generated_trait_adapter() {
     let m = Module::compile(
         WidgetBinding::declaration()
             + r#"
-        fn render(w:Widget)->i64{if w.visible(){return w.draw(2);}return 0;}
+        fn render(w:Widget)->i64{if w.visible(){return w.draw();}return 0;}
         pub fn paint(p:ptr<RustWidget>)->i64{return render(WidgetAdapter{handle:p});}
     "#,
     )
@@ -321,7 +321,7 @@ fn borrowed_export_and_runtime_binding() {
 #[test]
 fn shared_payload_cannot_expand_without_limit() {
     let m = Module::compile(
-        "pub fn repeat(s:str)->Array<str>{return Array<str>(s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s);}",
+        "pub fn repeat(s:str)->Vec<str>{return Vec<str>(s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s);}",
     )
     .unwrap();
     machine!(m, vm);
@@ -409,7 +409,7 @@ fn mapped_array_borrows_strings_from_the_vm() {
         text: &'a str,
     }
     let module = Module::compile(format!(
-        "{}\npub fn rows() -> Array<Row> {{ let text = \"é 中文\"; Array<Row>(Row {{text: text}}, Row {{text: text}}) }}",
+        "{}\npub fn rows() -> Vec<Row> {{ let text = \"é 中文\"; Vec<Row>(Row {{text: text}}, Row {{text: text}}) }}",
         Row::declaration()
     ))
     .unwrap();
@@ -431,7 +431,7 @@ fn mapped_array_borrows_strings_from_the_vm() {
 #[test]
 fn native_profile_is_opt_in_and_reports_heap_growth_and_calls() {
     let module = Module::compile(
-        r#"pub fn names() -> Array<str> {
+        r#"pub fn names() -> Vec<str> {
         (0..128).map(|i| "name${i}").collect()
     }
     pub fn fail() -> i64 { 1 / 0 }"#,
@@ -444,13 +444,15 @@ fn native_profile_is_opt_in_and_reports_heap_growth_and_calls() {
     assert_eq!(vm.profile().unwrap(), tyle::Profile::default());
     assert_eq!(names.call(&mut vm, (), 100_000).unwrap().len(), 128);
     assert!(vm.call("fail", &[], 1000).is_err());
+    let automatic = vm.runtime.heap.collections();
+    assert!(vm.runtime.heap.incremental_steps() > 0);
     vm.runtime.collect(&[]);
     let profile = vm.profile().unwrap();
     assert_eq!(profile.calls, 2);
     assert_eq!(profile.failed_calls, 1);
     assert!(profile.heap_growths > 0 && profile.heap_growth_bytes > 0);
     assert!(profile.heap_growth_time > std::time::Duration::ZERO);
-    assert_eq!(profile.collections, 1);
+    assert_eq!(profile.collections, automatic as u64 + 1);
     vm.set_profiling(false);
     assert!(vm.profile().is_none());
 }
@@ -498,8 +500,8 @@ fn mapped_array_checks_element_schema_once() {
         struct Nested { count:i64 }
         struct Row { item:Nested }
         fn row(n:i64)->Row { Row{item:Nested{count:n}} }
-        pub fn rows()->Array<Row> { (0..100).map(row).collect() }
-        pub fn numbers()->Array<i64> { (0..100).collect() }
+        pub fn rows()->Vec<Row> { (0..100).map(row).collect() }
+        pub fn numbers()->Vec<i64> { (0..100).collect() }
     "#,
     )
     .unwrap();
@@ -560,4 +562,503 @@ fn contextual_import_observes_stable_call_paths() {
     assert_ne!(paths[0], paths[1]);
     assert_eq!(paths[0].last(), paths[1].last());
     assert!(paths[0].len() > paths[3].len());
+}
+
+#[test]
+fn pointer_integer_bindings() {
+    let m =
+        Module::compile("pub fn size(n:usize)->usize{n} pub fn delta(n:isize)->isize{n}").unwrap();
+    machine!(m, vm);
+    assert_eq!(
+        m.function::<(usize,), usize>("size")
+            .unwrap()
+            .call(&mut vm, (usize::MAX,), 100),
+        Ok(usize::MAX)
+    );
+    assert_eq!(
+        m.function::<(isize,), isize>("delta")
+            .unwrap()
+            .call(&mut vm, (isize::MIN,), 100),
+        Ok(isize::MIN)
+    );
+}
+
+#[test]
+fn fixed_arrays_keep_length_in_the_host_signature() {
+    let m = Module::compile("pub fn pair(x:Array<str,2>)->Array<str,2>{[x[1],x[0]]}").unwrap();
+    machine!(m, vm);
+    assert!(m.function::<([String; 3],), [String; 2]>("pair").is_err());
+    assert!(m.function::<(Vec<String>,), [String; 2]>("pair").is_err());
+    let f = m.function::<([String; 2],), [String; 2]>("pair").unwrap();
+    assert_eq!(
+        f.call(&mut vm, (["one".into(), "two".into()],), 1000)
+            .unwrap(),
+        ["two", "one"]
+    );
+}
+
+#[test]
+fn captured_async_import_round_trips_owned_values() {
+    let m = Module::compile(
+        r#"
+        #[suspend] import fn lookup(key:str, n:i64)->Result<str,str>;
+        pub fn read(n:i64)->Result<str,str> { lookup("k",n) }
+    "#,
+    )
+    .unwrap();
+    machine!(m, vm);
+    let prefix = String::from("item");
+    let mut calls = 0;
+    m.register_async(&mut vm.runtime, "lookup", 10, move |key: String, n: i64| {
+        calls += 1;
+        let value = format!("{prefix}-{key}-{calls}");
+        async move {
+            if n == 0 {
+                Err("missing".to_owned())
+            } else {
+                Ok(value)
+            }
+        }
+    })
+    .unwrap();
+    vm.runtime.link(&m).unwrap();
+    let read = m
+        .function::<(i64,), Result<String, String>>("read")
+        .unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(
+        read.call(&mut vm, (1,), 100).unwrap_err().trap,
+        Trap::WouldBlock
+    );
+    for (n, expected) in [(1, Ok("item-k-1".into())), (0, Err("missing".into()))] {
+        let mut f = pin!(read.call_async(&mut vm, (n,), 100));
+        assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(Ok(expected)));
+    }
+}
+
+#[test]
+fn async_import_checks_and_cancellation() {
+    let src = "#[suspend] import fn wait()->i64; pub fn run()->i64 { wait() }";
+    let m = Module::compile(src).unwrap();
+    machine!(m, vm);
+    m.register_async(&mut vm.runtime, "wait", 1, |_: bool| async { 3i64 })
+        .unwrap();
+    assert_eq!(vm.runtime.link(&m), Err(Trap::SignatureMismatch));
+    let other = Module::compile(src).unwrap();
+    assert_eq!(
+        other.register_async(&mut vm.runtime, "wait", 1, || async { 1i64 }),
+        Err(Trap::InvalidHandle)
+    );
+    let owner = Arc::new(());
+    let token = owner.clone();
+    m.register_async(&mut vm.runtime, "wait", 200, move || {
+        let guard = token.clone();
+        async move {
+            std::future::pending::<()>().await;
+            drop(guard);
+            3i64
+        }
+    })
+    .unwrap();
+    let run = m.function::<(), i64>("run").unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut f = pin!(run.call_async(&mut vm, (), 100));
+        assert!(matches!(f.as_mut().poll(&mut cx), Poll::Ready(Err(e)) if e.trap==Trap::OutOfFuel));
+    }
+    assert_eq!(Arc::strong_count(&owner), 2);
+    {
+        let mut f = pin!(run.call_async(&mut vm, (), 1000));
+        assert!(f.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(Arc::strong_count(&owner), 3);
+    }
+    assert_eq!(Arc::strong_count(&owner), 2);
+    m.register_async(&mut vm.runtime, "wait", 1, || async { 42i64 })
+        .unwrap();
+    let mut f = pin!(run.call_async(&mut vm, (), 100));
+    assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(Ok(42)));
+}
+
+#[test]
+fn host_collects_nested_schemas_and_borrowed_exports() {
+    let script = tyle::Host::new()
+        .export(process::binding(2))
+        .export(lengths::binding(2))
+        .ty::<Vec<Option<Person>>>()
+        .compile(
+            r#"
+            pub fn send(e:Event)->Result<Option<Event>,str>{process(e)}
+            pub fn size(s:str,b:bytes)->i64{lengths(s,b)}
+        "#,
+        )
+        .unwrap();
+    let event = Event::Update(Person {
+        name: "Sam".into(),
+        scores: vec![7],
+        age: None,
+    });
+    let result: Result<Option<Event>, String> =
+        script.call("send", (event.clone(),), 1000).unwrap();
+    assert_eq!(result, Ok(Some(event)));
+    assert_eq!(
+        script.call::<i64>("size", ("ab", &[3u8, 4][..]), 1000),
+        Ok(4)
+    );
+}
+
+#[test]
+fn host_checks_grants_names_and_diagnostics_before_running() {
+    use tyle::{BindError, Host};
+    assert!(matches!(
+        Host::new().compile("import fn secret()->i64;pub fn read()->i64{secret()}"),
+        Err(BindError::Link {
+            source: tyle::Failure {
+                trap: Trap::PermissionDenied,
+                ..
+            }
+        })
+    ));
+    assert!(matches!(
+        Host::new().bind("x();", 0, || ()).compile(""),
+        Err(BindError::InvalidName { .. })
+    ));
+    assert!(
+        Host::new()
+            .bind("dup", 0, || ())
+            .bind("dup", 1, || ())
+            .compile("")
+            .is_err()
+    );
+    assert!(Host::new().stack_depth(0).compile("").is_err());
+    assert!(
+        Host::new()
+            .stack_depth(usize::MAX)
+            .compile("pub fn f(x:i64)->i64{x+1}")
+            .is_err()
+    );
+    mod different {
+        #[derive(tyle::Tyle)]
+        pub struct Person {
+            pub number: i64,
+        }
+    }
+    assert!(matches!(
+        Host::new()
+            .ty::<Person>()
+            .ty::<different::Person>()
+            .compile(""),
+        Err(BindError::TypeConflict { .. })
+    ));
+    assert!(Host::new().ty::<Tree>().compile("").is_err());
+    let source = "pub fn broken()->bool{42}";
+    let Err(BindError::Compile { source: d }) = Host::new().ty::<Person>().compile(source) else {
+        panic!("expected diagnostic")
+    };
+    assert_eq!(d.span, Module::compile(source).err().unwrap().span);
+}
+
+#[test]
+fn host_calls_are_isolated_and_metered() {
+    let mut n = 40i64;
+    let script = tyle::Host::new()
+        .bind("bump", 100, move |delta: i64| {
+            n += delta;
+            n
+        })
+        .compile("fn hidden()->i64{0} pub fn run()->i64{bump(1)+bump(1)}")
+        .unwrap();
+    assert_eq!(
+        script.call::<i64>("hidden", (), 500).unwrap_err().trap,
+        Trap::PermissionDenied
+    );
+    assert_eq!(
+        script.call::<bool>("run", (), 500).unwrap_err().trap,
+        Trap::SignatureMismatch
+    );
+    assert_eq!(
+        script.call::<i64>("run", (), 150).unwrap_err().trap,
+        Trap::OutOfFuel
+    );
+    assert_eq!(script.call::<i64>("run", (), 500), Ok(83));
+    let mut workspace = script.workspace().unwrap();
+    for _ in 0..2 {
+        let mut session = workspace.session().unwrap();
+        assert_eq!(session.call::<i64>("run", (), 500), Ok(83));
+        assert_eq!(session.call::<i64>("run", (), 500), Ok(87));
+    }
+}
+
+#[test]
+fn host_async_and_macro_imports_share_the_driver() {
+    let prefix = String::from("test");
+    let script = tyle::Host::new()
+        .export(fetch::binding(1))
+        .bind_async("item", 1, move |id: i64| {
+            let value = format!("{prefix}-{id}");
+            async move { value }
+        })
+        .compile("pub fn run()->str{fetch(item(2))}")
+        .unwrap();
+    assert_eq!(
+        script.call::<String>("run", (), 100).unwrap_err().trap,
+        Trap::WouldBlock
+    );
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut future = pin!(script.call_async::<String>("run", (), 100));
+    assert!(future.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(
+        future.as_mut().poll(&mut cx),
+        Poll::Ready(Ok("test-2!".into()))
+    );
+}
+
+#[test]
+fn large_script_looks_up_typed_entries_without_exposing_private_functions() {
+    let mut src = String::from("fn hidden()->i64{42}\n");
+    for i in 0..96 {
+        src.push_str(&format!("pub fn entry{i}()->i64{{{i}}}\n"));
+    }
+    let script = tyle::Host::new().compile(&src).unwrap();
+    let mut stack = script.workspace().unwrap();
+    let mut session = stack.session().unwrap();
+    for i in 0..96 {
+        assert_eq!(session.call::<i64>(&format!("entry{i}"), (), 10), Ok(i));
+    }
+    for (name, reason) in [
+        ("hidden", Trap::PermissionDenied),
+        ("absent", Trap::UnknownFunction),
+        ("entry5", Trap::SignatureMismatch),
+    ] {
+        assert_eq!(session.call::<bool>(name, (), 10).unwrap_err().trap, reason);
+    }
+}
+
+#[test]
+fn cancelled_and_trapped_sessions_can_continue() {
+    let script = tyle::Host::new()
+        .export(fetch::binding(1))
+        .compile(
+            r#"
+        pub fn read()->str{fetch("ok")}
+        pub fn crash(n:i64)->i64{1/n}
+    "#,
+        )
+        .unwrap();
+    let mut stack = script.workspace().unwrap();
+    let mut session = stack.session().unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut f = pin!(session.call_async::<String>("read", (), 100));
+        assert!(f.as_mut().poll(&mut cx).is_pending());
+    }
+    assert_eq!(
+        session.call::<i64>("crash", (0i64,), 100).unwrap_err().trap,
+        Trap::DivisionByZero
+    );
+    let mut f = pin!(session.call_async::<String>("read", (), 100));
+    assert!(f.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(Ok("ok!".to_owned())));
+}
+
+#[tyle::export]
+trait Directory {
+    fn find(&self, key: &str) -> Option<Person>;
+}
+impl Directory for Person {
+    fn find(&self, key: &str) -> Option<Person> {
+        (self.name == key).then(|| self.clone())
+    }
+}
+
+#[test]
+fn exported_traits_pass_as_typed_adapter_arguments() {
+    let script = tyle::Host::new()
+        .export(DirectoryBinding::binding(10))
+        .compile(
+            r#"
+        fn query(d:Directory,name:str)->Option<Person>{d.find(name)}
+        pub fn lookup(d:DirectoryAdapter,name:str)->Option<Person>{query(d,name)}
+    "#,
+        )
+        .unwrap();
+    let person = Person {
+        name: "Alice".into(),
+        age: Some(32),
+        scores: vec![42],
+    };
+    let directory = DirectoryBinding::new(person.clone());
+    assert_eq!(
+        script.call::<Option<Person>>("lookup", (directory.clone(), "Alice"), 1000),
+        Ok(Some(person))
+    );
+    assert_eq!(
+        script.call::<Option<Person>>("lookup", (directory, "Bob"), 1000),
+        Ok(None)
+    );
+    assert_eq!(
+        script
+            .call::<Option<Person>>("lookup", (WidgetBinding::new(21i64), "Bob"), 1000)
+            .unwrap_err()
+            .trap,
+        Trap::SignatureMismatch
+    );
+}
+
+#[derive(Tyle)]
+#[tyle(eq)]
+struct Appearance {
+    #[tyle(default = 16)]
+    size: i64,
+    #[tyle(default = true)]
+    wrap: bool,
+    #[tyle(default = "${label}")]
+    label: String,
+}
+#[tyle::export]
+fn adjust(
+    style: Appearance,
+    #[tyle(default = -1)] delta: i64,
+    #[tyle(default = false)] flip: bool,
+) -> Appearance {
+    Appearance {
+        size: style.size + delta,
+        wrap: style.wrap ^ flip,
+        ..style
+    }
+}
+
+#[derive(Tyle)]
+enum BuildRule {
+    App {
+        #[tyle(default = [])]
+        deps: Vec<String>,
+        #[tyle(default = None)]
+        output: Option<String>,
+    },
+}
+#[test]
+fn rust_declares_defaults_and_eq() {
+    assert!(Appearance::public_declaration().starts_with("#[derive(Eq)] pub struct"));
+    let script = tyle::Host::new()
+        .ty::<BuildRule>()
+        .export(adjust::binding(1))
+        .compile(
+            r#"
+        pub fn check()->bool {
+            let a=Appearance{};
+            let b=adjust(a,flip:true);
+            let rule=BuildRule::App{};
+            a!=b && b==Appearance{size:15,wrap:false} && match rule{
+                .App{deps,output}=>deps.len()==0 && output.is_none()
+            }
+        }
+    "#,
+        )
+        .unwrap();
+    assert!(script.call::<bool>("check", (), 1000).unwrap());
+}
+
+#[tyle::export]
+async fn deadline() -> i64 {
+    408
+}
+
+#[test]
+fn select_with_exported_futures_and_retained_request() {
+    let m = Module::compile(
+        fetch::declaration()
+            + &deadline::declaration()
+            + r#"
+        pub fn load() -> str {
+            let reply = task fetch("hello");
+            let code = select {
+                _ = reply => 200,
+                timeout = deadline() => timeout,
+            };
+            if code == 408 {
+                return select { text = reply => text };
+            }
+            return "unexpected";
+        }
+    "#,
+    )
+    .unwrap();
+    machine!(m, vm);
+    fetch::grant(&m, &mut vm.runtime, 5).unwrap();
+    deadline::grant(&m, &mut vm.runtime, 1).unwrap();
+    let load = m.function::<(), String>("load").unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut future = pin!(load.call_async(&mut vm, (), 1000));
+    assert_eq!(
+        future.as_mut().poll(&mut cx),
+        Poll::Ready(Ok("hello!".into()))
+    );
+}
+
+#[test]
+fn workspace_load_and_limits() {
+    use tyle::{BindError, Host, vm::Limits};
+    let mut script = Host::new()
+        .bind("step", 5, |x: i64| x + 1)
+        .fuel(1)
+        .load("pub fn run(n:i64)->i64{step(n)}")
+        .unwrap();
+    assert!(script.stack_bytes() > 0);
+    assert_eq!(
+        script.call::<i64>("run", (41_i64,)).unwrap_err().trap,
+        Trap::OutOfFuel
+    );
+    let mut session = script.session().unwrap();
+    session.set_profiling(true);
+    assert_eq!(session.call::<i64>("run", (41_i64,), 100).unwrap(), 42);
+    assert_eq!(session.profile().unwrap().calls, 1);
+    assert!(matches!(
+        Host::new().task_limit(33).load(""),
+        Err(BindError::Setup {
+            source: Trap::TaskLimit
+        })
+    ));
+    let mut tasks = Host::new()
+        .task_limit(1)
+        .load("fn child(){} pub fn run(){task child();}")
+        .unwrap();
+    assert_eq!(
+        tasks.call::<()>("run", ()).unwrap_err().trap,
+        Trap::TaskLimit
+    );
+    let mut small = Host::new()
+        .heap_limits(Limits {
+            objects: 0,
+            ..Limits::default()
+        })
+        .load(r#"pub fn run()->str{"hello"}"#)
+        .unwrap();
+    assert_eq!(
+        small.call::<String>("run", ()).unwrap_err().trap,
+        Trap::HeapLimit
+    );
+    let mut file = Host::new()
+        .load_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/sum.tyl"
+        ))
+        .unwrap();
+    assert!(file.call::<i64>("main", ()).is_err());
+    assert!(matches!(
+        Host::new().load_file("missing-file.tyl"),
+        Err(BindError::File { .. })
+    ));
+}
+
+#[test]
+fn async_workspace_defaults() {
+    let mut ws = tyle::Host::new()
+        .bind_async("fetch", 3, || async { String::from("ready") })
+        .load("pub fn run()->str{fetch()}")
+        .unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(
+        pin!(ws.call_async::<String>("run", ())).poll(&mut cx),
+        Poll::Ready(Ok("ready".into()))
+    );
 }

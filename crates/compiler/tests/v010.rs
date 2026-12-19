@@ -45,9 +45,9 @@ fn removed_spellings_are_not_builtins() {
         "fn f(x:str)->bytes{utf8(x)}",
         "fn f(x:bytes)->i64{len(x)}",
         "fn f(x:bytes)->i64{get(x,0)}",
-        "fn f(x:Array<i64>)->Array<i64>{push(x,1)}",
+        "fn f(x:Vec<i64>)->Vec<i64>{push(x,1)}",
         "fn f(x:Map<i64,i64>)->Map<i64,i64>{put(x,1,2)}",
-        "fn f(x:Map<i64,i64>)->Array<i64>{keys(x)}",
+        "fn f(x:Map<i64,i64>)->Vec<i64>{keys(x)}",
         "fn f(x:DecodeError)->str{x}",
         "fn f(x:Utf8Error)->str{x}",
         "comptime fn choose()->type{i64}",
@@ -115,7 +115,7 @@ fn frozen_data_and_scoped_names() {
         "module a{const N:i64=42;} fn main()->i64{a::N}",
         r#"struct A{n:i64} struct B{a:A,s:str} const X=B{a:A{n:42},s:"abc"};fn main()->i64{X.a.n}"#,
         r#"const M=Map<str,i64>().put("a",42);fn main()->i64{M.get("a")}"#,
-        "const A=Array<i64>(42,0); fn main()->i64{A.get(0)}",
+        "const A=Vec<i64>(42,0); fn main()->i64{A.get(0)}",
         "const X=if true {42} else {1/0};fn main()->i64{X}",
     ] {
         assert_eq!(run(src), Value::I64(42), "{src}");

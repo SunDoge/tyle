@@ -1,0 +1,70 @@
+#[component]
+fn settings(s: Editor) {
+    column(16) {
+        title("Editor settings");
+        appearance(s);
+        behavior(s);
+        preview(s);
+        row(10) {
+            submit("Save changes") { .{ saved: s.draft, ..s } };
+            button("Revert") { .{ draft: s.saved, ..s } };
+            button("Restore defaults") { .{ draft: defaults(), ..s } };
+            hint(status(s));
+        };
+    };
+}
+
+#[component]
+fn appearance(s: Editor) {
+    card(10) {
+        heading("Typography");
+        row(12) {
+            text("Font size");
+            button("Smaller") { resize(s, -1) };
+            text("${s.draft.size} px");
+            button("Larger") { resize(s, 1) };
+        };
+        hint("Choose a size between 12 and 24 pixels.");
+    };
+}
+
+#[component]
+fn behavior(s: Editor) {
+    card(12) {
+        heading("Reading code");
+        toggle("Line numbers", s.draft.numbers) {
+            .{ draft: .{ numbers: !s.draft.numbers, ..s.draft }, ..s }
+        };
+        toggle("Word wrap", s.draft.wrap) {
+            .{ draft: .{ wrap: !s.draft.wrap, ..s.draft }, ..s }
+        };
+    };
+}
+
+#[component]
+fn preview(s: Editor) {
+    card(10) {
+        heading("Live preview");
+        rule();
+        code(sample(), s.draft.size, s.draft.wrap, s.draft.numbers);
+    };
+}
+
+fn resize(s: Editor, delta: i64) -> Editor {
+    let size = s.draft.size + delta;
+    if size < 12 || 24 < size { return s; }
+    .{ draft: .{ size, ..s.draft }, ..s }
+}
+
+fn status(s: Editor) -> str {
+    if s.draft != s.saved {
+        return "Unsaved changes";
+    }
+    "Saved"
+}
+
+fn sample() -> str {
+    "fn greeting() -> str {\n    let message = \"Welcome back. Your workspace is ready.\";\n    message\n}"
+}
+
+pub fn defaults() -> Prefs { .{} }

@@ -1,0 +1,27 @@
+# Tyle 文档
+
+[项目首页](../README.md) · [快速上手](../README.md#快速上手) · [可运行示例](../examples/)
+
+## 编写脚本
+
+- [命令行指南](cli.md)介绍源码构建、示例输出、退出码和 Trap。
+- [语言导览](language-tour.md)用示例讲解类型推导、接口、闭包、迭代器和编译期计算。[语言约定](../LANGUAGE.md)记录完整规则。
+- [模块与依赖](../MODULES.md)介绍多文件项目、`tyle.toml` 和 Git 子包。
+- [开发工具](../TOOLING.md)介绍格式化、脚本测试和编辑器支持。
+
+## 嵌入应用
+
+- [嵌入指南](embedding.md)介绍 VM 调用、热重载、协作式任务、内存和授权。
+- [Rust 绑定](../BINDINGS.md) · [C 与 C++ 接口](../crates/ffi/README.md) · [浏览器与 Node.js](../web/README.md)
+- [运行时边界](../RUNTIME.md)说明资源预算、垃圾回收、宿主权限和隔离限制。
+
+## 构建 GUI
+
+- [Signal 库](../SIGNALS.md) · [Plico 设置面板](../gui/README.md) · [样式与异步 HTTP](../experiments/plico/UPDATES.md)
+- [1000 行窗口测量](../experiments/plico/PANEL_WINDOW.md)记录交互缓存、网络请求和呈现间隔的测试条件。
+
+## 开发与发布
+
+- [测试与验收](testing.md) · [版本说明](../RELEASE.md) · [变更记录](../CHANGELOG.md)
+- [M1 基线](../M1-BASELINE.md) · [性能测量与后端决策](../MEASUREMENTS.md)
+- [路线图](../ROADMAP.md) · [属性设计草案](../ATTRIBUTES.md) · [Schema 实验](../SCHEMA.md)

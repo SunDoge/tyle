@@ -1,0 +1,16 @@
+#[component]
+fn list(rows: i64, revision: i64) {
+    column(2) {
+        for item in 0..rows {
+            row(4, 24) {
+                let value = if item == 0 { counter(revision) } else { 0 };
+                text("Item ${item}: ${value}");
+                button("Open");
+            };
+        }
+    };
+}
+
+pub fn counter(revision: i64) -> i64 {
+    revision
+}

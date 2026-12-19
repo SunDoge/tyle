@@ -17,15 +17,17 @@ archive() {
         -C "$stage" -cf - "$1" | gzip -n > "$stage/$1.tar.gz"
 }
 mkdir "$stage/$src"
-cp LICENSE "$stage/$src/"
+cp LICENSE release-plz.toml BUILD.ts WORKSPACE.ts anvix.lock "$stage/$src/"
+cp --parents -t "$stage/$src" website/{BUILD.ts,README.md,package.json,bun.lock} website/src/*.{js,css}
 # Only include project sources. Omit generated targets, local caches and fuzz runs.
-find Cargo.toml Cargo.lock .gitignore ./*.md crates gui web scripts examples \
+find Cargo.toml Cargo.lock .gitignore ./*.md docs crates gui web scripts examples experiments \
     fuzz/Cargo.toml fuzz/Cargo.lock fuzz/.gitignore fuzz/fuzz_targets fuzz/seeds \
     \( -name target -o -name node_modules -o -path web/dist -o -name .tyle-cache -o -name .git \) -prune -o \
     -type f \( -name '*.rs' -o -name '*.tyl' -o -name '*.toml' -o -name '*.lock' -o -name '*.md' \
     -o -name '*.png' -o -name '*.sh' -o -name '*.py' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' \
     -o -path 'web/playground/*' -o -path 'web/sdk/*' -o -path 'web/tests/*' \
-    -o -name .gitignore -o -path 'fuzz/seeds/*' \) -print0 | xargs -0 cp --parents -t "$stage/$src"
+    -o -path 'experiments/plico/*.csv' -o -path 'experiments/plico/memo-events.patch' \
+    -o -path 'experiments/plico/feed/latest.json' -o -name .gitignore -o -path 'fuzz/seeds/*' \) -print0 | xargs -0 cp --parents -t "$stage/$src"
 archive "$src"
 mkdir "$stage/check"
 tar -xzf "$stage/$src.tar.gz" -C "$stage/check"

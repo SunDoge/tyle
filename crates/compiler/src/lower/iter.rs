@@ -179,7 +179,7 @@ impl<'a> Builder<'a> {
                 };
                 let t = self.regs[r];
                 match self.types.descriptor(t).map(|d| &d.kind) {
-                    _ if chars => {}
+                    _ if chars || self.types.fixed_array(t).is_some() => {}
                     Some(Kind::Array(_)) => {}
                     Some(Kind::Map(..)) => map = true,
                     _ if t == Type::Bytes => {}
@@ -212,6 +212,9 @@ impl<'a> Builder<'a> {
             Some(_) if custom.is_some() => custom,
             Some(src) => match self.types.descriptor(self.regs[src]).map(|d| &d.kind) {
                 Some(Kind::Array(t)) => Some(*t),
+                _ if let Some((element, _)) = self.types.fixed_array(self.regs[src]) => {
+                    Some(element)
+                }
                 _ if self.regs[src] == Type::Bytes => Some(Type::U8),
                 _ => None,
             },
@@ -240,6 +243,7 @@ impl<'a> Builder<'a> {
                     };
                     let r = self.infer(input)?;
                     if self.regs[r] != Type::Bytes
+                        && self.types.fixed_array(self.regs[r]).is_none()
                         && !matches!(
                             self.types.descriptor(self.regs[r]).map(|d| &d.kind),
                             Some(Kind::Array(_))
@@ -447,7 +451,7 @@ impl<'a> Builder<'a> {
                 self.scopes.pop();
             }
             Consumer::Collect => {
-                let t = self.specialization("Array", &[self.regs[value]], s)?;
+                let t = self.specialization("Vec", &[self.regs[value]], s)?;
                 let array = self.reg(t, s)?;
                 self.code[init].op = Op::Native(array, Native::Array(t), Box::new([]));
                 let next = self.native(Native::CollectPush, vec![array, value], s)?;

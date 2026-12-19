@@ -35,6 +35,16 @@ impl TextCases {
             default,
         })
     }
+    /// Ordered literal arms for native lowering. The first matching key wins.
+    pub fn arms(&self) -> impl Iterator<Item = (&[u8], Value)> {
+        self.entries
+            .iter()
+            .map(|(key, value)| (key.as_ref(), *value))
+    }
+    /// A missing default means a failed lookup traps with Bounds.
+    pub fn fallback(&self) -> Option<Value> {
+        self.default
+    }
     pub(crate) fn size(&self) -> usize {
         self.entries
             .iter()

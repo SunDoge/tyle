@@ -86,6 +86,56 @@ impl<'a> Builder<'a> {
         use Library::*;
         let t = self.regs[r];
         let kind = self.types.descriptor(t).map(|d| &d.kind);
+        if let Some(Kind::Cell(element)) = kind {
+            return match (name.text, args) {
+                ("get", []) => self.native(Native::CellGet, vec![r], s).map(Some),
+                ("set", [value]) => {
+                    let x = self.contextual(value, Some(Annotation::plain(*element)))?;
+                    self.native(Native::CellSet, vec![r, x], s)?;
+                    let unit =
+                        self.reg(self.types.lookup("void").ok_or_else(|| mismatch(s))?, s)?;
+                    self.emit(Op::Pack(unit, 0, Box::new([])), s);
+                    Ok(Some(unit))
+                }
+                ("push" | "insert_unique" | "remove_value", [value]) => {
+                    let Some(Kind::Array(item)) = self.types.descriptor(*element).map(|d| &d.kind)
+                    else {
+                        return Err(mismatch(s));
+                    };
+                    let x = self.contextual(value, Some(Annotation::plain(*item)))?;
+                    let op = match name.text {
+                        "push" => Native::CellPush,
+                        "insert_unique" => Native::CellInsertUnique,
+                        _ => Native::CellRemoveValue,
+                    };
+                    self.native(op, vec![r, x], s).map(Some)
+                }
+                ("get" | "set" | "push" | "insert_unique" | "remove_value", _) => Err(arity(s)),
+                _ => Ok(None),
+            };
+        }
+        if let Some((element, n)) = self.types.fixed_array(t) {
+            match (name.text, args) {
+                ("len", []) => return self.literal(Value::I64(n as i64), s).map(Some),
+                ("is_empty", []) => return self.literal(Value::Bool(false), s).map(Some),
+                ("get", [index]) => {
+                    if let Expression::Number(num) = index.kind
+                        && let Value::I64(i) = num.value(None, index.span)?
+                    {
+                        let k = usize::try_from(i).ok().filter(|&k| k < n).ok_or_else(|| {
+                            diag("E262", "fixed array index out of bounds", index.span)
+                        })?;
+                        let out = self.reg(element, s)?;
+                        self.emit(Op::Read(out, r, 0, k), s);
+                        return Ok(Some(out));
+                    }
+                    let k = self.infer(index)?;
+                    return self.native(Native::Get, vec![r, k], s).map(Some);
+                }
+                ("len" | "is_empty" | "get", _) => return Err(arity(s)),
+                _ => {}
+            }
+        }
         if !matches!(t, Type::Bytes | Type::Str)
             && !matches!(kind, Some(Kind::Array(_) | Kind::Map(..)))
         {
@@ -109,7 +159,7 @@ impl<'a> Builder<'a> {
                 let Some(Kind::Map(k, _)) = kind else {
                     return Err(mismatch(s));
                 };
-                Native::Keys(self.specialization("Array", &[*k], s)?)
+                Native::Keys(self.specialization("Vec", &[*k], s)?)
             }
             key => Native::Library(match key {
                 "first" | "last" => {
@@ -130,7 +180,7 @@ impl<'a> Builder<'a> {
                 "find" => Find,
                 "contains" => Contains,
                 "replace" => Replace,
-                "split" => Split(self.specialization("Array", &[Type::Str], s)?),
+                "split" => Split(self.specialization("Vec", &[Type::Str], s)?),
                 "join" => Join,
                 "slice" => Slice,
                 "sort" => Sort,
@@ -143,7 +193,7 @@ impl<'a> Builder<'a> {
                         return Err(mismatch(s));
                     };
                     if key == "values" {
-                        Values(self.specialization("Array", &[*v], s)?)
+                        Values(self.specialization("Vec", &[*v], s)?)
                     } else {
                         Entry(self.specialization("Option", &[*v], s)?)
                     }

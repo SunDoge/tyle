@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "hosts": {
+    "x86_64-linux": {
+      "bun": {
+        "version": "1.4.5",
+        "recipe": "917aab20a159e46dfd1c8a77de7e44606bc4c8620a038aaf966978e0d288a458",
+        "executables": {
+          "bun": "514d52ff91f940478124a9a73a78404455dda2ff251fb10ddc7819bd2d123f94"
+        }
+      }
+    }
+  }
+}

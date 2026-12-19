@@ -64,28 +64,29 @@ fn batch_payloads_survive_collection_and_failed_batches_are_discarded() {
 }
 
 fn check_batch_payloads(incremental: bool) {
-    let module = Module::compile(
-        r#"
+    let module = tyle_compiler::compile(
+        br#"
         import fn emit(value: str) -> void;
         pub fn build(n: i64) -> void {
             for i in 0..n { emit("item${i}"); }
         }
     "#,
     )
-    .unwrap();
+    .unwrap()
+    .compact_ir();
     let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
-    vm.set_auto_gc(true);
-    if incremental {
-        vm.runtime.heap.enable_incremental_gc();
+    if !incremental {
+        vm.runtime.heap.disable_incremental_gc();
     }
     vm.runtime
         .grant_batched(module.registry(), "emit", &[Type::Str], 1, 0)
         .unwrap();
     vm.runtime.begin_batch(1000, 1000).unwrap();
     vm.call("build", &[Value::I64(1000)], 1_000_000).unwrap();
-    assert!(vm.runtime.heap.collections() < 50);
+    assert!((1..50).contains(&vm.runtime.heap.collections()));
+    assert_eq!(vm.runtime.heap.incremental_steps() > 0, incremental);
     vm.runtime
         .finish_batch(|heap, batch| {
             assert_eq!(batch.iter().count(), 1000);

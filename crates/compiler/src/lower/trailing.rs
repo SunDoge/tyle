@@ -60,6 +60,7 @@ impl<'a> Builder<'a> {
         }
         for i in &fragment.code {
             let extra = match &i.op {
+                Op::Select(cases, _) => cases.iter().map(|c| c.args.len() + 1).sum(),
                 Op::Native(_, Native::Literal(_, b), _) => b.len(),
                 Op::Call(_, _, a) | Op::Native(_, _, a) | Op::Pack(_, _, a) => a.len(),
                 _ => 0,
@@ -68,6 +69,14 @@ impl<'a> Builder<'a> {
         }
         let base = self.code.len();
         self.code.extend(fragment.code.iter().cloned().map(|mut i| {
+            if let Op::Select(cases, fallback) = &mut i.op {
+                for case in cases {
+                    case.target += base;
+                }
+                if let Some(p) = fallback {
+                    *p += base;
+                }
+            }
             if let Op::Jump(p) | Op::JumpIfFalse(_, p) = &mut i.op {
                 *p += base;
             }
@@ -183,37 +192,31 @@ impl<'a> Builder<'a> {
         if self.pure {
             return Err(pure::violation(s));
         }
-        let positional = &f.params[usize::from(receiver.is_some())..];
-        if args.len() != positional.len() || params.len() != cb.inputs.len() {
+        if params.len() != cb.inputs.len() {
             return Err(arity(s));
         }
         if self.inline_depth >= 12 {
             return Err(limit(s));
         }
         let mut locals = BTreeMap::new();
-        if let Some(receiver) = receiver {
-            let (token, annotation) = f.params[0];
+        let offset = usize::from(receiver.is_some());
+        let inputs = self.bind_inputs(
+            arguments::actuals(args),
+            f.params.len() - offset,
+            |i| arguments::parameter(f, i + offset),
+            arguments::Site::Call { trailing: false },
+            None,
+            s,
+        )?;
+        for (i, r) in receiver.into_iter().chain(inputs).enumerate() {
+            let (t, annotation) = &f.params[i];
             let copy = self.reg(annotation.ty, s)?;
-            self.emit(Op::Move(copy, receiver), s);
-            self.known[copy] = annotation.exact;
-            locals.insert(
-                token.text,
-                Binding {
-                    reg: copy,
-                    mutable: false,
-                    constant: None,
-                },
-            );
-        }
-        for (i, arg) in arguments::plan(args, positional.iter().map(|p| p.0.text), s)? {
-            let (t, annotation) = &positional[i];
-            let r = self.annotated(arg, *annotation)?;
-            let copy = self.reg(annotation.ty, arg.span)?;
-            self.emit(Op::Move(copy, r), arg.span);
+            self.emit(Op::Move(copy, r), s);
             self.known[copy] = annotation.exact;
             locals.insert(
                 t.text,
                 Binding {
+                    handle: None,
                     reg: copy,
                     mutable: false,
                     constant: None,

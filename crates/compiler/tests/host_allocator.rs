@@ -19,7 +19,7 @@ fn host_memory_only() {
     let m = tyle_compiler::compile(
         br#"
         struct Item { name:str, x:u32 }
-        struct Bundle { items:Array<Item>, flag:bool }
+        struct Bundle { items:Vec<Item>, flag:bool }
         import fn echo(x:str)->str;
         fn load(s:str)->str{
             return match json::decode(Bundle,s){
@@ -40,17 +40,17 @@ fn host_memory_only() {
             return match r{ Result<i64,str>::Ok(n)=>n,_=>0 };
         }
         fn work(x:str)->str{
-            let wide=Array<str>(x,x,x,x,x,x);
+            let wide=Vec<str>(x,x,x,x,x,x);
             let key=wide.get(5).intern();
             let m=Map<atom,str>().put(key,x+"!");
-            let a=Array<i64>(1,2,3,4,5,6);
+            let a=Vec<i64>(1,2,3,4,5,6);
             let _=build::action("compile",m.get(key));
             let _=type_info(Item).fields;
             let _=type_info(Bundle).variants;
             if a.get(5)==6{return echo(m.get(key));}
             return "";
         }
-        fn render()->str{let xs=Array<i64>(3,1).sort();return "${json::encode(xs).unwrap_or("")}:${xs.get(0):04x}";}
+        fn render()->str{let xs=Vec<i64>(3,1).sort();return "${json::encode(xs).unwrap_or("")}:${xs.get(0):04x}";}
         fn fail()->i64{let _=build::action("rollback","x");return 1/0;}
     "#,
     )

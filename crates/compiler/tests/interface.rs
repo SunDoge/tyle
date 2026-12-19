@@ -68,11 +68,11 @@ fn namespaced() {
 
 #[test]
 fn multiple_bounds_and_method_results() {
-    let src = "interface Values{fn values(self)->Array<i64>;}
+    let src = "interface Values{fn values(self)->Vec<i64>;}
         interface Ready{fn ready(self)->bool;}
         struct S{}
         impl S{
-            fn values(self)->Array<i64>{return Array<i64>(1,2,3);}
+            fn values(self)->Vec<i64>{return Vec<i64>(1,2,3);}
             fn ready(self)->bool{return true;}
         }
         fn total<T: Values + Ready>(x:T)->i64{

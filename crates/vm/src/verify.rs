@@ -24,6 +24,22 @@ pub fn verify_with(
     functions: Box<[Function]>,
 ) -> Result<VerifiedModule, VerifyError> {
     types.validate().map_err(|m| error(m, Span::default()))?;
+    check(&types, &functions)?;
+    Ok(build(types, functions))
+}
+
+impl VerifiedModule {
+    /// Recheck a compiler rewrite against the same frozen type registry.
+    /// Keep the verified original if expansion exceeds a verification limit.
+    pub fn try_rewrite(self, functions: Box<[Function]>) -> Self {
+        if check(self.registry(), &functions).is_err() {
+            return self;
+        }
+        build(self.1, functions)
+    }
+}
+
+fn check(types: &Registry, functions: &[Function]) -> Result<(), VerifyError> {
     let limit = || error("module limit exceeded", Span::default());
     if functions.len() > MAX_FUNCTIONS {
         return Err(limit());
@@ -54,7 +70,7 @@ pub fn verify_with(
     let mut remaining = MAX_CODE;
     let mut arguments = MAX_CODE * 4;
     let mut names = BTreeSet::new();
-    for f in &functions {
+    for f in functions {
         if f.name.len() > 256 || f.regs.len() > MAX_REGS {
             return Err(limit());
         }
@@ -67,6 +83,16 @@ pub fn verify_with(
         }
         remaining = remaining.checked_sub(f.code.len()).ok_or_else(limit)?;
         for i in &f.code {
+            if let Op::Select(cases, _) = &i.op {
+                if cases.is_empty() || cases.len() > MAX_TASKS {
+                    return Err(limit());
+                }
+                for case in cases {
+                    arguments = arguments
+                        .checked_sub(1 + case.args.len())
+                        .ok_or_else(limit)?;
+                }
+            }
             if let Op::Native(_, crate::Native::TextCases(c), _) = &i.op {
                 table_bytes = table_bytes.checked_sub(c.size()).ok_or_else(limit)?;
             }
@@ -81,7 +107,7 @@ pub fn verify_with(
         }
     }
     // Bound the unrecycled layout before allocating analysis scratch space.
-    for f in &functions {
+    for f in functions {
         let mut width = 0usize;
         for &t in &f.regs {
             if !types.valid(t) {
@@ -94,31 +120,80 @@ pub fn verify_with(
         }
     }
     let mut work = MAX_WORK;
-    for f in &functions {
+    for f in functions {
         for i in &f.code {
             if !types.valid(f.result)
-                || !valid(&types, &functions, f, &i.op)
+                || !valid(types, functions, f, &i.op)
                 || i.span.start > i.span.end
             {
                 return Err(error("invalid instruction", i.span));
             }
         }
+        check_handles(f)?;
         initialized(f, &mut work)?;
     }
+    Ok(())
+}
+
+// The bool register is a private marker. A matching Start must exist;
+// frame-local liveness and consumption remain runtime checks.
+fn check_handles(f: &Function) -> Result<(), VerifyError> {
+    if !f.code.iter().any(|i| {
+        matches!(
+            i.op,
+            Op::Select(..) | Op::Native(_, Native::Start(..) | Native::Cancel, _)
+        )
+    }) {
+        return Ok(());
+    }
+    let mut handles = vec![None; f.regs.len()];
+    for i in &f.code {
+        if let Op::Native(r, Native::Start(_, _, ty), _) = i.op
+            && handles[r].replace(ty).is_some()
+        {
+            return Err(error("duplicate task marker", i.span));
+        }
+    }
+    for i in &f.code {
+        match &i.op {
+            Op::Select(cases, _) => {
+                let mut seen = Bits::default();
+                for c in cases {
+                    if let Native::Wait(ty) = c.import {
+                        let r = c.args[0];
+                        if handles[r] != Some(ty) || seen.has(r) {
+                            return Err(error("invalid select handle", c.span));
+                        }
+                        seen.insert(r);
+                    }
+                }
+            }
+            Op::Native(_, Native::Cancel, args) if handles[args[0]].is_none() => {
+                return Err(error("invalid task cleanup", i.span));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn build(types: Registry, functions: Box<[Function]>) -> VerifiedModule {
     let mut imports = vec![];
     for (id, f) in functions.iter().enumerate() {
         for (pc, i) in f.code.iter().enumerate() {
             if matches!(
                 i.op,
-                Op::Native(
-                    _,
-                    Native::Provider(..)
-                        | Native::Action
-                        | Native::Suspend(..)
-                        | Native::Host(..)
-                        | Native::Defer(..),
-                    _
-                )
+                Op::Select(..)
+                    | Op::Native(
+                        _,
+                        Native::Provider(..)
+                            | Native::Action
+                            | Native::Start(..)
+                            | Native::Suspend(..)
+                            | Native::Host(..)
+                            | Native::Defer(..),
+                        _
+                    )
             ) {
                 imports.push((id, pc))
             }
@@ -131,13 +206,14 @@ pub fn verify_with(
         streams.push(bytecode::Stream::lower(f, &types, &layout, &pinned));
         layouts.push(layout);
     }
-    Ok(VerifiedModule(
+    VerifiedModule(
         functions,
         types,
         layouts.into(),
         imports.into(),
         streams.into(),
-    ))
+        Default::default(),
+    )
 }
 
 fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
@@ -154,8 +230,27 @@ fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
                     _ => true,
                 }
         }
+        Select(ref cases, fallback) => {
+            fallback.is_none_or(target)
+                && cases.iter().all(|case| {
+                    matches!(
+                        case.import,
+                        crate::Native::Suspend(..) | crate::Native::Wait(_)
+                    ) && case.span.start <= case.span.end
+                        && target(case.target)
+                        && case.args.len() <= MAX_REGS
+                        && ty(case.dest).is_some()
+                        && case
+                            .args
+                            .iter()
+                            .map(|&r| ty(r))
+                            .collect::<Option<Vec<_>>>()
+                            .is_some_and(|ts| case.import.signature(types, &ts) == ty(case.dest))
+                })
+        }
         Native(d, ref n, ref args) => {
-            args.len() <= MAX_REGS
+            !matches!(n, crate::Native::Wait(_))
+                && args.len() <= MAX_REGS
                 && ty(d).is_some()
                 && args
                     .iter()
@@ -258,6 +353,7 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
         let i = &f.code[pc];
         let cost = 2 * entry.0.len()
             + match &i.op {
+                Select(cases, _) => cases.iter().map(|c| c.args.len() + 2 * entry.0.len()).sum(),
                 Native(_, _, args) | Spawn(_, args) | Call(_, _, args) | Pack(_, _, args) => {
                     args.len()
                 }
@@ -268,6 +364,7 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
             .ok_or_else(|| error("verification budget exceeded", i.span))?;
         let mut out = inputs[pc].unwrap();
         let reads = match &i.op {
+            Select(cases, _) => cases.iter().all(|c| c.args.iter().all(|&r| out.has(r))),
             Const(..) | Jump(_) | InvalidVariant | Yield(None) => true,
             Is(_, s, _)
             | Read(_, s, ..)
@@ -301,7 +398,7 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
             Return(_) | InvalidVariant => continue,
             _ => {}
         }
-        let mut edge = |next: usize| -> Result<(), VerifyError> {
+        let mut edge = |next: usize, out: Bits| -> Result<(), VerifyError> {
             if next == 0 {
                 return Ok(());
             }
@@ -322,12 +419,22 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
             Ok(())
         };
         match i.op {
-            Jump(p) => edge(p)?,
-            JumpIfFalse(_, p) => {
-                edge(p)?;
-                edge(pc + 1)?
+            Select(ref cases, fallback) => {
+                for case in cases {
+                    let mut selected = out;
+                    selected.insert(case.dest);
+                    edge(case.target, selected)?;
+                }
+                if let Some(p) = fallback {
+                    edge(p, out)?;
+                }
             }
-            _ => edge(pc + 1)?,
+            Jump(p) => edge(p, out)?,
+            JumpIfFalse(_, p) => {
+                edge(p, out)?;
+                edge(pc + 1, out)?
+            }
+            _ => edge(pc + 1, out)?,
         }
     }
     Ok(())

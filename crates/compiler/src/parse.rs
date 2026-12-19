@@ -46,8 +46,10 @@ pub struct Callback<'a> {
     pub result: Annotation,
 }
 pub struct Decl<'a> {
+    pub extension: Option<u16>,
     pub name: Token<'a>,
     pub params: Vec<(Token<'a>, Annotation)>,
+    pub defaults: std::collections::BTreeMap<usize, Expr<'a>>,
     pub result: Annotation,
     pub test: bool,
     pub imported: bool,
@@ -71,6 +73,7 @@ pub enum Statement<'a> {
     Destructure(Box<Expr<'a>>, Box<Expr<'a>>, Option<Vec<Stmt<'a>>>),
     Assign(Token<'a>, Expr<'a>),
     Defer(Expr<'a>),
+    Start(Token<'a>, Expr<'a>),
     Spawn(Expr<'a>),
     Yield(Option<Expr<'a>>),
     Return(Expr<'a>),
@@ -84,7 +87,15 @@ pub enum Statement<'a> {
     Loop(Option<Token<'a>>, Option<Expr<'a>>, Vec<Stmt<'a>>),
     For(Option<Token<'a>>, Vec<Token<'a>>, Expr<'a>, Vec<Stmt<'a>>),
 }
+impl Expr<'_> {
+    /// Type synthesized during lowering. Syntax-only nodes such as patterns
+    /// and ranges need not have a runtime value.
+    pub fn ty(&self) -> Option<Type> {
+        self.inferred.get()
+    }
+}
 pub struct Expr<'a> {
+    pub(super) inferred: std::cell::Cell<Option<Type>>,
     pub span: Span,
     pub kind: Expression<'a>,
     height: usize,
@@ -100,7 +111,13 @@ pub struct ClosureExpr<'a> {
     pub params: Vec<(Token<'a>, Option<Annotation>)>,
     pub body: Vec<Stmt<'a>>,
 }
+pub struct SelectArm<'a> {
+    pub input: Option<(Token<'a>, Expr<'a>)>,
+    pub body: Vec<Stmt<'a>>,
+    pub span: Span,
+}
 pub enum Expression<'a> {
+    Select(Vec<SelectArm<'a>>),
     NamedArg(Token<'a>, Box<Expr<'a>>),
     Loop(Option<Token<'a>>, Vec<Stmt<'a>>),
     Literal(Value),
@@ -125,8 +142,11 @@ pub enum Expression<'a> {
     TryBlock(Vec<Stmt<'a>>, Box<Expr<'a>>),
     Conditional(Box<Expr<'a>>, Vec<Stmt<'a>>, Vec<Stmt<'a>>),
     Name(&'a str),
+    Array(Vec<Expr<'a>>, Option<Token<'a>>),
     Tuple(Vec<Expr<'a>>),
     Construct(Option<Type>, Token<'a>, Shape, Fields<'a>, bool),
+    Update(Type, Token<'a>, Fields<'a>, Box<Expr<'a>>),
+    Record(Fields<'a>, Option<Box<Expr<'a>>>),
     Match(Box<Expr<'a>>, Vec<Arm<'a>>),
     Call(&'a str, Vec<Expr<'a>>),
     Neg(Box<Expr<'a>>),
@@ -205,7 +225,16 @@ pub(super) fn builtin(s: &str) -> Option<Type> {
 pub(super) fn intrinsic(s: &str) -> bool {
     matches!(
         s,
-        "implements" | "type_info" | "type_of" | "Type" | "ptr" | "Tuple" | "Array" | "Map"
+        "implements"
+            | "type_info"
+            | "type_of"
+            | "Type"
+            | "ptr"
+            | "Tuple"
+            | "Array"
+            | "Vec"
+            | "Cell"
+            | "Map"
     )
 }
 fn keyword(s: &str) -> bool {
@@ -254,6 +283,39 @@ pub fn source_spans(src: &str) -> Result<Vec<Span>> {
 }
 fn lex(src: &str) -> Result<Vec<Token<'_>>> {
     tokenize(src, None)
+}
+// Normalize after lexing so comments, strings and source offsets stay intact.
+// Generic specialization keys and runtime type values use the same canonical names.
+fn source_tokens<'a>(
+    src: &'a str,
+    arena: &'a bumpalo::Bump,
+    target: Target,
+) -> Result<Vec<Token<'a>>> {
+    let mut tokens = tokenize(src, Some(arena))?;
+    for t in &mut tokens {
+        let name = t.text;
+        let numeric = name.as_bytes().first().is_some_and(u8::is_ascii_digit);
+        let suffix = if numeric {
+            &name[name.find(['i', 'u', 'f']).unwrap_or(name.len())..]
+        } else {
+            name
+        };
+        let ty = match suffix {
+            "usize" => target.usize_type(),
+            "isize" => target.isize_type(),
+            _ => continue,
+        };
+        t.text = if numeric {
+            arena.alloc_str(&format!(
+                "{}{}",
+                &name[..name.len() - suffix.len()],
+                ty.name()
+            ))
+        } else {
+            ty.name()
+        };
+    }
+    Ok(tokens)
 }
 fn tokenize<'a>(src: &'a str, arena: Option<&'a bumpalo::Bump>) -> Result<Vec<Token<'a>>> {
     let mut tokens = Vec::new();
@@ -396,6 +458,8 @@ fn scan<'a>(
 }
 
 struct Parser<'a> {
+    fields: std::collections::BTreeMap<(Type, usize, usize), Expr<'a>>,
+    equality: std::collections::BTreeMap<Type, Span>,
     tokens: Vec<Token<'a>>,
     pos: usize,
     nodes: usize,
@@ -410,18 +474,27 @@ pub struct Checked<'a> {
     pub types: Registry,
     pub ir: Box<[Function]>,
 }
-pub fn module<'a>(src: &'a str, arena: &'a bumpalo::Bump, types: Registry) -> Result<Checked<'a>> {
-    expand::expand(tokenize(src, Some(arena))?, types, arena)
+pub fn module<'a>(
+    src: &'a str,
+    arena: &'a bumpalo::Bump,
+    types: Registry,
+    target: Target,
+    extensions: Option<&extension::Compiler>,
+) -> Result<Checked<'a>> {
+    expand::expand(source_tokens(src, arena, target)?, types, arena, extensions)
 }
 fn parse_tokens<'a>(
     tokens: Vec<Token<'a>>,
     types: Registry,
     nodes: &mut usize,
     arena: &'a bumpalo::Bump,
-    interfaces: &mut lower::interfaces::Interfaces,
+    generics: &mut lower::generic::Generics<'a>,
     constants: &mut Vec<Stmt<'a>>,
 ) -> Result<(Vec<Decl<'a>>, Registry)> {
+    let interfaces = &mut generics.interfaces;
     let mut p = Parser {
+        fields: Default::default(),
+        equality: Default::default(),
         nested: 0,
         uses_blocks: false,
         in_pattern: false,
@@ -495,6 +568,7 @@ fn parse_tokens<'a>(
         let marked = marker == Some(Attribute::Trailing);
         let mut name = p.name()?;
         p.expect("(")?;
+        let mut defaults = std::collections::BTreeMap::new();
         let mut callback = None;
         let mut params = Vec::new();
         let mutable_receiver = owner.is_some() && p.eat("mut");
@@ -537,6 +611,9 @@ fn parse_tokens<'a>(
                     break;
                 }
                 params.push((param, p.annotation()?));
+                if p.eat("=") {
+                    defaults.insert(params.len() - 1, p.default_value()?);
+                }
                 if params.len() > MAX_REGS {
                     return Err(limit(param.span));
                 }
@@ -577,13 +654,29 @@ fn parse_tokens<'a>(
                     ));
                 }
             } else {
+                let default_id = if defaults.is_empty() {
+                    None
+                } else {
+                    let id = generics.method_defaults.len();
+                    generics.method_defaults.push(
+                        std::mem::take(&mut defaults)
+                            .into_iter()
+                            .map(|(i, value)| (i - 1, (params[i].1, value)))
+                            .collect(),
+                    );
+                    Some(id)
+                };
                 interfaces.method(
                     ty,
                     requirement,
                     name,
                     &params,
                     result,
-                    (marker == Some(Attribute::NoSuspend), mutable_receiver),
+                    (
+                        marker == Some(Attribute::NoSuspend),
+                        mutable_receiver,
+                        default_id,
+                    ),
                 )?;
             }
             if requirement {
@@ -600,8 +693,14 @@ fn parse_tokens<'a>(
             p.block_inner(0, true)?
         };
         out.push(Decl {
+            extension: if let Some(Attribute::Extension(key)) = marker {
+                Some(key)
+            } else {
+                None
+            },
             name,
             params,
+            defaults,
             result,
             test,
             imported,
@@ -622,6 +721,8 @@ fn parse_tokens<'a>(
     p.types
         .validate()
         .map_err(|m| diag("E210", m, Span::default()))?;
+    generics.fields.extend(p.fields);
+    generics.equality.extend(p.equality);
     *nodes = p.nodes;
     Ok((out, p.types))
 }
@@ -702,6 +803,9 @@ impl<'a> Parser<'a> {
             .types
             .lookup(name.text)
             .ok_or_else(|| syntax(name.span))?;
+        if keyword.attribute == Some(Attribute::DeriveEq) {
+            self.equality.insert(ty, keyword.span);
+        }
         if keyword.validates
             && let Some(n) = keyword.assertion
         {
@@ -712,7 +816,7 @@ impl<'a> Parser<'a> {
             let mut variants = vec![];
             while !self.eat("}") {
                 let v = self.name()?;
-                variants.push(self.variant(v, None)?);
+                variants.push(self.variant(v, ty, Some(variants.len()))?);
                 if self.eat("}") {
                     break;
                 }
@@ -720,13 +824,34 @@ impl<'a> Parser<'a> {
             }
             Kind::Enum(variants)
         } else {
-            Kind::Struct(self.variant(name, Some(ty))?)
+            Kind::Struct(self.variant(name, ty, None)?)
         };
         self.types
             .define(ty, kind)
             .map_err(|m| diag("E210", m, name.span))
     }
-    fn variant(&mut self, v: Token, owner: Option<Type>) -> Result<Variant> {
+    fn default_value(&mut self) -> Result<Expr<'a>> {
+        fn validate(e: &Expr) -> Result<()> {
+            use Expression::*;
+            match &e.kind {
+                Literal(_) | Number(_) | Data(..) | Construct(_, _, Shape::Unit, _, false) => {
+                    Ok(())
+                }
+                Array(items, None) if items.is_empty() => Ok(()),
+                Record(fields, None) => fields.iter().try_for_each(|(_, value)| validate(value)),
+                _ => Err(diag(
+                    "E263",
+                    "expected a literal, empty vector, unit variant or .{...} with constant fields",
+                    e.span,
+                )),
+            }
+        }
+        let e = self.expr(0, 0)?;
+        validate(&e)?;
+        Ok(e)
+    }
+    fn variant(&mut self, v: Token, ty: Type, tag: Option<usize>) -> Result<Variant> {
+        let owner = tag.is_none().then_some(ty);
         let mut fields = vec![];
         let shape = if self.eat("(") {
             Shape::Tuple
@@ -757,6 +882,11 @@ impl<'a> Parser<'a> {
                 if let (Some(t), Some(attr)) = (owner, rule) {
                     self.types
                         .set_json_rule(t, fields.len(), attr.resolve(a.ty)?);
+                }
+                if shape == Shape::Named && self.eat("=") {
+                    let value = self.default_value()?;
+                    self.fields
+                        .insert((ty, tag.unwrap_or(0), fields.len()), value);
                 }
                 fields.push((n, a.ty));
                 if self.eat(end) {
@@ -791,7 +921,25 @@ impl<'a> Parser<'a> {
         if shape != Shape::Unit {
             let end = if shape == Shape::Tuple { ")" } else { "}" };
             while !self.eat(end) {
-                if self.in_pattern && shape == Shape::Named && self.eat("..") {
+                if shape == Shape::Named && self.eat("..") {
+                    if !self.in_pattern {
+                        let base = self.expr(0, depth + 1)?;
+                        *height = (*height).max(1 + base.height);
+                        self.eat(",");
+                        self.expect("}")?;
+                        if v.text == "." {
+                            return Ok(Expression::Record(fields, Some(Box::new(base))));
+                        }
+                        let ty = ty
+                            .filter(|&ty| {
+                                matches!(
+                                    self.types.descriptor(ty).map(|d| &d.kind),
+                                    Some(Kind::Struct(_))
+                                )
+                            })
+                            .ok_or_else(|| diag("E211", "only structs support ..base", v.span))?;
+                        return Ok(Expression::Update(ty, v, fields, Box::new(base)));
+                    }
                     rest = true;
                     self.eat(",");
                     self.expect("}")?;
@@ -803,9 +951,10 @@ impl<'a> Parser<'a> {
                     None
                 };
                 let e = match n {
-                    Some(field) if self.in_pattern && matches!(self.peek().text, "," | "}") => {
+                    Some(field) if matches!(self.peek().text, "," | "}") => {
                         self.node(depth + 1)?;
                         Expr {
+                            inferred: Default::default(),
                             kind: Expression::Name(field.text),
                             span: field.span,
                             height: 1,
@@ -825,6 +974,9 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(",")?;
             }
+        }
+        if v.text == "." {
+            return Ok(Expression::Record(fields, None));
         }
         Ok(Expression::Construct(ty, v, shape, fields, rest))
     }
@@ -886,6 +1038,7 @@ impl<'a> Parser<'a> {
                     let body = self.block(depth + 1)?;
                     let expr = self.tail(
                         Expr {
+                            inferred: Default::default(),
                             kind: Expression::Loop(label, body),
                             height: 1,
                             span: self.range(label.unwrap_or(t)),
@@ -901,6 +1054,19 @@ impl<'a> Parser<'a> {
                         Loop(label, None, body)
                     } else {
                         self.expect(";")?;
+                        VoidCall(expr)
+                    }
+                }
+                "select" if self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "{") => {
+                    let expr = self.expr(0, depth)?;
+                    if tail && self.peek().text == "}" {
+                        Tail(expr)
+                    } else {
+                        if matches!(expr.kind, Expression::Select(_)) {
+                            self.eat(";");
+                        } else {
+                            self.expect(";")?;
+                        }
                         VoidCall(expr)
                     }
                 }
@@ -964,6 +1130,7 @@ impl<'a> Parser<'a> {
             let mut height = 1;
             let kind = self.construct(None, name, 0, &mut height, true)?;
             Expr {
+                inferred: Default::default(),
                 kind,
                 height,
                 span: self.range(name),
@@ -1033,6 +1200,18 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect("=")?;
+                if self.eat("task") {
+                    if mutable || ty.is_some() || name.text == "_" {
+                        return Err(diag(
+                            "E259",
+                            "task requires an immutable local handle",
+                            name.span,
+                        ));
+                    }
+                    let request = self.expr(0, 0)?;
+                    self.expect(";")?;
+                    return Ok(Start(name, request));
+                }
                 let value = self.expr(0, 0)?;
                 if name.text == "_" {
                     if mutable || ty.is_some() {
@@ -1089,11 +1268,13 @@ impl<'a> Parser<'a> {
                 if let Some(op) = op {
                     self.node(value.height)?;
                     let left = Expr {
+                        inferred: Default::default(),
                         span: name.span,
                         height: 1,
                         kind: Expression::Name(name.text),
                     };
                     value = Expr {
+                        inferred: Default::default(),
                         span: self.range(name),
                         height: value.height + 1,
                         kind: Expression::Binary(op, Box::new(left), Box::new(value)),
@@ -1133,6 +1314,7 @@ impl<'a> Parser<'a> {
         }
         self.uses_blocks = true;
         Ok(Statement::Tail(Expr {
+            inferred: Default::default(),
             span: self.range(t),
             height: 1,
             kind: Expression::Conditional(Box::new(cond), yes, no),
@@ -1160,6 +1342,22 @@ impl<'a> Parser<'a> {
         };
         Ok(body)
     }
+    fn capture_list(&self, start: usize) -> bool {
+        let mut level = 1;
+        for (i, t) in self.tokens.iter().enumerate().skip(start) {
+            match t.text {
+                "[" => level += 1,
+                "]" => {
+                    level -= 1;
+                    if level == 0 {
+                        return self.tokens.get(i + 1).is_some_and(|x| x.text == "|");
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
     fn closure(&mut self, t: Token, depth: usize, height: &mut usize) -> Result<Expression<'a>> {
         use Expression::*;
         Ok({
@@ -1172,6 +1370,7 @@ impl<'a> Parser<'a> {
                         self.expr(0, depth + 1)?
                     } else {
                         Expr {
+                            inferred: Default::default(),
                             kind: Name(name.text),
                             span: name.span,
                             height: 1,
@@ -1215,6 +1414,81 @@ impl<'a> Parser<'a> {
                 body,
             })
         })
+    }
+    fn select_expr(&mut self) -> Result<Expression<'a>> {
+        self.expect("{")?;
+        let mut arms = Vec::new();
+        let mut fallback = false;
+        while !self.eat("}") {
+            self.node(0)?;
+            let first = self.peek();
+            if fallback {
+                return Err(diag(
+                    "E259",
+                    "else must be the final select arm",
+                    first.span,
+                ));
+            }
+            let input = if self.eat("else") {
+                if arms.is_empty() {
+                    return Err(diag("E259", "select requires an operation", first.span));
+                }
+                fallback = true;
+                None
+            } else {
+                if arms.len() >= MAX_TASKS {
+                    return Err(limit(first.span));
+                }
+                let binding = self.name()?;
+                self.expect("=")?;
+                Some((binding, self.expr(0, 0)?))
+            };
+            self.expect("=>")?;
+            let t = self.peek();
+            let body = if t.text == "{" {
+                self.block_inner(0, true)?
+            } else {
+                let kind = if matches!(t.text, "break" | "continue") {
+                    self.take()?;
+                    let label = self.loop_label()?;
+                    if t.text == "continue" {
+                        Statement::Continue(label)
+                    } else {
+                        Statement::Break(
+                            label,
+                            if matches!(self.peek().text, "," | "}") {
+                                None
+                            } else {
+                                Some(self.expr(0, 0)?)
+                            },
+                        )
+                    }
+                } else {
+                    Statement::Tail(self.expr(0, 0)?)
+                };
+                vec![Stmt {
+                    kind,
+                    span: self.range(t),
+                }]
+            };
+            arms.push(SelectArm {
+                input,
+                body,
+                span: self.range(first),
+            });
+            if self.eat("}") {
+                break;
+            }
+            self.expect(",")?;
+        }
+        if arms.is_empty() {
+            return Err(diag(
+                "E259",
+                "select requires an operation",
+                self.peek().span,
+            ));
+        }
+        Ok(Expression::Select(arms))
     }
     fn match_expr(&mut self, depth: usize, height: &mut usize) -> Result<Expression<'a>> {
         use Expression::*;
@@ -1301,6 +1575,65 @@ impl<'a> Parser<'a> {
         self.nested -= depth + 2;
         Ok((params, body))
     }
+    fn identifier_expr(
+        &mut self,
+        t: Token<'a>,
+        depth: usize,
+        blocks: bool,
+        height: &mut usize,
+    ) -> Result<Expression<'a>> {
+        use Expression::*;
+        let s = t.text;
+        Ok(if self.eat("::") {
+            let variant = self.name()?;
+            let ty = self
+                .types
+                .lookup(s)
+                .filter(|&ty| {
+                    matches!(
+                        self.types.descriptor(ty).map(|d| &d.kind),
+                        Some(Kind::Enum(_))
+                    )
+                })
+                .ok_or_else(|| diag("E211", "expected enum before ::", t.span))?;
+            self.construct(Some(ty), variant, depth, height, blocks)?
+        } else if self.eat("(") {
+            let mut args = self.arguments(depth, height)?;
+            if blocks && self.peek().text == "[" && self.capture_list(self.pos + 1) {
+                let arg = self.expression(PREFIX, depth + 1, true)?;
+                *height = (*height).max(1 + arg.height);
+                args.push(arg);
+                EscapingTrailing(s, args)
+            } else if blocks && self.trailing_block() {
+                let (params, body) = self.trailing_lambda(depth, t.span)?;
+                Trailing(s, args, params, body)
+            } else {
+                Call(s, args)
+            }
+        } else if blocks && self.peek().text == "{" {
+            let ty = self
+                .types
+                .lookup(s)
+                .filter(|&ty| {
+                    matches!(
+                        self.types.descriptor(ty).map(|d| &d.kind),
+                        Some(Kind::Struct(_))
+                    )
+                })
+                .ok_or_else(|| {
+                    diag(
+                        "E228",
+                        "expected struct name or () before trailing block",
+                        t.span,
+                    )
+                })?;
+            self.construct(Some(ty), t, depth, height, blocks)?
+        } else if let Some(ty) = builtin(s).or_else(|| self.types.lookup(s)) {
+            Literal(Value::Type(ty))
+        } else {
+            Name(s)
+        })
+    }
     fn expression(&mut self, min: u8, depth: usize, blocks: bool) -> Result<Expr<'a>> {
         self.node(depth)?;
         let label = self.loop_label()?;
@@ -1328,6 +1661,9 @@ impl<'a> Parser<'a> {
                 let body = self.block(0)?;
                 self.nested -= depth + 2;
                 Loop(label, body)
+            }
+            "." if self.peek().text == "{" && !self.in_pattern => {
+                self.construct(None, t, depth, &mut height, true)?
             }
             "." => {
                 let variant = self.name()?;
@@ -1400,7 +1736,26 @@ impl<'a> Parser<'a> {
                     text.into_bytes().into(),
                 )
             }
-            "[" => self.closure(t, depth, &mut height)?,
+            "[" if self.capture_list(self.pos) => self.closure(t, depth, &mut height)?,
+            "[" => {
+                let mut items = vec![];
+                let mut repeat = None;
+                while !self.eat("]") {
+                    let e = self.expr(0, depth + 1)?;
+                    height = height.max(1 + e.height);
+                    items.push(e);
+                    if items.len() == 1 && self.eat(";") {
+                        repeat = Some(self.take()?);
+                        self.expect("]")?;
+                        break;
+                    }
+                    if self.eat("]") {
+                        break;
+                    }
+                    self.expect(",")?;
+                }
+                Array(items, repeat)
+            }
             "|" => {
                 self.uses_blocks = true;
                 let mut params = vec![];
@@ -1419,59 +1774,18 @@ impl<'a> Parser<'a> {
                 let body = self.lambda_body(depth, &mut height)?;
                 Lambda(params, body)
             }
+            "select" if self.peek().text == "{" => {
+                self.uses_blocks = true;
+                self.nested += depth + 2;
+                let result = self.select_expr()?;
+                self.nested -= depth + 2;
+                result
+            }
             "match" => self.match_expr(depth, &mut height)?,
             "true" | "false" => Literal(Value::Bool(t.text == "true")),
             s if s.as_bytes()[0].is_ascii_digit() => Number(number::Number::parse(t, false)?),
             s if ident(s.as_bytes()[0]) && !keyword(s) => {
-                if self.eat("::") {
-                    let variant = self.name()?;
-                    let ty = self
-                        .types
-                        .lookup(s)
-                        .filter(|&ty| {
-                            matches!(
-                                self.types.descriptor(ty).map(|d| &d.kind),
-                                Some(Kind::Enum(_))
-                            )
-                        })
-                        .ok_or_else(|| diag("E211", "expected enum before ::", t.span))?;
-                    self.construct(Some(ty), variant, depth, &mut height, blocks)?
-                } else if self.eat("(") {
-                    let mut args = self.arguments(depth, &mut height)?;
-                    if blocks && self.peek().text == "[" {
-                        let arg = self.expression(PREFIX, depth + 1, true)?;
-                        height = height.max(1 + arg.height);
-                        args.push(arg);
-                        EscapingTrailing(s, args)
-                    } else if blocks && self.trailing_block() {
-                        let (params, body) = self.trailing_lambda(depth, t.span)?;
-                        Trailing(s, args, params, body)
-                    } else {
-                        Call(s, args)
-                    }
-                } else if blocks && self.peek().text == "{" {
-                    let ty = self
-                        .types
-                        .lookup(s)
-                        .filter(|&ty| {
-                            matches!(
-                                self.types.descriptor(ty).map(|d| &d.kind),
-                                Some(Kind::Struct(_))
-                            )
-                        })
-                        .ok_or_else(|| {
-                            diag(
-                                "E228",
-                                "expected struct name or () before trailing block",
-                                t.span,
-                            )
-                        })?;
-                    self.construct(Some(ty), t, depth, &mut height, blocks)?
-                } else if let Some(ty) = builtin(s).or_else(|| self.types.lookup(s)) {
-                    Literal(Value::Type(ty))
-                } else {
-                    Name(s)
-                }
+                self.identifier_expr(t, depth, blocks, &mut height)?
             }
             _ => return Err(syntax(t.span)),
         };
@@ -1480,6 +1794,7 @@ impl<'a> Parser<'a> {
         }
         self.tail(
             Expr {
+                inferred: Default::default(),
                 kind,
                 height,
                 span: self.range(label.unwrap_or(t)),
@@ -1515,6 +1830,7 @@ impl<'a> Parser<'a> {
             }
             args.push(if let Some(label) = label {
                 Expr {
+                    inferred: Default::default(),
                     span: self.range(label),
                     height: arg.height,
                     kind: Expression::NamedArg(label, Box::new(arg)),
@@ -1537,14 +1853,24 @@ impl<'a> Parser<'a> {
         blocks: bool,
     ) -> Result<Expr<'a>> {
         loop {
-            if matches!(self.peek().text, "?" | "." | "(") {
+            if matches!(self.peek().text, "?" | "." | "(" | "[") {
                 self.node(depth)?;
                 let mut height = left.height + 1;
                 if height > DEPTH {
                     return Err(limit(left.span));
                 }
                 let start = left.span.start;
-                let kind = if self.eat("(") {
+                let kind = if self.eat("[") {
+                    self.uses_blocks = true;
+                    let index = self.expr(0, depth + 1)?;
+                    height = height.max(1 + index.height);
+                    if height > DEPTH {
+                        return Err(limit(index.span));
+                    }
+                    self.expect("]")?;
+                    let get = Token::new("get", index.span);
+                    Expression::Method(Box::new(left), get, vec![index])
+                } else if self.eat("(") {
                     let args = self.arguments(depth, &mut height)?;
                     Expression::Invoke(Box::new(left), args)
                 } else if self.eat("?") {
@@ -1578,6 +1904,7 @@ impl<'a> Parser<'a> {
                     }
                 };
                 left = Expr {
+                    inferred: Default::default(),
                     span: Span {
                         start,
                         end: self.tokens[self.pos - 1].span.end,
@@ -1596,6 +1923,7 @@ impl<'a> Parser<'a> {
                     return Err(limit(op.span));
                 }
                 return Ok(Expr {
+                    inferred: Default::default(),
                     height,
                     span: Span {
                         start: left.span.start,
@@ -1622,6 +1950,7 @@ impl<'a> Parser<'a> {
                 return Err(limit(span));
             }
             left = Expr {
+                inferred: Default::default(),
                 span,
                 height,
                 kind: Expression::Binary(op, Box::new(left), Box::new(right)),

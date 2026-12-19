@@ -8,6 +8,18 @@ static ALLOC: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 #[test]
 fn warm_arena_and_batched_collection() {
+    // Even the first dispatch must not materialize the archived IR.
+    let sum = tyle_compiler::compile(include_bytes!("../../../examples/sum.tyl"))
+        .unwrap()
+        .compact_ir();
+    let mut slots = [Slot::default(); 64];
+    let mut frames = [Frame::default(); 2];
+    let mut vm = Vm::new(&sum, &mut slots, &mut frames);
+    let first = Region::new(ALLOC);
+    assert_eq!(sum.signature(0).unwrap().0, "main");
+    assert_eq!(vm.call("main", &[], 1000), Ok(Value::I64(45)));
+    assert_eq!(first.change().allocations, 0);
+
     let module = tyle_compiler::compile(
         br#"
         fn scan(s:str)->u32 { return s.chars().sum(); }
@@ -21,10 +33,12 @@ fn warm_arena_and_batched_collection() {
         }
     "#,
     )
-    .unwrap();
+    .unwrap()
+    .compact_ir();
     let mut slots = vec![Slot::default(); module.slots_for_depth(1).unwrap()];
     let mut frames = [Frame::default()];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    vm.set_auto_gc(false);
     for _ in 0..32 {
         vm.call("main", &[], 1000).unwrap();
         vm.runtime.collect_if_needed(&[]);

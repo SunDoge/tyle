@@ -132,3 +132,24 @@ fn concrete_methods_accept_typed_trailing_blocks() {
     assert_eq!(result(&explicit), Value::I64(42));
     assert_eq!(result(&explicit.replace("#[trailing]", "")), Value::I64(42));
 }
+
+#[test]
+fn trailing_method_defaults_and_labels_skip_the_receiver() {
+    let src = r#"
+        struct Panel { value: i64 }
+        impl Panel {
+            #[trailing]
+            fn show(self, a:i64 = 2, b:i64 = 3, #[noescape] body:fn(i64)->i64)->i64 {
+                body(self.value + a * 10 + b)
+            }
+        }
+        fn main()->i64 {
+            let p=Panel { value: 1 };
+            p.show(b: 4) |v| { v }
+        }
+    "#;
+    assert_eq!(result(src), Value::I64(25));
+    assert_eq!(result(&src.replace("b: 4", "")), Value::I64(24));
+    assert_eq!(result(&src.replace("b: 4", "b: 5, a: 3")), Value::I64(36));
+    assert!(compile(src.replace("b: 4", "self: p").as_bytes()).is_err());
+}

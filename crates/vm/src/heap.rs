@@ -1,6 +1,7 @@
 //! Stable handles and compacting payload storage. Collection runs at safe points where no
 //! interpreter borrows survive. Host values must be rooted across collections.
 use super::*;
+mod buffer;
 mod incremental;
 use incremental::Incremental;
 mod json;
@@ -72,6 +73,8 @@ enum Stored<'a> {
     Bytes(Range<usize>),
     Values(Range<usize>),
     Collect(Range<usize>, usize),
+    // Private array or aggregate storage. Never a script value.
+    Buffer(Range<usize>, usize, buffer::Lookup),
     External(u64),
     Shared(std::sync::Arc<dyn std::any::Any + Send + Sync>),
     Pointer(Option<&'a (dyn std::any::Any + Send + Sync)>),
@@ -188,6 +191,7 @@ fn compact<'a, T: Copy>(
 struct Cell<'a> {
     generation: u32,
     marked: bool,
+    scalar_array: bool,
     incoming: u16,
     padding: u8,
     data: Option<Stored<'a>>,
@@ -201,8 +205,10 @@ pub(crate) struct LiteralSite {
 
 const LITERAL_CACHE_SIZE: usize = 64;
 
+type Undo = std::collections::BTreeMap<u64, (Value, Value)>;
 pub struct Heap<'a> {
-    roots: Vec<std::sync::Weak<Value>>,
+    undo: Option<Box<Undo>>,
+    roots: Vec<(u32, std::sync::Weak<Value>)>,
     collections: usize,
     pub(crate) profile: Option<Profile>,
     owner: u32,
@@ -223,6 +229,9 @@ pub struct Heap<'a> {
     atom_bytes: usize,
     owned_capacity: usize,
     incremental: Option<Incremental>,
+    step_limit: usize,
+    step_time: Option<std::time::Duration>,
+    map_hints: [u32; 64],
     last_live: usize,
     last_payload: usize,
 }
@@ -243,6 +252,7 @@ impl<'a> Heap<'a> {
             .unwrap_or(0);
         Self {
             owner,
+            undo: None,
             roots: vec![],
             collections: 0,
             profile: None,
@@ -259,10 +269,32 @@ impl<'a> Heap<'a> {
             atoms: Vec::new_in(alloc),
             atom_bytes: 0,
             owned_capacity: 0,
-            incremental: None,
+            incremental: Some(Incremental::default()),
+            step_limit: incremental::MAX_WINDOW,
+            step_time: None,
+            map_hints: [0; 64],
             last_live: 0,
             last_payload: 0,
         }
+    }
+    /// Opt in to a host-side first-write log for a synchronous call.
+    /// The log owns GC roots until commit or rollback. Host callbacks and
+    /// allocations are outside the transaction.
+    pub fn begin_cell_edits(&mut self) -> Result<(), Trap> {
+        if self.undo.is_some() {
+            return Err(Trap::HostError);
+        }
+        self.undo = Some(Box::default());
+        Ok(())
+    }
+    pub fn finish_cell_edits(&mut self, commit: bool) -> Result<(), Trap> {
+        let undo = self.undo.take().ok_or(Trap::HostError)?;
+        if !commit {
+            for &(cell, value) in undo.values() {
+                self.write_cell(cell, value)?;
+            }
+        }
+        Ok(())
     }
     pub fn allocator(&self) -> HostAllocator<'a> {
         *self.cells.allocator()
@@ -500,6 +532,17 @@ impl<'a> Heap<'a> {
         }
         Ok(value)
     }
+    fn publish_scalars(&mut self, t: Type, r: Range<usize>) -> Value {
+        debug_assert!(
+            self.values[r.clone()]
+                .iter()
+                .all(|v| !matches!(v, Value::Ref(_)))
+        );
+        let value = self.publish_cell(t, Stored::Values(r), 0);
+        let Value::Ref(h) = value else { unreachable!() };
+        self.cells[h.index as usize].scalar_array = true;
+        value
+    }
     // Homogeneous scalar arguments have already been verified. Write them
     // directly to their destination without building a second argument list.
     pub(crate) fn scalar_array(
@@ -515,7 +558,7 @@ impl<'a> Heap<'a> {
             for (slot, item) in self.values[r.clone()].iter_mut().zip(items) {
                 *slot = item;
             }
-            return Ok(self.publish(t, Stored::Values(r)));
+            return Ok(self.publish_scalars(t, r));
         }
         let start = self.values.len();
         let end = start.checked_add(items.len()).ok_or(Trap::HeapLimit)?;
@@ -531,7 +574,7 @@ impl<'a> Heap<'a> {
         }
         let r = start..end;
         self.values.extend(items);
-        Ok(self.publish(t, Stored::Values(r)))
+        Ok(self.publish_scalars(t, r))
     }
     // Keep source ranges as indices across a possible arena relocation.
     pub(crate) fn copy_bytes(&mut self, ty: Type, inputs: &[Value]) -> Result<Value, Trap> {
@@ -540,6 +583,19 @@ impl<'a> Heap<'a> {
             n = n
                 .checked_add(self.as_bytes(v)?.len())
                 .ok_or(Trap::HeapLimit)?;
+        }
+        // Immutable concatenation can return the sole nonempty input.
+        if let [a, b] = inputs
+            && a.ty() == ty
+            && b.ty() == ty
+        {
+            let len = self.as_bytes(*a)?.len();
+            if len == 0 {
+                return Ok(*b);
+            }
+            if len == n {
+                return Ok(*a);
+            }
         }
         self.prepare_cell()?;
         let hole = self.reuse_bytes(n);
@@ -718,7 +774,12 @@ impl<'a> Heap<'a> {
                 padding = extra as u8;
             }
         }
-        if self.incremental.is_some() && matches!(data, Stored::Values(_) | Stored::Collect(..)) {
+        if self.incremental.is_some()
+            && matches!(
+                data,
+                Stored::Values(_) | Stored::Collect(..) | Stored::Buffer(..)
+            )
+        {
             self.retain_edges(&data);
         }
         self.publish_cell(ty, data, padding)
@@ -734,6 +795,7 @@ impl<'a> Heap<'a> {
 
         cell.generation = generation;
         cell.padding = padding;
+        cell.scalar_array = false;
         assert!(cell.data.is_none(), "free cell is occupied");
         cell.data = Some(data);
         Value::Ref(Handle {
@@ -771,7 +833,12 @@ impl<'a> Heap<'a> {
             Stored::Values(r) => View::Values(&self.values[r.clone()]),
             Stored::External(k) => View::External(*k),
             Stored::Shared(_) | Stored::Pointer(Some(_)) => View::Pointer,
-            Stored::Pointer(None) | Stored::Collect(..) => return Err(Trap::InvalidHandle),
+            // The host recorder can inspect the initialized prefix. validate()
+            // rejects this internal handle at every public argument boundary.
+            Stored::Buffer(r, len, _) => View::Values(&self.values[r.start..r.start + len]),
+            Stored::Pointer(None) | Stored::Collect(..) => {
+                return Err(Trap::InvalidHandle);
+            }
         })
     }
     /// Borrow immutable UTF-8 for the heap lifetime. The host retains the storage.
@@ -948,6 +1015,30 @@ impl<'a> Heap<'a> {
             _ => Err(Trap::InvalidHandle),
         }
     }
+    // Immutable maps have unique keys. A hint owns no handle and is always
+    // checked against the current map, including after compaction and reuse.
+    pub(crate) fn map_find(&mut self, map: Value, key: Value) -> Result<Option<usize>, Trap> {
+        let values = self.values(map)?;
+        if values.len() < 32 {
+            return crate::native::find(self, values, key);
+        }
+        let hash = match key {
+            Value::Ref(h) => h.bits(),
+            _ => key.number_bits().unwrap_or_default(),
+        };
+        let bucket = hash.wrapping_mul(0x9e3779b97f4a7c15) as usize >> (usize::BITS - 6);
+        let at = self.map_hints[bucket] as usize;
+        if let Some(&candidate) = values.get(at)
+            && self.equal(candidate, key)?
+        {
+            return Ok(Some(at));
+        }
+        let pos = crate::native::find(self, values, key)?;
+        if let Some(i) = pos {
+            self.map_hints[bucket] = i as u32;
+        }
+        Ok(pos)
+    }
     pub fn equal(&self, a: Value, b: Value) -> Result<bool, Trap> {
         if a.ty() != b.ty() {
             return Ok(false);
@@ -964,7 +1055,7 @@ impl<'a> Heap<'a> {
         }
         if matches!(v, Value::Ref(h) if h.generation != 0) {
             return match self.stored(v)? {
-                Stored::Pointer(None) => Err(Trap::InvalidHandle),
+                Stored::Pointer(None) | Stored::Buffer(..) => Err(Trap::InvalidHandle),
                 // A collector travels in an array register. Only CollectFinish
                 // can materialize it as a contiguous array.
                 Stored::Collect(..)
@@ -1003,7 +1094,14 @@ impl<'a> Heap<'a> {
         // Incremental sweeping uses its bounded step thresholds. Full
         // collection must amortize traversal as the surviving set grows.
         let (object_threshold, byte_threshold) = if self.incremental.is_some() {
-            (96, 16384)
+            (
+                if self.step_time.is_some() {
+                    16
+                } else {
+                    96.min(self.step_limit / 2)
+                },
+                16384,
+            )
         } else {
             (
                 (self.last_live / 2).max(32),
@@ -1021,11 +1119,12 @@ impl<'a> Heap<'a> {
     }
     pub(crate) fn collection_cost(&self) -> usize {
         let cells = self.cells.len();
+        let saved = self.undo.as_ref().map_or(0, |u| u.len().saturating_mul(2));
         if self.can_step() {
             return self
                 .step_cost()
                 .saturating_add(self.atoms.len())
-                .saturating_add(self.roots.len());
+                .saturating_add(saved);
         }
         let passes =
             4 + usize::from(self.incremental.is_some()) * 2 + 2 * cells.max(1).ilog2() as usize;
@@ -1034,6 +1133,7 @@ impl<'a> Heap<'a> {
             .saturating_add(self.payload())
             .saturating_add(self.atoms.len())
             .saturating_add(self.roots.len())
+            .saturating_add(saved)
     }
     pub(crate) fn revision(&self) -> (u32, usize) {
         (self.owner, self.collections)
@@ -1043,7 +1143,8 @@ impl<'a> Heap<'a> {
         self.collections = self.collections.saturating_add(1);
         self.empty_values.fill(None);
         self.literals.fill(None);
-        if scheduled && self.can_step() {
+        let partial = scheduled && self.can_step();
+        if partial {
             self.step(roots);
         } else {
             self.collect_inner(roots);
@@ -1054,7 +1155,10 @@ impl<'a> Heap<'a> {
         }
         if let (Some(started), Some(profile)) = (started, &mut self.profile) {
             profile.collections += 1;
-            profile.collection_time += started.elapsed();
+            let elapsed = started.elapsed();
+            profile.full_collections += u64::from(!partial);
+            profile.collection_time += elapsed;
+            profile.max_collection_time = profile.max_collection_time.max(elapsed);
         }
     }
 
@@ -1089,7 +1193,13 @@ impl<'a> Heap<'a> {
         let prefix = self.free.len();
         let mut scan = RootScan { heap: self, prefix };
         let heap = &mut *scan.heap;
-        for w in &heap.roots {
+        if let Some(undo) = &heap.undo {
+            for &(cell, v) in undo.values() {
+                mark(cell, &mut heap.cells, &mut heap.free);
+                mark(v, &mut heap.cells, &mut heap.free);
+            }
+        }
+        for (_, w) in &heap.roots {
             if let Some(v) = w.upgrade() {
                 mark(*v, &mut heap.cells, &mut heap.free)
             }
@@ -1101,7 +1211,12 @@ impl<'a> Heap<'a> {
         drop(scan);
         while self.free.len() > prefix {
             let i = self.free.pop().unwrap() as usize;
-            if let Some(Stored::Values(r) | Stored::Collect(r, _)) = &self.cells[i].data {
+            if self.cells[i].scalar_array {
+                continue;
+            }
+            if let Some(Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _)) =
+                &self.cells[i].data
+            {
                 for &v in &self.values[r.clone()] {
                     mark(v, &mut self.cells, &mut self.free)
                 }
@@ -1133,7 +1248,7 @@ impl<'a> Heap<'a> {
             }
         });
         compact(&mut self.values, &mut self.cells, &mut self.free, |d| {
-            if let Stored::Values(r) | Stored::Collect(r, _) = d {
+            if let Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) = d {
                 Some(r)
             } else {
                 None
@@ -1168,6 +1283,24 @@ impl<'a> Heap<'a> {
 }
 
 impl Heap<'_> {
+    #[inline]
+    pub(crate) fn closure_is(&self, closure: Value, site: usize) -> Result<bool, Trap> {
+        match self.get(closure)? {
+            View::EmptyClosure(tag) => Ok(tag == site),
+            View::Values(env) => Ok(env.first() == Some(&Value::I64(site as i64))),
+            _ => Err(Trap::InvalidHandle),
+        }
+    }
+    #[inline]
+    pub(crate) fn capture(&self, closure: Value, site: usize, index: usize) -> Result<Value, Trap> {
+        let View::Values(env) = self.get(closure)? else {
+            return Err(Trap::InvalidVariant);
+        };
+        if env.first() != Some(&Value::I64(site as i64)) {
+            return Err(Trap::InvalidVariant);
+        }
+        env.get(1 + index).copied().ok_or(Trap::InvalidVariant)
+    }
     pub(crate) fn close(&mut self, ty: Type, site: usize, args: &[Value]) -> Result<Value, Trap> {
         if args.is_empty() {
             if self.owner == 0 || site >= MAX_FUNCTIONS {
@@ -1179,6 +1312,14 @@ impl Heap<'_> {
                 index: site as u32 + 1,
                 ty,
             }));
+        }
+        // Small capture lists can claim a recycled range directly, avoiding
+        // growing the tail and moving the environment after publication.
+        if let [one] = args {
+            return self.insert_values(ty, &[Value::I64(site as i64), *one]);
+        }
+        if let [one, two] = args {
+            return self.insert_values(ty, &[Value::I64(site as i64), *one, *two]);
         }
         let room = self.prepare()?;
         let r = reserve_tail(
@@ -1207,6 +1348,9 @@ impl Heap<'_> {
             return self.empty_values(ty);
         }
         let range = self.copy_values(values)?;
+        if element.is_numeric() || *element == Type::Bool {
+            return Ok(self.publish_scalars(ty, range));
+        }
         // All handles were checked above. No safe point can intervene.
         // Count edges only once all fallible operations have succeeded.
         if self.incremental.is_some() {

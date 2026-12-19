@@ -50,13 +50,24 @@ impl Heap<'_> {
         if matches!(v, Value::Ref(_)) {
             self.get(v)?;
         }
-        self.roots.retain(|w| w.strong_count() > 0);
+        // Prune on growth or quota pressure instead of rescanning all live
+        // registrations on every insertion. No allocation during collection.
+        if self.roots.len() == self.roots.capacity() || self.roots.len() >= self.limits.objects {
+            self.roots.retain(|(_, w)| w.strong_count() > 0);
+        }
         if self.roots.len() >= self.limits.objects {
             return Err(Trap::HeapLimit);
         }
         self.roots.try_reserve(1).map_err(|_| Trap::OutOfMemory)?;
         let root = Arc::new(v);
-        self.roots.push(Arc::downgrade(&root));
+        // Handle indices survive payload compaction. Non-heap values retain
+        // their quota slot, but need no protection in a sweep window.
+        let index = match v {
+            Value::Ref(h) if h.generation != 0 => h.index,
+            _ => u32::MAX,
+        };
+        let at = self.roots.partition_point(|&(i, _)| i <= index);
+        self.roots.insert(at, (index, Arc::downgrade(&root)));
         Ok(Persistent { value, root })
     }
 }

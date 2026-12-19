@@ -1,57 +1,185 @@
-//! Resolve labels statically. Iterate in source order, then place the
-//! resulting registers at their formal indices in the call instruction.
+//! Match calls and constructors in source order. Only the final register
+//! vector is ordered by declaration. Patterns reuse matching without defaults.
 use super::*;
+
+pub(super) type Plan<'e, 'a> = Vec<(usize, &'e Expr<'a>)>;
+
+#[derive(Clone, Copy)]
+pub(super) enum Site {
+    Call { trailing: bool },
+    Fields,
+}
+
 pub(super) fn plan<'e, 'a, 'n>(
-    args: &'e [Expr<'a>],
+    actual: impl ExactSizeIterator<Item = (Option<Token<'a>>, &'e Expr<'a>)>,
     names: impl ExactSizeIterator<Item = &'n str>,
+    site: Site,
     s: Span,
-) -> Result<Vec<(usize, &'e Expr<'a>)>> {
-    if args.len() != names.len() {
-        return Err(Diagnostic {
-            code: "E203",
-            span: s,
-            message: format!("expected {} arguments, found {}", names.len(), args.len()).into(),
+) -> Result<Plan<'e, 'a>> {
+    let n = names.len();
+    let count = actual.len();
+    let trailing = matches!(site, Site::Call { trailing: true });
+    if count > n || (trailing && count == 0) {
+        return Err(match site {
+            Site::Fields => diag("E211", "too many fields", s),
+            Site::Call { .. } => arity(s),
         });
     }
-    if !args
-        .iter()
-        .any(|a| matches!(a.kind, Expression::NamedArg(..)))
-    {
-        return Ok(args.iter().enumerate().collect());
-    }
-    // The parser enforces a positional prefix. An escaping trailing
-    // block also occupies the last position without a label.
-    let mut remaining = names
-        .enumerate()
-        .filter(|(i, _)| matches!(args[*i].kind, Expression::NamedArg(..)))
-        .map(|(i, n)| (n, i))
-        .collect::<BTreeMap<_, _>>();
-    let mut order = Vec::with_capacity(args.len());
-    for (i, arg) in args.iter().enumerate() {
-        if let Expression::NamedArg(label, value) = &arg.kind {
-            let index = remaining.remove(label.text).ok_or_else(|| Diagnostic {
-                code: "E246",
-                span: label.span,
-                message: format!("unknown or repeated argument label `{}`", label.text).into(),
-            })?;
-            order.push((index, value.as_ref()));
+    // Positional inputs form a prefix. Build the label index lazily so
+    // ordinary positional calls don't allocate a map.
+    let mut labels = None;
+    let mut names = names;
+    let mut order = Vec::with_capacity(count);
+    for (i, (label, value)) in actual.enumerate() {
+        let index = if trailing && i + 1 == count {
+            n - 1
+        } else if let Some(label) = label {
+            let remaining = labels.get_or_insert_with(|| {
+                names
+                    .by_ref()
+                    .enumerate()
+                    .take(n - usize::from(trailing))
+                    .skip(i)
+                    .map(|(index, name)| (name, index))
+                    .collect::<BTreeMap<_, _>>()
+            });
+            remaining.remove(label.text).ok_or_else(|| {
+                let (code, kind) = match site {
+                    Site::Fields => ("E211", "field"),
+                    Site::Call { .. } => ("E246", "argument label"),
+                };
+                Diagnostic {
+                    code,
+                    span: label.span,
+                    message: format!("unknown or repeated {kind} `{}`", label.text).into(),
+                }
+            })?
         } else {
-            order.push((i, arg));
-        }
+            i
+        };
+        order.push((index, value));
     }
     Ok(order)
 }
+
+pub(super) fn actuals<'e, 'a>(
+    args: &'e [Expr<'a>],
+) -> impl ExactSizeIterator<Item = (Option<Token<'a>>, &'e Expr<'a>)> {
+    args.iter().map(|arg| match &arg.kind {
+        Expression::NamedArg(label, value) => (Some(*label), value.as_ref()),
+        _ => (None, arg),
+    })
+}
+
+pub(super) struct Formal<'e, 'a> {
+    pub name: &'e str,
+    pub annotation: Annotation,
+    pub default: Option<&'e Expr<'a>>,
+}
+
+pub(super) fn parameter<'e, 'a>(f: &'e Decl<'a>, i: usize) -> Formal<'e, 'a> {
+    let (name, annotation) = f.params[i];
+    Formal {
+        name: name.text,
+        annotation,
+        default: f.defaults.get(&i),
+    }
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn call_arguments(
         &mut self,
         args: &[Expr<'a>],
-        f: &Decl,
+        f: &Decl<'a>,
         s: Span,
+        trailing: bool,
     ) -> Result<Vec<Reg>> {
-        let mut inputs = vec![0; args.len()];
-        for (i, arg) in plan(args, f.params.iter().map(|p| p.0.text), s)? {
-            inputs[i] = self.annotated(arg, f.params[i].1)?;
+        self.bind_inputs(
+            actuals(args),
+            f.params.len(),
+            |i| parameter(f, i),
+            Site::Call { trailing },
+            None,
+            s,
+        )
+    }
+
+    pub(super) fn bind_inputs<'e, 'p>(
+        &mut self,
+        actual: impl ExactSizeIterator<Item = (Option<Token<'a>>, &'e Expr<'a>)>,
+        len: usize,
+        formal: impl Fn(usize) -> Formal<'p, 'a>,
+        site: Site,
+        base: Option<(Type, &Expr<'a>)>,
+        s: Span,
+    ) -> Result<Vec<Reg>>
+    where
+        'a: 'e,
+        'a: 'p,
+    {
+        let order = plan(actual, (0..len).map(|i| formal(i).name), site, s)?;
+        let count = order.len();
+        let mut inputs = vec![usize::MAX; len];
+        for (i, value) in order {
+            inputs[i] = self.annotated(value, formal(i).annotation)?;
+        }
+        // An update evaluates its base exactly once, even with no missing fields.
+        if let Some((ty, expr)) = base {
+            let source = self.check(expr, ty)?;
+            for (i, slot) in inputs.iter_mut().enumerate() {
+                if *slot == usize::MAX {
+                    *slot = self.reg(formal(i).annotation.ty, expr.span)?;
+                    self.emit(Op::Read(*slot, source, 0, i), expr.span);
+                }
+            }
+        } else if count < inputs.len() {
+            self.fill_defaults(&mut inputs, formal, site, s)?;
         }
         Ok(inputs)
+    }
+
+    // Generic calls already evaluated their explicit operands during inference.
+    pub(super) fn fill_defaults<'p>(
+        &mut self,
+        inputs: &mut [Reg],
+        formal: impl Fn(usize) -> Formal<'p, 'a>,
+        site: Site,
+        s: Span,
+    ) -> Result<()>
+    where
+        'a: 'p,
+    {
+        let count = inputs.iter().filter(|&&r| r != usize::MAX).count();
+        let total = inputs.len();
+        for (i, slot) in inputs.iter_mut().enumerate() {
+            if *slot != usize::MAX {
+                continue;
+            }
+            let param = formal(i);
+            let default = param.default.ok_or_else(|| {
+                let (code, what) = match site {
+                    Site::Call { .. } => ("E203", "argument"),
+                    Site::Fields => ("E211", "field"),
+                };
+                Diagnostic {
+                    code,
+                    span: s,
+                    message: format!(
+                        "missing {what} `{}` (expected {total}, found {count})",
+                        param.name
+                    )
+                    .into(),
+                }
+            })?;
+            // A chain of field defaults can be deeper than any individual AST.
+            if self.default_depth >= 32 {
+                return Err(limit(default.span));
+            }
+            self.default_depth += 1;
+            let result = self.annotated(default, param.annotation);
+            self.default_depth -= 1;
+            *slot = result?;
+        }
+        Ok(())
     }
 }

@@ -124,7 +124,7 @@ fn shorthand_checks() {
     assert!(compile(b"enum E{X}fn f()->E{return .X;}").is_ok());
     for src in [
         "enum E{X}fn f(){let x=.X;}",
-        "enum E{X{a:i64}}fn f(a:i64)->E{return E::X{a};}",
+        "enum E{X{a:i64}}fn f(a:bool)->E{return E::X{a};}",
         "enum E{X{a:i64}}fn f()->E{return E::X{..};}",
         "enum E{X{a:i64}}fn f(x:E)->i64{return match x{.X{..,a}=>a};}",
         "enum E{X(i64)}fn f(x:E)->i64{return match x{.X(..)=>0};}",

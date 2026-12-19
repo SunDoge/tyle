@@ -1,0 +1,39 @@
+---
+import "./style.css";
+const { title } = Astro.props;
+---
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{title} · Tyle</title>
+  <meta name="description" content="用 Rust 实现的静态强类型嵌入式脚本语言。在线运行 Tyle，阅读语言和宿主接口文档。" />
+  <link rel="icon" href="/tyle.svg" />
+</head>
+<body class="bg-[#0b0e19] text-slate-100 antialiased selection:bg-orange-400/40 [&_button]:cursor-pointer">
+  <header class="relative z-10 border-b border-white/10">
+    <div class="mx-auto flex h-16 max-w-6xl items-center gap-6 px-5">
+      <a href="/" class="mr-auto flex items-center gap-2 text-2xl font-bold md:mr-6"><img src="/tyle.svg" width="29" alt=""/>Tyle</a>
+      <nav class="absolute inset-x-0 top-full hidden gap-7 bg-[#0b0e19] p-6 text-sm aria-expanded:flex md:static md:mr-auto md:flex md:p-0 [&_a:hover]:text-orange-300">
+        <a href="/docs/start/">文档</a><a href="/docs/language/">语言参考</a><a href="/playground/">Playground</a>
+      </nav>
+      <button id="search" class="flex items-center gap-4 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-slate-300 hover:border-orange-300">搜索文档 <kbd class="hidden text-xs sm:inline">⌘ K</kbd></button>
+      <a href="https://github.com/SunDoge/tyle" class="text-sm hover:text-orange-300">GitHub ↗</a>
+      <button id="menu" aria-label="导航" aria-expanded="false" class="md:hidden">☰</button>
+    </div>
+  </header>
+  <dialog class="mx-auto mt-[12vh] w-xl rounded-xl border border-white/15 bg-slate-900 text-white backdrop:bg-black/60">
+    <form method="dialog" class="flex border-b border-white/15 p-4">
+      <input autofocus type="search" class="flex-1 outline-none" aria-label="搜索" placeholder="搜索文档标题或章节" />
+      <button aria-label="关闭">Esc</button>
+    </form>
+    <div id="matches" class="max-h-[55vh] overflow-auto p-3 [&_a]:block [&_a]:rounded-lg [&_a]:p-3 [&_a:hover]:bg-white/10 [&_small]:mr-4 [&_small]:text-orange-300"></div>
+  </dialog>
+  <slot />
+  <footer class="mx-auto mt-16 flex max-w-6xl justify-between border-t border-white/10 px-5 py-7 text-sm text-slate-400">
+    <a href="/">Tyle</a><a href="https://github.com/SunDoge/tyle/blob/main/LICENSE">Apache-2.0</a>
+  </footer>
+  <script src="./site.js"></script>
+</body>
+</html>

@@ -14,6 +14,7 @@ fn arrays() -> (Registry, Type, Type) {
 fn a_late_parent_protects_an_earlier_window_and_duplicate_edges() {
     let (types, row, table) = arrays();
     let mut rt = Runtime::default();
+    rt.heap.disable_incremental_gc();
     let s = rt.heap.text("shared payload").unwrap();
     let r = rt.heap.array(&types, row, &[s, s]).unwrap();
     for _ in 0..600 {
@@ -144,6 +145,28 @@ fn fragmentation_triggers_compaction_then_steps_resume() {
 }
 
 #[test]
+fn host_can_compact_between_calls_before_the_next_scheduled_collection() {
+    let mut rt = Runtime::default();
+    assert!(!rt.heap.compaction_pending());
+    rt.heap.enable_incremental_gc();
+    let keep = rt.heap.text("keep").unwrap();
+    let mut compactions = 0;
+    for n in 0..40 {
+        rt.heap.bytes(&vec![n; 16384 + usize::from(n)]).unwrap();
+        assert!(rt.collect_if_needed(&[keep]));
+        if rt.heap.compaction_pending() {
+            rt.collect(&[keep]);
+            compactions += 1;
+            assert!(!rt.heap.compaction_pending());
+        }
+        assert_eq!(rt.heap.as_str(keep), Ok("keep"));
+    }
+    assert!(compactions > 0);
+    assert_eq!(rt.heap.incremental_steps(), 40);
+    assert_eq!(rt.heap.collections(), 40 + compactions);
+}
+
+#[test]
 fn short_byte_classes_preserve_lengths_across_compaction() {
     let mut rt = Runtime::default();
     rt.heap.enable_incremental_gc();
@@ -255,4 +278,89 @@ fn rejected_array_never_retains_earlier_fields() {
     assert!(rt.collect_if_needed(&[]));
     assert_eq!(rt.heap.incremental_steps(), 1);
     assert_eq!(rt.heap.live(), 0);
+}
+
+#[test]
+fn reverse_registration_duplicates_and_dropped_roots_across_windows() {
+    let mut rt = Runtime::new(Limits {
+        objects: 2048,
+        ..Limits::default()
+    });
+    rt.heap.enable_incremental_gc();
+    let values: Vec<_> = (0..1200).map(|_| rt.heap.text("root").unwrap()).collect();
+    let mut guards = vec![];
+    for &v in values.iter().rev() {
+        guards.push(rt.heap.persist(v).unwrap());
+    }
+    for &v in &values[300..500] {
+        guards.push(rt.heap.persist(v).unwrap());
+    }
+    guards.drain(..1200);
+    for _ in 0..24 {
+        for _ in 0..96 {
+            rt.heap.text("unused").unwrap();
+        }
+        rt.collect_if_needed(&[]);
+        for &v in &values[300..500] {
+            assert_eq!(rt.heap.as_str(v), Ok("root"));
+        }
+    }
+    assert!(rt.heap.incremental_steps() > 10);
+    rt.collect(&[]);
+    assert_eq!(rt.heap.live(), 200);
+    for _ in 0..1848 {
+        guards.push(rt.heap.persist(Value::Bool(false)).unwrap());
+    }
+    assert_eq!(rt.heap.persist(values[300]).unwrap_err(), Trap::HeapLimit);
+    guards.clear();
+    let _again = rt.heap.persist(values[300]).unwrap();
+    rt.collect(&[]);
+    assert_eq!(rt.heap.live(), 1);
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn timed_sweep_resumes_and_clears_skipped_marks_before_full_trace() {
+    let (types, row, _) = arrays();
+    let mut rt = Runtime::default();
+    rt.heap.set_gc_step_time(Some(std::time::Duration::ZERO));
+    for _ in 0..40 {
+        rt.heap.text("dead").unwrap();
+    }
+    let child = rt.heap.text("live").unwrap();
+    let parent = rt.heap.array(&types, row, &[child]).unwrap();
+    let pending = rt.heap.text("next").unwrap();
+    for _ in 0..60 {
+        rt.heap.text("dead").unwrap();
+    }
+    assert!(rt.collect_if_needed(&[parent]));
+    assert_eq!(rt.heap.live(), 71);
+    assert_eq!(rt.heap.as_str(pending), Ok("next"));
+    for _ in 0..16 {
+        rt.heap.text("dead").unwrap();
+    }
+    assert!(rt.collect_if_needed(&[parent]));
+    assert_eq!(rt.heap.as_str(pending), Err(Trap::InvalidHandle));
+    for _ in 0..16 {
+        rt.heap.text("dead").unwrap();
+    }
+    let last = rt.heap.text("last").unwrap();
+    rt.collect_if_needed(&[last, parent]);
+    rt.collect(&[parent]);
+    assert_eq!(rt.heap.live(), 2);
+    assert_eq!(rt.heap.as_str(child), Ok("live"));
+}
+
+#[test]
+fn large_numeric_buffers_need_no_edge_tracing() {
+    let mut types = Registry::new("big", 1);
+    let row = types.declare("Row").unwrap();
+    types.define(row, Kind::Array(Type::I64)).unwrap();
+    types.validate().unwrap();
+    let mut rt = Runtime::default();
+    let a = rt.heap.array(&types, row, &[Value::I64(0); 2048]).unwrap();
+    assert!(rt.collect_if_needed(&[]));
+    assert_eq!(rt.heap.incremental_steps(), 1);
+    assert_eq!(rt.heap.values(a), Err(Trap::InvalidHandle));
+    assert!(!rt.heap.compaction_pending());
 }

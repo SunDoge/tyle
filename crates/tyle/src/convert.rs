@@ -8,6 +8,8 @@ pub trait Tyle: Sized {
     fn matches_name(name: &str) -> bool {
         Self::name() == name
     }
+    #[doc(hidden)]
+    fn dependencies(_types: &mut Declarations) {}
     fn declaration() -> String {
         String::new()
     }
@@ -204,6 +206,35 @@ macro_rules! scalar{
     )*}
 }
 scalar!(i8:I8,i16:I16,i32:I32,i64:I64,u8:U8,u16:U16,u32:U32,u64:U64,f32:F32,f64:F64,bool:Bool);
+// The VM stores pointer-sized aliases in the corresponding fixed-width registers.
+macro_rules! pointer_integer {
+    ($t:ty, $repr:ty) => {
+        impl Tyle for $t {
+            fn name() -> String {
+                <$repr>::name()
+            }
+            fn ty(r: &Registry) -> Result<Type, Trap> {
+                <$repr>::ty(r)
+            }
+            fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+                (self as $repr).write(m, h)
+            }
+        }
+        impl Read<'_> for $t {
+            fn read(input: Input) -> Result<Self, Trap> {
+                Ok(<$repr>::read(input)? as Self)
+            }
+        }
+    };
+}
+#[cfg(target_pointer_width = "64")]
+pointer_integer!(usize, u64);
+#[cfg(target_pointer_width = "64")]
+pointer_integer!(isize, i64);
+#[cfg(target_pointer_width = "32")]
+pointer_integer!(usize, u32);
+#[cfg(target_pointer_width = "32")]
+pointer_integer!(isize, i32);
 macro_rules! buffer {
     ($t:ty,$v:ident,$write:ident,$read:ident) => {
         impl Tyle for &$t {
@@ -260,12 +291,52 @@ impl Read<'_> for String {
         Ok(out)
     }
 }
-impl<T: Tyle> Tyle for Vec<T> {
+impl<T: Tyle, const N: usize> Tyle for [T; N] {
+    fn dependencies(types: &mut Declarations) {
+        types.add::<T>();
+    }
     fn name() -> String {
-        format!("Array<{}>", T::name())
+        format!("Array<{},{N}>", T::name())
+    }
+    fn ty(r: &Registry) -> Result<Type, Trap> {
+        let t = r.lookup(&Self::name()).ok_or(Bad)?;
+        if r.fixed_array(t) != Some((T::ty(r)?, N)) {
+            return Err(Bad);
+        }
+        Ok(t)
+    }
+    fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
+        let ty = Self::ty(m.registry())?;
+        let mut fields = Vec::new();
+        fields.try_reserve_exact(N).map_err(|_| Trap::OutOfMemory)?;
+        for item in self {
+            fields.push(item.write(m, h)?);
+        }
+        h.pack(m.registry(), ty, 0, &fields)
+    }
+}
+impl<'a, T: Read<'a>, const N: usize> Read<'a> for [T; N] {
+    fn read(i: Input<'a>) -> Result<Self, Trap> {
+        i.expect::<Self>()?;
+        let mut fields = i.fields()?;
+        let _copy = CopyBudget::charge(size_of::<Self>())?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(N).map_err(|_| Trap::OutOfMemory)?;
+        for _ in 0..N {
+            out.push(fields.read::<T>()?);
+        }
+        out.try_into().map_err(|_| Bad)
+    }
+}
+impl<T: Tyle> Tyle for Vec<T> {
+    fn dependencies(types: &mut Declarations) {
+        types.add::<T>();
+    }
+    fn name() -> String {
+        format!("Vec<{}>", T::name())
     }
     fn matches_name(name: &str) -> bool {
-        name.strip_prefix("Array<")
+        name.strip_prefix("Vec<")
             .and_then(|name| name.strip_suffix('>'))
             .is_some_and(T::matches_name)
     }
@@ -304,6 +375,9 @@ impl<'a, T: Read<'a>> Read<'a> for Vec<T> {
     }
 }
 impl<T: Tyle> Tyle for Option<T> {
+    fn dependencies(types: &mut Declarations) {
+        types.add::<T>();
+    }
     fn name() -> String {
         format!("Option<{}>", T::name())
     }
@@ -336,6 +410,10 @@ impl<'a, T: Read<'a>> Read<'a> for Option<T> {
     }
 }
 impl<T: Tyle, E: Tyle> Tyle for Result<T, E> {
+    fn dependencies(types: &mut Declarations) {
+        types.add::<T>();
+        types.add::<E>();
+    }
     fn name() -> String {
         format!("Result<{},{}>", T::name(), E::name())
     }
@@ -375,6 +453,9 @@ impl<'a, T: Read<'a>, E: Read<'a>> Read<'a> for Result<T, E> {
     }
 }
 impl<T: Tyle + Send + Sync + 'static> Tyle for Arc<T> {
+    fn dependencies(types: &mut Declarations) {
+        types.add::<T>();
+    }
     fn name() -> String {
         format!("ptr<{}>", T::name())
     }
@@ -401,7 +482,7 @@ impl<A: Arguments, R: Tyle> Tyle for Callback<A, R> {
         if !Arc::ptr_eq(&self.module.0, &m.0) {
             return Err(Trap::InvalidHandle);
         }
-        h.text(&m.functions()[self.id].name)
+        h.text(m.signature(self.id).ok_or(Trap::UnknownFunction)?.0)
     }
 }
 impl<A: Arguments, R: Tyle> Read<'_> for Callback<A, R> {
@@ -587,6 +668,10 @@ impl<A, R> Clone for Closure<A, R> {
     }
 }
 impl<A: Arguments, R: Tyle> Tyle for Closure<A, R> {
+    fn dependencies(types: &mut Declarations) {
+        A::collect_types(types);
+        types.add::<R>();
+    }
     fn name() -> String {
         format!("fn({})->{}", A::names().join(","), R::name())
     }

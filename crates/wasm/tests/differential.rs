@@ -5,11 +5,12 @@ use tyle_wasm::Program;
 fn parity() {
     for src in [
         include_str!("../../../examples/sum.tyl"),
+        "struct Pair{x:i64,y:i64} fn main()->i64{let p=Pair{x:1,y:2};let x=40;let q=Pair{x,..p};q.x+q.y}",
         include_str!("../../../examples/branches.tyl"),
         "fn main()->i64{let x=if true {42}else{1/0};x}",
         "fn f(a:i64,b:i64)->i64{a*10+b} fn main()->i64{f(b:2,a:4)}",
-        r#"#[pure] fn valid(x:i64)->bool{0<x} struct S{#[json(default=1,validate=valid)] x:i64} fn main()->bool{json::decode(Array<S>,"[{},{}]").is_ok()}"#,
-        r#"fn main()->bool{let x=Array<i64>(3,1).sort();"${x.get(0):02x}"=="01"}"#,
+        r#"#[pure] fn valid(x:i64)->bool{0<x} struct S{#[json(default=1,validate=valid)] x:i64} fn main()->bool{json::decode(Vec<S>,"[{},{}]").is_ok()}"#,
+        r#"fn main()->bool{let x=Vec<i64>(3,1).sort();"${x.get(0):02x}"=="01"}"#,
         include_str!("../../../examples/numbers.tyl"),
         include_str!("../../../examples/pure.tyl"),
         include_str!("../../../examples/iterators.tyl"),
@@ -299,7 +300,10 @@ fn deferred_callbacks_and_fuel_boundaries() {
     let mut slots = vec![Slot::default(); n];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::with_runtime(&m, &mut slots, &mut frames, rt);
+    // Wasmi has no in-call GC. Start each fuel comparison with both heaps clean.
     for fuel in 0..80 {
+        vm.runtime.collect(&[]);
+        wasm.runtime().collect(&[]);
         assert_eq!(
             vm.call("main", &[], fuel),
             wasm.call("main", &[], fuel),

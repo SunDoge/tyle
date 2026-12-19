@@ -27,7 +27,7 @@ impl Loader for Inputs {
         if id == "build" {
             bytes.extend_from_slice(
                 br#"
-pub fn workload() -> Array<Rule> {
+pub fn workload() -> Vec<Rule> {
     build(BuildContext {
         package: ".", host: "x86_64-unknown-linux-gnu", target: "x86_64-unknown-linux-gnu",
         host_os: "linux", target_os: "linux", target_arch: "x86_64", target_abi: "gnu",
@@ -67,8 +67,8 @@ fn main() {
                     ..Limits::default()
                 });
                 let mut vm = Vm::with_runtime(&module, &mut slots, &mut frames, runtime);
-                if mode == "incremental" {
-                    vm.runtime.heap.enable_incremental_gc();
+                if mode != "incremental" {
+                    vm.runtime.heap.disable_incremental_gc();
                 }
                 vm.set_auto_gc(mode != "off");
                 let rules = vm.call("workload", &[], 16_000_000).unwrap();

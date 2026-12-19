@@ -126,7 +126,7 @@ fn heap_limits_handles_and_roots() {
 #[test]
 fn collections_and_tracing() {
     with_vm(
-        r#"fn main()->Array<str>{let m=Map<str,i64>().put("z",1).put("a",2).put("z",3);return m.keys();}
+        r#"fn main()->Vec<str>{let m=Map<str,i64>().put("z",1).put("a",2).put("z",3);return m.keys();}
  fn byte()->u8{return "中文".bytes().get(0);}
  fn check_bytes()->bool{return b"abc"=="abc".bytes();}"#,
         |_, vm| {
@@ -200,7 +200,7 @@ fn staged_selection_and_specialization_limits() {
     }
     let src = format!(
         "fn main(x:{}i64{})->bool{{return true;}}",
-        "Array<".repeat(33),
+        "Vec<".repeat(33),
         ">".repeat(33)
     );
     assert_eq!(compile(src.as_bytes()).unwrap_err().code, "E002");
@@ -258,6 +258,7 @@ fn page_accounting_and_compaction() {
 #[test]
 fn scheduled_gc_preserves_roots_and_rejects_stale_handles() {
     let mut rt = Runtime::default();
+    rt.heap.disable_incremental_gc();
     let root = rt.heap.text("root").unwrap();
     let old = rt.heap.text("temporary").unwrap();
     assert!(!rt.collect_if_needed(&[root]));

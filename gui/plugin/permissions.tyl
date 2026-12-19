@@ -6,7 +6,7 @@ struct Action {
 struct Panel {
     heading: str,
     readout: str,
-    actions: Array<Action>,
+    actions: Vec<Action>,
 }
 
 #[pure]
@@ -35,7 +35,7 @@ pub fn settings(config: str) -> Result<Panel, str> {
     let group = mode >> 3 & 7;
     let other = mode & 7;
     let pattern = symbols(user) + symbols(group) + symbols(other);
-    let mut actions = Array<Action>();
+    let mut actions = Vec<Action>();
     for row in 0..3 {
         let shift = (2 - row) * 3;
         actions = actions.push(toggle(mode, 4 << shift, "Read"));

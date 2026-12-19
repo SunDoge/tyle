@@ -17,7 +17,9 @@
       <option>validation.tyl</option><option>constants.tyl</option>
     </select>
     <button id="reset" title="Restore example">↺ Reset</button>
-    <label>Fuel <input id="fuel" inputmode="numeric" value="1000000" maxlength="20"></label>
+    <label>Fuel <input id="fuel" inputmode="numeric" list="budgets" autocomplete="off"></label>
+    <datalist id="budgets"></datalist>
+    <button id="fuel-reset" title="Restore default fuel">Default</button>
     <button id="check">✓ Check</button>
     <button id="run" aria-keyshortcuts="Control+Enter Meta+Enter">▶ Run</button>
   </nav>
