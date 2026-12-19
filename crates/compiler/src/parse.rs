@@ -116,6 +116,14 @@ pub struct SelectArm<'a> {
     pub body: Vec<Stmt<'a>>,
     pub span: Span,
 }
+// Keep the uncommon method block out of the recursive parser's expression frames.
+pub struct MethodBlock<'a> {
+    pub receiver: Expr<'a>,
+    pub method: Token<'a>,
+    pub args: Vec<Expr<'a>>,
+    pub params: Vec<Token<'a>>,
+    pub body: Vec<Stmt<'a>>,
+}
 pub enum Expression<'a> {
     Select(Vec<SelectArm<'a>>),
     NamedArg(Token<'a>, Box<Expr<'a>>),
@@ -130,13 +138,7 @@ pub enum Expression<'a> {
     Invoke(Box<Expr<'a>>, Vec<Expr<'a>>),
     EscapingTrailing(&'a str, Vec<Expr<'a>>),
     Method(Box<Expr<'a>>, Token<'a>, Vec<Expr<'a>>),
-    MethodTrailing(
-        Box<Expr<'a>>,
-        Token<'a>,
-        Vec<Expr<'a>>,
-        Vec<Token<'a>>,
-        Vec<Stmt<'a>>,
-    ),
+    MethodTrailing(Box<MethodBlock<'a>>),
     Range(Box<Expr<'a>>, Box<Expr<'a>>, bool),
     Try(Box<Expr<'a>>),
     TryBlock(Vec<Stmt<'a>>, Box<Expr<'a>>),
@@ -1895,7 +1897,13 @@ impl<'a> Parser<'a> {
                         let args = self.arguments(depth, &mut height)?;
                         if blocks && self.trailing_block() {
                             let (params, body) = self.trailing_lambda(depth, name.span)?;
-                            Expression::MethodTrailing(Box::new(left), name, args, params, body)
+                            Expression::MethodTrailing(Box::new(MethodBlock {
+                                receiver: left,
+                                method: name,
+                                args,
+                                params,
+                                body,
+                            }))
                         } else {
                             Expression::Method(Box::new(left), name, args)
                         }
