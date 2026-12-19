@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `bind` 和 `bind_async` 从函数签名生成导入。脚本里省略对应的 import。支持 0 至 8 个自有参数，闭包需要 Clone、Send、Sync 和静态生命周期。异步调用由宿主执行器驱动。
 - `#[derive(tyle::Tyle)]` 生成的结构体和枚举会按签名自动收集，包含嵌套字段和容器元素。同名冲突、递归派生、未授权调用在编译或链接时返回 BindError。仅脚本入口使用的自定义类型用 `.ty::<Prefs>()` 加入。声明追加到源码之后，用户代码的字节位置保持不变。
 - 已标记 `#[tyle::export]` 的函数可用 `.export(score::binding(10))` 装入，同步导入需要借用 `&str` 或 `&[u8]` 时也用这种方式。
-- Script 共享已验证模块。每次 call 或 call_async 使用独立的堆、栈及绑定闭包副本，返回自有值。默认分配 64 帧，可通过 `.stack_depth(32)` 调整。跨调用共享状态可捕获 Arc。批量执行可用 `script.with_vm(|vm| { ... })` 复用一次授权和分配，函数句柄通过 `script.module().function` 获取。
+- Script 共享已验证模块。每次 call 或 call_async 使用独立的堆、栈及绑定闭包副本，返回自有值。默认分配 64 帧，可通过 `.stack_depth(32)` 调整。跨调用共享状态可捕获 Arc。通过 `script.module().function` 可提前取得函数句柄。
 - 需要指定分配器、长期持有脚本对象或自行调度时使用下方 Module 与 Vm 接口。
 
 [网络面板](experiments/plico/updates.rs)使用的异步注册方式如下。宿主保留客户端和授权地址，脚本只调用 fetch_feed。
@@ -34,6 +34,23 @@ let script = tyle::Host::new()
     .compile(include_str!("fetch.tyl"))?;
 let reply: Result<String, String> = script.call_async("load", (), 100_000).await?;
 ```
+
+## 重复调用与扩展
+
+```rust
+let mut workspace = script.workspace()?;
+let mut session = workspace.session()?;
+for n in 0_i64..10 {
+    let value: i64 = session.call("run", (n,), 1_000)?;
+    assert_eq!(value, n + 2);
+}
+```
+
+原来的 with_vm 闭包接口已移除。Workspace 复用帧和寄存器存储。每个 Session 拥有独立的堆和导入闭包副本，可多次调用 call 和 call_async。丢弃正在等待的调用会取消该调用，之后仍能继续使用当前 Session。结束 Session 后再次调用 workspace.session() 可获得新的堆，宿主通过 Arc 共享的外部状态仍会保留。长时间持有 Session 会累积堆对象，建议按任务或一批界面绑定划分生命周期。
+
+编译器扩展用 `Host::new().ty::<Editor>().compile_with(&compiler, source)?` 同时获得 Script 和 Artifacts。类型声明追加在用户代码之后，支持嵌套派生类型。见 [Plico 面板](experiments/plico/panel.rs)。
+
+使用 `cargo run --locked -q -p tyle --release --example call_bench` 测量查找和重复调用。基准查找最后一个函数，每组预编译一次，测量 20 万次查找及各 2 万次独立调用和会话调用。输入为一个 i64，返回值是输入加一。会话列不含开启会话的时间。
 
 ## 调用入口与授权
 

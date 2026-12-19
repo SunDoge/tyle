@@ -87,7 +87,7 @@ struct Updates {
 impl Updates {
     fn new(url: &str) -> Result<Self, Error> {
         let source = Source::new(url)?;
-        let panel = Panel::compile(include_str!("updates.tyl"), "", "updates", |_| {
+        let panel = Panel::compile(include_str!("updates.tyl"), "updates", |_| {
             Ok(Feed {
                 loading: true,
                 message: "Checking for updates...".into(),

@@ -172,6 +172,16 @@ impl Host {
         })
     }
     pub fn compile(self, source: &str) -> Result<Script, BindError> {
+        self.compile_with(&extension::Compiler::default(), source)
+            .map(|(script, _)| script)
+    }
+
+    /// Use registered compiler extensions with the same type and grant checks.
+    pub fn compile_with(
+        self,
+        compiler: &extension::Compiler,
+        source: &str,
+    ) -> Result<(Script, extension::Artifacts), BindError> {
         if let Some(name) = self.invalid {
             return Err(BindError::InvalidName { name });
         }
@@ -201,7 +211,8 @@ impl Host {
             input.push('\n');
             grants.push(binding.install);
         }
-        let module = Module::compile(input)?;
+        let (verified, artifacts) = compiler.compile(input)?;
+        let module = Module::from_verified(verified);
         for check in self.types.checks {
             check(module.registry())?;
         }
@@ -213,7 +224,7 @@ impl Host {
             depth: self.depth,
         };
         script.runtime()?;
-        Ok(script)
+        Ok((script, artifacts))
     }
 }
 
@@ -244,36 +255,93 @@ impl Script {
         runtime.check_links(&self.module)?;
         Ok(runtime)
     }
-    fn workspace(&self) -> Result<(Vec<Slot>, Vec<Frame>), Failure> {
+    fn stack(&self) -> Result<(Vec<Slot>, Vec<Frame>), Failure> {
         Ok((buffer(self.slots)?, buffer(self.depth)?))
     }
-    /// Reuse the same workspace, heap and grants for a batch of calls.
-    pub fn with_vm<T>(
-        &self,
-        run: impl FnOnce(&mut Vm) -> Result<T, Failure>,
-    ) -> Result<T, Failure> {
-        let (mut slots, mut frames) = self.workspace()?;
-        let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
-        run(&mut vm)
+
+    /// Reserve stack storage once, then start independent sessions on it.
+    pub fn workspace(&self) -> Result<Workspace, Failure> {
+        let (slots, frames) = self.stack()?;
+        Ok(Workspace {
+            script: self.clone(),
+            slots,
+            frames,
+        })
     }
+
     pub fn call<R: for<'h> Read<'h>>(
         &self,
         name: &str,
         args: impl Arguments,
         fuel: u64,
     ) -> Result<R, Failure> {
-        let f = self.module.function::<_, R>(name).map_err(failure)?;
-        self.with_vm(|vm| f.call(vm, args, fuel))
+        let entry = self.module.function::<_, R>(name).map_err(failure)?;
+        let (mut slots, mut frames) = self.stack()?;
+        let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
+        entry.call(&mut vm, args, fuel)
     }
+
     pub async fn call_async<R: for<'h> Read<'h>>(
         &self,
         name: &str,
         args: impl Arguments,
         fuel: u64,
     ) -> Result<R, Failure> {
-        let f = self.module.function::<_, R>(name).map_err(failure)?;
-        let (mut slots, mut frames) = self.workspace()?;
+        let entry = self.module.function::<_, R>(name).map_err(failure)?;
+        let (mut slots, mut frames) = self.stack()?;
         let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
-        f.call_async(&mut vm, args, fuel).await
+        entry.call_async(&mut vm, args, fuel).await
+    }
+}
+
+/// Reusable slots and frames, sized for one compiled script.
+pub struct Workspace {
+    script: Script,
+    slots: Vec<Slot>,
+    frames: Vec<Frame>,
+}
+
+impl Workspace {
+    /// A new session resets heap and host closures without reallocating the stack.
+    pub fn session(&mut self) -> Result<Session<'_>, Failure> {
+        let module = &self.script.module;
+        let vm = Vm::with_runtime(
+            module,
+            &mut self.slots,
+            &mut self.frames,
+            self.script.runtime()?,
+        );
+        Ok(Session { module, vm })
+    }
+}
+
+/// Calls within a session share a VM. Each still has its own fuel budget.
+pub struct Session<'a> {
+    module: &'a Module,
+    vm: Vm<'a, 'static>,
+}
+impl Session<'_> {
+    pub fn call<R: for<'h> Read<'h>>(
+        &mut self,
+        name: &str,
+        args: impl Arguments,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        self.module
+            .function::<_, R>(name)
+            .map_err(failure)?
+            .call(&mut self.vm, args, fuel)
+    }
+    pub async fn call_async<R: for<'h> Read<'h>>(
+        &mut self,
+        name: &str,
+        args: impl Arguments,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        self.module
+            .function::<_, R>(name)
+            .map_err(failure)?
+            .call_async(&mut self.vm, args, fuel)
+            .await
     }
 }

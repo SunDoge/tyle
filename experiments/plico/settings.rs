@@ -5,10 +5,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-use tyle::{
-    Host, Script, Tyle, Vm,
-    vm::{Frame, Slot},
-};
+use tyle::{Host, Script, Tyle};
 
 type Error = Box<dyn std::error::Error>;
 #[derive(Debug, Clone, PartialEq, Tyle)]
@@ -40,20 +37,13 @@ struct Settings {
 impl Settings {
     fn open(source: &str, path: PathBuf) -> Result<Self, Error> {
         let codec = Host::new().stack_depth(16).ty::<Prefs>().compile(CODEC)?;
-        let panel = Panel::compile(source, &Prefs::declaration(), "settings", |module| {
+        let panel = Panel::compile(source, "settings", |session| {
             let saved = match std::fs::read_to_string(&path) {
                 Ok(raw) => codec
                     .call::<Option<Prefs>>("decode", (raw,), 100_000)?
                     .ok_or("invalid settings JSON")?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let mut slots =
-                        vec![Slot::default(); module.slots_for_depth(64).ok_or("frame limit")?];
-                    let mut frames = vec![Frame::default(); 64];
-                    module.function::<(), Prefs>("defaults")?.call(
-                        &mut Vm::new(module, &mut slots, &mut frames),
-                        (),
-                        20_000,
-                    )?
+                    session.call("defaults", (), 20_000)?
                 }
                 Err(e) => return Err(e.into()),
             };

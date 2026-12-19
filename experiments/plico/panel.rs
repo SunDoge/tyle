@@ -5,9 +5,9 @@ mod core;
 use self::core::{Check, Component, integer, invalid, literal, named, one, statement};
 use plico_tree::prelude::*;
 use tyle::{
-    Module, Read, Tyle, Vm,
+    Host, Read, Session, Tyle, Workspace,
     extension::{Artifacts, Compiler, Expr, Expression as E, FunctionView, Stmt},
-    vm::{Frame, Slot, Span},
+    vm::Span,
 };
 
 type Error = Box<dyn std::error::Error>;
@@ -219,18 +219,13 @@ enum Widget {
     Toggle(String, bool, String),
     Rule,
 }
-struct Eval<'a, 'm, S> {
-    module: &'a Module,
-    vm: Vm<'a, 'm>,
+struct Eval<'a, S> {
+    session: Session<'a>,
     state: &'a S,
 }
-impl<S: Tyle + Clone> Eval<'_, '_, S> {
-    fn read<R: Tyle + for<'h> Read<'h>>(&mut self, name: &str) -> Result<R, Error> {
-        Ok(self.module.function::<(S,), R>(name)?.call(
-            &mut self.vm,
-            (self.state.clone(),),
-            20_000,
-        )?)
+impl<S: Tyle + Clone> Eval<'_, S> {
+    fn read<R: for<'h> Read<'h>>(&mut self, name: &str) -> Result<R, Error> {
+        Ok(self.session.call(name, (self.state.clone(),), 20_000)?)
     }
     fn render(&mut self, nodes: &[Node]) -> Result<Vec<Widget>, Error> {
         nodes
@@ -359,30 +354,24 @@ fn show(ui: &mut Ui<'_>, view: &[Widget], event: &mut Option<(String, Event)>, k
 }
 
 pub struct Panel<S> {
-    module: Module,
+    workspace: Workspace,
     nodes: Vec<Node>,
     view: Vec<Widget>,
     state: S,
-    slots: Vec<Slot>,
-    frames: Vec<Frame>,
     error: Option<String>,
 }
 impl<S: Tyle + Clone + for<'h> Read<'h>> Panel<S> {
     pub fn compile(
         source: &str,
-        types: &str,
         entry: &str,
-        init: impl FnOnce(&Module) -> Result<S, Error>,
+        init: impl FnOnce(&mut Session<'_>) -> Result<S, Error>,
     ) -> Result<Self, Error> {
         let mut compiler = Compiler::default();
         let src = source.to_owned();
         compiler.register(Component::new(move |f| extract(f, &src, &S::name())))?;
-        let input = format!(
-            "{source}\n{types}\n{}\n{}",
-            S::declaration(),
-            UI.replace("__State", &S::name())
-        );
-        let (_, artifacts) = compiler.compile(&input)?;
+        let input = format!("{source}\n{}", UI.replace("__State", &S::name()));
+        let compile = |src: &str| Host::new().ty::<S>().compile_with(&compiler, src);
+        let (_, artifacts) = compile(&input)?;
         let mut link = Link {
             modules: &artifacts,
             path: vec![],
@@ -392,24 +381,19 @@ impl<S: Tyle + Clone + for<'h> Read<'h>> Panel<S> {
         };
         let nodes = link.expand(entry, Span::default(), 0)?;
         let generated = link.functions;
-        let (verified, _) = compiler.compile(format!("{input}\n{generated}"))?;
-        let module = Module::from_verified(verified);
-        let state = init(&module)?;
-        let mut slots = vec![Slot::default(); module.slots_for_depth(64).ok_or("frame limit")?];
-        let mut frames = vec![Frame::default(); 64];
+        let (script, _) = compile(&format!("{input}\n{generated}"))?;
+        let mut workspace = script.workspace()?;
+        let state = init(&mut workspace.session()?)?;
         let view = Eval {
-            module: &module,
-            vm: Vm::new(&module, &mut slots, &mut frames),
+            session: workspace.session()?,
             state: &state,
         }
         .render(&nodes)?;
         Ok(Self {
-            module,
+            workspace,
             nodes,
             view,
             state,
-            slots,
-            frames,
             error: None,
         })
     }
@@ -426,8 +410,7 @@ impl<S: Tyle + Clone + for<'h> Read<'h>> Panel<S> {
         commit: impl FnOnce(&S, &S) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let view = Eval {
-            module: &self.module,
-            vm: Vm::new(&self.module, &mut self.slots, &mut self.frames),
+            session: self.workspace.session()?,
             state: &next,
         }
         .render(&self.nodes)?;
@@ -443,8 +426,7 @@ impl<S: Tyle + Clone + for<'h> Read<'h>> Panel<S> {
         commit: impl FnOnce(&S, &S) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let next = Eval {
-            module: &self.module,
-            vm: Vm::new(&self.module, &mut self.slots, &mut self.frames),
+            session: self.workspace.session()?,
             state: &self.state,
         }
         .read(name)?;
@@ -485,7 +467,7 @@ mod tests {
         }
     }
     fn compile(source: &str) -> Result<Panel<Counter>, Error> {
-        Panel::compile(source, "", "root", |_| Ok(Counter { value: 2 }))
+        Panel::compile(source, "root", |_| Ok(Counter { value: 2 }))
     }
     #[test]
     fn reused_child_and_host_rebinding() {

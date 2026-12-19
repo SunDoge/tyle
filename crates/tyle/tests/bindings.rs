@@ -743,9 +743,12 @@ fn host_calls_are_isolated_and_metered() {
         Trap::OutOfFuel
     );
     assert_eq!(script.call::<i64>("run", (), 500), Ok(83));
-    let run = script.module().function::<(), i64>("run").unwrap();
-    let batch = script.with_vm(|vm| Ok([run.call(vm, (), 500)?, run.call(vm, (), 500)?]));
-    assert_eq!(batch, Ok([83, 87]));
+    let mut workspace = script.workspace().unwrap();
+    for _ in 0..2 {
+        let mut session = workspace.session().unwrap();
+        assert_eq!(session.call::<i64>("run", (), 500), Ok(83));
+        assert_eq!(session.call::<i64>("run", (), 500), Ok(87));
+    }
 }
 
 #[test]
@@ -770,4 +773,52 @@ fn host_async_and_macro_imports_share_the_driver() {
         future.as_mut().poll(&mut cx),
         Poll::Ready(Ok("test-2!".into()))
     );
+}
+
+#[test]
+fn large_script_looks_up_typed_entries_without_exposing_private_functions() {
+    let mut src = String::from("fn hidden()->i64{42}\n");
+    for i in 0..96 {
+        src.push_str(&format!("pub fn entry{i}()->i64{{{i}}}\n"));
+    }
+    let script = tyle::Host::new().compile(&src).unwrap();
+    let mut stack = script.workspace().unwrap();
+    let mut session = stack.session().unwrap();
+    for i in 0..96 {
+        assert_eq!(session.call::<i64>(&format!("entry{i}"), (), 10), Ok(i));
+    }
+    for (name, reason) in [
+        ("hidden", Trap::PermissionDenied),
+        ("absent", Trap::UnknownFunction),
+        ("entry5", Trap::SignatureMismatch),
+    ] {
+        assert_eq!(session.call::<bool>(name, (), 10).unwrap_err().trap, reason);
+    }
+}
+
+#[test]
+fn cancelled_and_trapped_sessions_can_continue() {
+    let script = tyle::Host::new()
+        .export(fetch::binding(1))
+        .compile(
+            r#"
+        pub fn read()->str{fetch("ok")}
+        pub fn crash(n:i64)->i64{1/n}
+    "#,
+        )
+        .unwrap();
+    let mut stack = script.workspace().unwrap();
+    let mut session = stack.session().unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut f = pin!(session.call_async::<String>("read", (), 100));
+        assert!(f.as_mut().poll(&mut cx).is_pending());
+    }
+    assert_eq!(
+        session.call::<i64>("crash", (0i64,), 100).unwrap_err().trap,
+        Trap::DivisionByZero
+    );
+    let mut f = pin!(session.call_async::<String>("read", (), 100));
+    assert!(f.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(Ok("ok!".to_owned())));
 }

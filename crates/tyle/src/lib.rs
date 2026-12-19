@@ -15,16 +15,21 @@ pub mod signals;
 pub use convert::*;
 
 #[derive(Clone)]
-pub struct Module(Arc<vm::VerifiedModule>);
+pub struct Module(Arc<Code>);
+struct Code {
+    verified: vm::VerifiedModule,
+    // Keep only function indices; names stay in the immutable module.
+    by_name: Box<[usize]>,
+}
 impl std::ops::Deref for Module {
     type Target = vm::VerifiedModule;
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.0.verified
     }
 }
 impl Module {
     pub fn compile(src: impl AsRef<[u8]>) -> Result<Self, Diagnostic> {
-        tyle_compiler::compile(src.as_ref()).map(|m| Self(Arc::new(m)))
+        tyle_compiler::compile(src.as_ref()).map(Self::from_verified)
     }
     /// Compile a single module and discover its checked #[test] functions.
     /// Discovery does not run the tests. Hosts supply a VM and fuel per case.
@@ -36,20 +41,37 @@ impl Module {
             .iter()
             .map(|(name, _)| name.clone())
             .collect();
-        Ok((Self(Arc::new(module)), tests))
+        Ok((Self::from_verified(module), tests))
     }
 
     /// Wrap a project module that has already passed bytecode verification.
     pub fn from_verified(module: vm::VerifiedModule) -> Self {
-        Self(Arc::new(module))
+        let functions = module.functions();
+        let mut by_name = Vec::new();
+        if functions.len() > 16 {
+            by_name.extend(0..functions.len());
+            by_name.sort_unstable_by_key(|&i| &functions[i].name);
+        }
+        Self(Arc::new(Code {
+            verified: module,
+            by_name: by_name.into(),
+        }))
     }
 
     pub fn function<A: Arguments, R: Tyle>(&self, name: &str) -> Result<Callback<A, R>, Trap> {
-        let id = self
-            .functions()
-            .iter()
-            .position(|f| &*f.name == name)
-            .ok_or(Trap::UnknownFunction)?;
+        let functions = self.functions();
+        let index = &self.0.by_name;
+        let id = if index.is_empty() {
+            functions
+                .iter()
+                .position(|f| &*f.name == name)
+                .ok_or(Trap::UnknownFunction)?
+        } else {
+            let pos = index
+                .binary_search_by(|&i| (*functions[i].name).cmp(name))
+                .map_err(|_| Trap::UnknownFunction)?;
+            index[pos]
+        };
         if !self.registry().is_public(name) {
             return Err(Trap::PermissionDenied);
         }
