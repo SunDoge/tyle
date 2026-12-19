@@ -70,7 +70,7 @@ function start() {
     worker?.terminate();
     ready = false;
     finish();
-    const current = (worker = new Worker("./worker.js", { type: "module" }));
+    const current = (worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" }));
     function failed(message) {
         if (current !== worker) return;
         current.terminate();
@@ -176,7 +176,7 @@ try {
     examples = new Map(
         await Promise.all(
             Array.from(sample.options, async ({ value }) => {
-                const response = await fetch(value);
+                const response = await fetch(new URL(value, import.meta.url));
                 if (!response.ok) throw new Error(value);
                 return [value, await response.text()];
             }),

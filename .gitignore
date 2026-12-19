@@ -1,2 +1,5 @@
 /target
 .tyle-cache/
+/.anvix/
+/website/node_modules/
+/website/dist/

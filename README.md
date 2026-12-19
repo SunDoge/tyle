@@ -2,7 +2,7 @@
 
 Tyle 是用 Rust 实现的静态强类型嵌入式脚本语言。源码使用 `.tyl` 扩展名。编译器先检查类型，再由独立验证器检查指令，默认在寄存器 VM 上执行。宿主决定可调用的能力、内存和执行预算。
 
-[文档目录](docs/README.md) · [语言约定](LANGUAGE.md) · [Rust 绑定](BINDINGS.md) · [版本说明](RELEASE.md)
+[网站开发](website/README.md) · [文档目录](docs/README.md) · [语言约定](LANGUAGE.md) · [Rust 绑定](BINDINGS.md) · [版本说明](RELEASE.md)
 
 ## 快速上手
 
@@ -30,6 +30,8 @@ fn main() -> bool {
 ```
 
 运行 `target/release/tyle run examples/types.tyl` 输出 `true`。
+
+也可用 Anvix 管理构建。运行 `anvix run :tyle -- run examples/quickstart.tyl` 执行脚本，`anvix test :tests` 运行 Rust 工作区测试，`anvix run //website:dev` 启动[本地网站](website/README.md)。
 
 ## 继续阅读
 

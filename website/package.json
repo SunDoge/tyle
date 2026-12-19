@@ -1,0 +1,20 @@
+{
+  "name": "@tyle/website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun src/build.js",
+    "dev": "bun src/server.js --dev",
+    "preview": "bun src/server.js",
+    "test": "bun src/test.js"
+  },
+  "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource-variable/space-grotesk": "5.3.1",
+    "lucide-static": "1.31.0",
+    "marked": "18.1.1"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
+  }
+}
