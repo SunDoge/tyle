@@ -130,6 +130,7 @@ pub enum Expression<'a> {
     Array(Vec<Expr<'a>>, Option<Token<'a>>),
     Tuple(Vec<Expr<'a>>),
     Construct(Option<Type>, Token<'a>, Shape, Fields<'a>, bool),
+    Update(Type, Token<'a>, Fields<'a>, Box<Expr<'a>>),
     Match(Box<Expr<'a>>, Vec<Arm<'a>>),
     Call(&'a str, Vec<Expr<'a>>),
     Neg(Box<Expr<'a>>),
@@ -837,7 +838,22 @@ impl<'a> Parser<'a> {
         if shape != Shape::Unit {
             let end = if shape == Shape::Tuple { ")" } else { "}" };
             while !self.eat(end) {
-                if self.in_pattern && shape == Shape::Named && self.eat("..") {
+                if shape == Shape::Named && self.eat("..") {
+                    if !self.in_pattern {
+                        let ty = ty
+                            .filter(|&ty| {
+                                matches!(
+                                    self.types.descriptor(ty).map(|d| &d.kind),
+                                    Some(Kind::Struct(_))
+                                )
+                            })
+                            .ok_or_else(|| diag("E211", "only structs support ..base", v.span))?;
+                        let base = self.expr(0, depth + 1)?;
+                        *height = (*height).max(1 + base.height);
+                        self.eat(",");
+                        self.expect("}")?;
+                        return Ok(Expression::Update(ty, v, fields, Box::new(base)));
+                    }
                     rest = true;
                     self.eat(",");
                     self.expect("}")?;
@@ -849,7 +865,7 @@ impl<'a> Parser<'a> {
                     None
                 };
                 let e = match n {
-                    Some(field) if self.in_pattern && matches!(self.peek().text, "," | "}") => {
+                    Some(field) if matches!(self.peek().text, "," | "}") => {
                         self.node(depth + 1)?;
                         Expr {
                             inferred: Default::default(),

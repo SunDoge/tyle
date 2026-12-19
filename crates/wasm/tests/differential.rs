@@ -5,6 +5,7 @@ use tyle_wasm::Program;
 fn parity() {
     for src in [
         include_str!("../../../examples/sum.tyl"),
+        "struct Pair{x:i64,y:i64} fn main()->i64{let p=Pair{x:1,y:2};let x=40;let q=Pair{x,..p};q.x+q.y}",
         include_str!("../../../examples/branches.tyl"),
         "fn main()->i64{let x=if true {42}else{1/0};x}",
         "fn f(a:i64,b:i64)->i64{a*10+b} fn main()->i64{f(b:2,a:4)}",

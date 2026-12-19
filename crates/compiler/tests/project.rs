@@ -440,3 +440,23 @@ fn package_checks_preserve_field_access_and_parameter_types() {
         assert_eq!(plan.compile("local").unwrap_err().code, expected);
     }
 }
+
+#[test]
+fn update_cannot_copy_private_fields_across_packages() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/lib";fn main()->i64{let p=lib::make();let q=lib::Data{n:2,..p};q.n}"#,
+    );
+    files.add(
+        "local/lib",
+        "data",
+        "pub struct Data{pub n:i64,secret:i64} pub fn make()->Data{Data{n:1,secret:42}}",
+    );
+    let err = Project::default()
+        .compile("local", &mut files, true)
+        .unwrap_err();
+    assert_eq!(err.code, "E251");
+    assert!(err.message.contains("secret"), "{err}");
+}

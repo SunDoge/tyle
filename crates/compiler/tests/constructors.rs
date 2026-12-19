@@ -270,3 +270,53 @@ fn nested_and_sequential_loops_keep_dynamic_values_local() {
         assert_eq!(run(&m, n), Ok(Value::I64(expected)));
     }
 }
+
+#[test]
+fn update_evaluates_in_source_order_and_preserves_the_original() {
+    let m = compile(
+        br#"
+        struct Point { x:i64, y:i64, z:i64 }
+        fn tick(c:Cell<i64>)->i64 { c.set(c.get()+1); c.get() }
+        fn base(c:Cell<i64>,p:Point)->Point { Point { z:tick(c), ..p } }
+        fn main(n:i64)->i64 {
+            let x=n;
+            let p=Point { x, y:0, z:0 };
+            let c=Cell<i64>(0);
+            let q=Point { y:tick(c), x:tick(c), ..base(c,p), };
+            let _=Point {x,y:0,z:0,..base(c,p)};
+            c.get()*10000+p.x*1000+q.x*100+q.y*10+q.z
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(run(&m, 5), Ok(Value::I64(45213)));
+}
+
+#[test]
+fn named_variant_shorthand_and_struct_update_are_checked() {
+    let m = compile(
+        br#"
+        enum Event { Move { x:i64, y:i64 } }
+        fn main(n:i64)->i64 {
+            let x=n;
+            let e:Event=.Move{x,y:2};
+            match e { .Move{x,y}=>x+y }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(run(&m, 40), Ok(Value::I64(42)));
+    for expr in [
+        "P{x, ..other}",
+        "P{x, x, ..p}",
+        "P{a:x,..p}",
+        "P{..p,x}",
+        "P{..}",
+        "P{x:true,..p}",
+        "P{x}",
+        "E::V{x,..p}",
+    ] {
+        let src = format!(
+            "struct P{{x:i64,y:i64}} struct Q{{x:i64,y:i64}} enum E{{V{{x:i64,y:i64}}}} fn f(x:i64,p:P,other:Q){{let _={expr};}}"
+        );
+        assert!(compile(src.as_bytes()).is_err(), "{expr}");
+    }
+}

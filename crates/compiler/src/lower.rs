@@ -484,8 +484,11 @@ impl<'a> Builder<'a> {
             Tuple(items) => return self.tuple(items, expected, s),
             TryBlock(body, tail) => return self.try_block(body, tail, expected, s),
             Try(x) => return self.propagate(x, s),
+            Update(ty, v, fields, base) => {
+                return self.pack(*ty, *v, Shape::Named, fields, Some(base), s);
+            }
             Construct(Some(ty), v, shape, fields, false) => {
-                return self.pack(*ty, *v, *shape, fields, s);
+                return self.pack(*ty, *v, *shape, fields, None, s);
             }
             Construct(None, v, shape, fields, false) => {
                 let ty = expected
@@ -505,7 +508,7 @@ impl<'a> Builder<'a> {
                         )
                         .into(),
                     })?;
-                return self.pack(ty, *v, *shape, fields, s);
+                return self.pack(ty, *v, *shape, fields, None, s);
             }
             Construct(..) => return Err(diag("E215", "pattern outside match", s)),
             Match(subject, arms) => return self.match_expr(subject, arms, expected, s),

@@ -193,6 +193,20 @@ fn select(valid: bool) -> Result<Option<i64>, str> {
 
 编译器从已知返回类型、绑定标注、赋值目标、函数参数或字段类型确定枚举。嵌套载荷逐层检查。具名载荷要写全字段，例如 `let event: Event = .Data { value: 42 };`。没有预期枚举时，`let x = .Some(42);` 报 E258，改为 `let x: Option<i64> = .Some(42);` 或写完整路径。编译器不会按变体名搜索所有枚举。
 
+## 具名字段和结构体更新
+
+构造结构体或枚举具名变体时，可以用同名变量初始化字段。`Point { x, y }` 等同于 `Point { x: x, y: y }`。字段名和类型仍须匹配。
+
+```tyl
+struct Prefs { size: i64, wrap: bool }
+
+fn resize(old: Prefs, size: i64) -> Prefs {
+    Prefs { size, ..old }
+}
+```
+
+结构体构造末尾可用一次 `..表达式` 补齐其余字段。基值必须是同一结构体类型，原值保持不变。显式字段按源码顺序各求值一次，随后基值求值一次，即使已写全字段也一样。禁止重复字段、未知字段和跨包复制私有字段。枚举变体不支持基值更新。
+
 ## match 模式简写
 
 ```tyle

@@ -100,7 +100,7 @@ fn explicit_blocks_and_discards() {
             "{expr}"
         );
     }
-    assert!(compile(b"struct S{x:i64}fn f(x:i64)->S{return S{x};}").is_err());
+    assert!(compile(b"struct S{x:i64}fn f(y:i64)->S{return S{x};}").is_err());
     assert!(compile(b"fn f()->i64{let _=0;return _;}").is_err());
 }
 

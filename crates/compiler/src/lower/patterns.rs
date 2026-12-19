@@ -209,12 +209,26 @@ impl<'a> Builder<'a> {
         v: Token,
         shape: Shape,
         fields: &Fields<'a>,
+        base: Option<&Expr<'a>>,
         s: Span,
     ) -> Result<Reg> {
-        let (tag, order) = self.fields(ty, v, shape, fields, false)?;
-        let mut regs = vec![0; fields.len()];
+        let (tag, order) = self.fields(ty, v, shape, fields, base.is_some())?;
+        let layout = &self.types.descriptor(ty).unwrap().variants()[tag].fields;
+        let mut regs = vec![usize::MAX; layout.len()];
         for ((_, e), (i, t)) in fields.iter().zip(order) {
             regs[i] = self.check(e, t)?;
+        }
+        // Even when every field was supplied, the base can have side effects.
+        if let Some(base) = base {
+            let source = self.check(base, ty)?;
+            for (index, slot) in regs.iter_mut().enumerate() {
+                if *slot == usize::MAX {
+                    let field_ty =
+                        self.types.descriptor(ty).unwrap().variants()[tag].fields[index].1;
+                    *slot = self.reg(field_ty, base.span)?;
+                    self.emit(Op::Read(*slot, source, tag, index), base.span);
+                }
+            }
         }
         let r = self.reg(ty, s)?;
         self.emit(Op::Pack(r, tag, regs.into()), s);

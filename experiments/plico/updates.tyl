@@ -7,7 +7,7 @@ fn updates(s: Feed) {
             text(s.message);
             row(10) {
                 submit("Refresh") {
-                    Feed { loading: true, message: "Checking for updates...", count: s.count }
+                    Feed { loading: true, message: "Checking for updates...", ..s }
                 };
                 button("Cancel") { cancel(s) };
             };
@@ -16,7 +16,7 @@ fn updates(s: Feed) {
             heading("Local interaction");
             row(12) {
                 button("Count") {
-                    Feed { loading: s.loading, message: s.message, count: s.count + 1 }
+                    Feed { count: s.count + 1, ..s }
                 };
                 text("Clicks: ${s.count}");
             };
@@ -27,5 +27,5 @@ fn updates(s: Feed) {
 
 fn cancel(s: Feed) -> Feed {
     if !s.loading { return s; }
-    Feed { loading: false, message: "Cancelled", count: s.count }
+    Feed { loading: false, message: "Cancelled", ..s }
 }
