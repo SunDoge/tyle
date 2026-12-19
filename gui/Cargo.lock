@@ -4136,8 +4136,9 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "tyle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "snafu",
  "tyle-compiler",
  "tyle-macros",
  "tyle-vm",
@@ -4145,7 +4146,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-compiler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bumpalo",
  "serde_json",
@@ -4165,16 +4166,17 @@ dependencies = [
 
 [[package]]
 name = "tyle-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
+ "serde_json",
  "syn 2.0.119",
 ]
 
 [[package]]
 name = "tyle-vm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arrayvec",
  "snafu",
