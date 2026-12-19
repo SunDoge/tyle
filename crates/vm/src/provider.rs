@@ -20,7 +20,7 @@ impl<'m> ProviderSnapshot<'m> {
         fuel: u64,
         value: Value,
     ) -> Option<Self> {
-        let f = module.functions().get(id)?;
+        let f = module.0.get(id)?;
         let bindings = rt.epoch();
         let heap = rt.heap.revision();
         if bindings == 0
@@ -68,7 +68,9 @@ pub(crate) fn eligible(f: &Function) -> bool {
                 | Native::TextCases(_),
                 _,
             ) => {}
-            Op::Spawn(..) | Op::Yield(_) | Op::Native(..) | Op::Call(..) => return false,
+            Op::Select(..) | Op::Spawn(..) | Op::Yield(_) | Op::Native(..) | Op::Call(..) => {
+                return false;
+            }
             _ => {}
         }
     }

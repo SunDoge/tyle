@@ -130,8 +130,6 @@ impl Signals {
                 ..Default::default()
             });
             let mut vm = Vm::with_runtime(&module, &mut slots, &mut frames, runtime);
-            vm.runtime.heap.enable_incremental_gc();
-            vm.set_auto_gc(true);
             vm.runtime.grant(
                 "patch",
                 &[Type::I64, Type::I64],

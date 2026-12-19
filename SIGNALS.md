@@ -31,7 +31,7 @@ fn increment(count:Signal<i64>) {
 
 ## 持久化面板与多次调用
 
-嵌入带有编译器扩展的 UI 时，用 `Host::compile_reactive_with(&compiler, source, max_nodes)` 得到 `ReactiveWorkspace` 和扩展产物。工作区持有模块、堆、响应式图和固定栈，开启自动 GC。用 `workspace.transaction(|session| ...)` 在同一事务中执行多个同步调用。用 `session.persist(closure)` 持有跨调用的脚本闭包，再用 `session.invoke(&handle, args, fuel)` 调用。返回 Err 会撤销本次事务中的 Cell 写入和响应式节点注册，宿主 I/O 与堆分配不会回滚。每次调用单独计量 fuel。
+嵌入带有编译器扩展的 UI 时，用 `Host::compile_reactive_with(&compiler, source, max_nodes)` 得到 `ReactiveWorkspace` 和扩展产物。工作区持有模块、堆、响应式图和固定栈，默认开启自动增量 GC。需要对照全量模式时，可通过 `compile_reactive_with_heap` 传入 `ReactiveHeap { incremental: false, ..Default::default() }`。用 `workspace.transaction(|session| ...)` 在同一事务中执行多个同步调用。用 `session.persist(closure)` 持有跨调用的脚本闭包，再用 `session.invoke(&handle, args, fuel)` 调用。返回 Err 会撤销本次事务中的 Cell 写入和响应式节点注册，宿主 I/O 与堆分配不会回滚。每次调用单独计量 fuel。
 
 [工作区测试](crates/tyle/tests/signals.rs)覆盖跨调用回滚与持续调用。[Plico 设置面板](experiments/plico/SETTINGS.md)展示实例挂载、订阅和卸载。普通 `Workspace::session()` 仍然按次创建独立运行时。
 

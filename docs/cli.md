@@ -6,6 +6,10 @@
 
 使用 Rust 2024 edition 和 Rust 1.100 或以上工具链，实测 rustc 1.100.1。编译器和 VM 等核心 crate 禁止 unsafe Rust，独立的 tyle-ffi 在 C ABI 边界处理裸指针。Cargo.lock 固定依赖版本。
 
+原生 CLI 默认按需自动增量回收，无需配置。运行 `tyle run --profile 文件.tyl` 可以在 stderr 的 JSON 中查看总回收次数 `collections`、增量回收步数 `incremental_steps` 和回收耗时 `collection_ns`。
+
+`max_collection_ns` 是最长单次回收耗时，`full_collections` 是完整回收次数。`incremental_cells`、`incremental_edges`、`max_incremental_cells` 和 `interrupted_steps` 分别记录增量扫描的对象数、处理的边槽数、单步最多扫描对象数和软时限中断次数。`stack_scan_units` 是栈扫描计费量，`gc_fuel` 是自动回收预扣总量。`dispatch_bytes` 只统计模块的指令流及宽指令表。
+
 ## 示例与预期结果
 
 ```sh

@@ -12,7 +12,6 @@ fn main() {
     println!("payload,batch,rounds,total_ns");
     for payload in ["text64", "array4"] {
         let mut rt = Runtime::default();
-        rt.heap.enable_incremental_gc();
         let text = "x".repeat(64);
         let fields: [_; 4] = std::array::from_fn(|_| rt.heap.text(&text).unwrap());
         let mut elapsed = 0;

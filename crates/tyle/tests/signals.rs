@@ -23,8 +23,6 @@ fn with_module(module: Module, limit: usize, run: impl FnOnce(&mut ReactiveVm, &
             events.lock().unwrap().push(n);
             Ok(a[0])
         });
-    vm.runtime.heap.enable_incremental_gc();
-    vm.set_auto_gc(true);
     run(&mut ReactiveVm::new(vm, limit).unwrap(), &log);
 }
 
@@ -455,7 +453,7 @@ fn incremental_workspace_keeps_persisted_values_across_maintenance() {
                     objects: 2048,
                     ..Default::default()
                 },
-                incremental: true,
+                ..ReactiveHeap::default()
             },
         )
         .unwrap();

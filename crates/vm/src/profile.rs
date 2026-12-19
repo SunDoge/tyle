@@ -15,5 +15,13 @@ pub struct Profile {
     pub heap_growth_bytes: u64,
     pub heap_growth_time: Duration,
     pub collections: u64,
+    pub full_collections: u64,
+    pub max_collection_time: Duration,
+    pub interrupted_steps: u64,
+    pub incremental_cells: u64,
+    pub incremental_edges: u64,
+    pub max_incremental_cells: usize,
+    pub stack_scan_units: u64,
+    pub gc_fuel: u64,
     pub collection_time: Duration,
 }

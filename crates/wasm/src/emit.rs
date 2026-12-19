@@ -241,7 +241,14 @@ pub fn emit(
                     )
                 }
                 InvalidVariant => fail(4),
-                Native(_, tyle_vm::Native::Suspend(..), _) => {
+                Native(
+                    _,
+                    tyle_vm::Native::Start(..)
+                    | tyle_vm::Native::Cancel
+                    | tyle_vm::Native::Wait(_)
+                    | tyle_vm::Native::Suspend(..),
+                    _,
+                ) => {
                     return Err("suspending imports require the register VM".into());
                 }
                 Native(..) => native,
@@ -266,7 +273,9 @@ pub fn emit(
                     b
                 }
                 // Synchronous calls immediately resume without exporting payloads.
-                Spawn(..) => return Err("task scheduling requires the register VM".into()),
+                Select(..) | Spawn(..) => {
+                    return Err("task scheduling requires the register VM".into());
+                }
                 Yield(_) => String::new(),
                 Return(r) if m.registry().inline(f.result) => {
                     format!("i32.const {pc} global.set $return_pc {} return", addr(r))

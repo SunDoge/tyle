@@ -312,6 +312,16 @@ fn print_profile(entry: &str, vm: &Vm<'_, '_>) {
                 "heap_growth_bytes": profile.heap_growth_bytes,
                 "heap_growth_ns": profile.heap_growth_time.as_nanos(),
                 "collections": profile.collections,
+                "incremental_steps": vm.runtime.heap.incremental_steps(),
+                "dispatch_bytes": vm.module().instruction_bytes(),
+                "interrupted_steps": profile.interrupted_steps,
+                "full_collections": profile.full_collections,
+                "max_collection_ns": profile.max_collection_time.as_nanos(),
+                "incremental_cells": profile.incremental_cells,
+                "incremental_edges": profile.incremental_edges,
+                "max_incremental_cells": profile.max_incremental_cells,
+                "stack_scan_units": profile.stack_scan_units,
+                "gc_fuel": profile.gc_fuel,
                 "collection_ns": profile.collection_time.as_nanos(),
             })
         );
@@ -380,7 +390,6 @@ fn run_tests(opt: &Options, bytes: &[u8], module: &VerifiedModule) -> ExitCode {
     let mut trapped = false;
     for (name, span) in cases {
         let mut vm = Vm::new(module, &mut slots, &mut frames);
-        vm.set_auto_gc(true);
         vm.set_profiling(opt.profile);
         let result = vm.call(name, &[], opt.fuel);
         print_profile(name, &vm);

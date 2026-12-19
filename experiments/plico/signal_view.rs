@@ -62,8 +62,6 @@ impl SignalView {
             let mut slots = vec![Slot::default(); module.slots_for_depth(MAX_DEPTH).unwrap()];
             let mut frames = vec![Frame::default(); MAX_DEPTH];
             let mut vm = Vm::new(&module, &mut slots, &mut frames);
-            vm.runtime.heap.enable_incremental_gc();
-            vm.set_auto_gc(true);
             let bindings = crate::bindings::Bindings::new(&module, &mut vm.runtime).unwrap();
             let patches = Arc::new(Mutex::new(Vec::new()));
             let out = patches.clone();

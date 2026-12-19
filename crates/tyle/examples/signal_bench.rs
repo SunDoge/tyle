@@ -49,8 +49,6 @@ fn measure(module: &Module, backend: &str, round: usize, init: &str, update: &st
     let mut slots = vec![Slot::default(); module.slots_for_depth(48).unwrap()];
     let mut frames = [Frame::default(); 48];
     let mut vm = Vm::new(module, &mut slots, &mut frames);
-    vm.set_auto_gc(true);
-    vm.runtime.heap.enable_incremental_gc();
     let counter = Arc::new(AtomicUsize::new(0));
     let sink = counter.clone();
     vm.runtime

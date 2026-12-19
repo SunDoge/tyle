@@ -5,9 +5,30 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use numeric::Width;
-#[repr(u8)]
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Code {
+// A process-wide decoder keeps the four-byte format independent of Rust
+// enum layout. The top bit selects AD, a long jump or an AUX operand.
+macro_rules! opcodes {
+    ($($name:ident,)* ; $($typed:ident),*) => {
+        #[repr(u8)]
+        #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+        pub(crate) enum Code {
+            $($name,)*
+            Single(Bin), $($typed(Width),)*
+        }
+        #[cfg(feature="compact-bytecode")]
+        const OPCODES:&[Code]=&[
+            $(Code::$name,)*
+            Code::Single(Bin::Add),Code::Single(Bin::Sub),Code::Single(Bin::Mul),Code::Single(Bin::Div),
+            Code::Single(Bin::Lt),Code::Single(Bin::Eq),Code::Single(Bin::Ne),
+            $(
+                Code::$typed(Width::I8), Code::$typed(Width::I16), Code::$typed(Width::I32),
+                Code::$typed(Width::U8), Code::$typed(Width::U16), Code::$typed(Width::U32),
+                Code::$typed(Width::U64),
+            )*
+        ];
+    }
+}
+opcodes!(
     Reduce,
     Imm,
     ImmLtBranch,
@@ -18,14 +39,7 @@ pub(crate) enum Code {
     Neg,
     FNeg,
     Convert,
-    Single(Bin),
     SingleNeg,
-    NegN(Width),
-    AddN(Width),
-    AddMoveN(Width),
-    SubN(Width),
-    MulN(Width),
-    DivN(Width),
     UnsignedLt,
     UnsignedLtBranch,
     ToInt,
@@ -52,6 +66,7 @@ pub(crate) enum Code {
     Branch,
     Call,
     CallOne,
+    Select,
     Spawn,
     Yield,
     Return,
@@ -72,7 +87,19 @@ pub(crate) enum Code {
     ClosureIs,
     Capture,
     Native,
-}
+    ; NegN, AddN, AddMoveN, SubN, MulN, DivN
+);
+#[cfg(feature = "compact-bytecode")]
+static DECODE: [Code; 128] = {
+    assert!(OPCODES.len() <= 128);
+    let mut table = [Code::Invalid; 128];
+    let mut i = 0;
+    while i < OPCODES.len() {
+        table[i] = OPCODES[i];
+        i += 1;
+    }
+    table
+};
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Word(pub Code, pub u16, pub u16, pub u16);
@@ -80,10 +107,12 @@ const _: () =
     assert!(size_of::<Word>() == 8 && MAX_FRAME <= u16::MAX as usize && MAX_CODE <= 65536);
 #[derive(Debug)]
 pub(crate) struct Stream {
+    pub archive: Option<Box<archive::Archive>>,
     pub read_only_provider: bool,
     pub return_below: Option<i16>,
     pub reductions: Box<[reduction::Reduction]>,
-    pub words: Box<[Word]>,
+    words: Words,
+    pub leaf: Option<Leaf>,
     pub constants: Box<[Slot]>,
 }
 
@@ -95,6 +124,14 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
     for (pc, i) in f.code.iter().enumerate() {
         match i.op {
             Op::Jump(p) | Op::JumpIfFalse(_, p) => entry[p] = true,
+            Op::Select(ref cases, fallback) => {
+                for c in cases {
+                    entry[c.target] = true;
+                }
+                if let Some(p) = fallback {
+                    entry[p] = true;
+                }
+            }
             Op::Return(_) | Op::InvalidVariant => {}
             _ => continue,
         }
@@ -146,6 +183,14 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
                 }
                 visit(*d, true)
             }
+            Select(cases, _) => {
+                for c in cases {
+                    for &r in &c.args {
+                        visit(r, false);
+                    }
+                    visit(c.dest, true);
+                }
+            }
             Spawn(_, args) => {
                 for &r in args {
                     visit(r, false);
@@ -193,7 +238,7 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
     }
     (
         Layout {
-            roots: roots.into(),
+            roots: crate::liveness::RootMap::build(f, types, roots),
             offsets: offsets.into(),
             size,
         },
@@ -201,7 +246,109 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
     )
 }
 
+#[derive(Debug, Copy, Clone)]
+pub(crate) enum Leaf {
+    Identity,
+    Offset(i64),
+    Square,
+}
+
+#[derive(Debug)]
+enum Words {
+    Full(Box<[Word]>),
+    #[cfg(feature = "compact-bytecode")]
+    Packed(Box<[[u8; 4]]>),
+}
+impl Words {
+    fn new(words: Vec<Word>) -> Self {
+        #[cfg(feature = "compact-bytecode")]
+        if let Some(packed) = Self::pack(&words) {
+            return packed;
+        }
+        Self::Full(words.into())
+    }
+    // One primary word per verified PC. AUX is indexed, so jumping, fused
+    // lookahead and resume never require translating PCs or counting escapes.
+    #[cfg(feature = "compact-bytecode")]
+    fn pack(words: &[Word]) -> Option<Self> {
+        let mut aux = Vec::new();
+        let mut small = Vec::with_capacity(words.len());
+        for &Word(code, a, b, c) in words {
+            let tag = OPCODES.iter().position(|op| *op == code)? as u8;
+            if a.max(b).max(c) <= 255 {
+                small.push([tag, a as u8, b as u8, c as u8]);
+                continue;
+            }
+            if code == Code::Jump {
+                let [lo, hi] = a.to_le_bytes();
+                small.push([tag | 128, 0, lo, hi]);
+                continue;
+            }
+            let a = u8::try_from(a).ok()?;
+            if matches!(code, Code::Imm | Code::Constant | Code::Branch | Code::Call) {
+                let [lo, hi] = b.to_le_bytes();
+                small.push([tag | 128, a, lo, hi]);
+            } else {
+                let [lo, hi] = (aux.len() as u16).to_le_bytes();
+                let [x, y] = b.to_le_bytes();
+                let [z, w] = c.to_le_bytes();
+                aux.push([x, y, z, w]);
+                small.push([tag | 128, a, lo, hi]);
+            }
+        }
+        if aux.len() >= words.len() {
+            return None;
+        }
+        // Count extensions from the end so the index fits even at MAX_CODE.
+        small.extend(aux.into_iter().rev());
+        Some(Self::Packed(small.into()))
+    }
+
+    #[inline(always)]
+    fn get(&self, pc: usize) -> Word {
+        match self {
+            Self::Full(words) => words[pc],
+            #[cfg(feature = "compact-bytecode")]
+            Self::Packed(words) => {
+                let [tag, a, b, c] = words[pc];
+                let op = DECODE[(tag & 127) as usize];
+                if tag < 128 {
+                    return Word(op, a.into(), b.into(), c.into());
+                }
+                let d = u16::from_le_bytes([b, c]);
+                match op {
+                    Code::Jump => Word(op, d, 0, 0),
+                    Code::Imm | Code::Constant | Code::Branch | Code::Call => {
+                        Word(op, a.into(), d, 0)
+                    }
+                    _ => {
+                        let [x, y, z, w] = words[words.len() - 1 - d as usize];
+                        Word(
+                            op,
+                            a.into(),
+                            u16::from_le_bytes([x, y]),
+                            u16::from_le_bytes([z, w]),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Stream {
+    pub fn code_bytes(&self) -> usize {
+        match &self.words {
+            Words::Full(words) => size_of_val(&**words),
+            #[cfg(feature = "compact-bytecode")]
+            Words::Packed(words) => size_of_val(&**words),
+        }
+    }
+    #[inline(always)]
+    pub fn word(&self, pc: usize) -> Word {
+        self.words.get(pc)
+    }
+
     pub fn lower(f: &Function, types: &Registry, layout: &Layout, pinned: &[bool]) -> Self {
         let at = |r: Reg| layout.offsets[r] as u16;
         let mut constants = vec![];
@@ -307,6 +454,7 @@ impl Stream {
                 }
                 Op::Jump(p) => Word(Jump, p as u16, 0, 0),
                 Op::JumpIfFalse(s, p) => Word(Branch, at(s), p as u16, 0),
+                Op::Select(..) => Word(Select, 0, 0, 0),
                 Op::Spawn(..) => Word(Spawn, 0, 0, 0),
                 Op::Yield(_) => Word(Yield, 0, 0, 0),
                 Op::Return(r) => Word(Return, at(r), types.width(f.result) as u16, 0),
@@ -444,12 +592,45 @@ impl Stream {
             ] if f.params == 1 && *flag != 0 => Some(*n as i16),
             _ => None,
         };
+        let leaf = match words.as_slice() {
+            [Word(Return, 0, 1, _)] if f.params == 1 => Some(Leaf::Identity),
+            [Word(Mul, d, 0, 0), Word(Return, r, 1, _)] if d == r => Some(Leaf::Square),
+            [
+                Word(Imm, t, k, _),
+                Word(Add, d, 0, s),
+                Word(Return, r, 1, _),
+            ] if t == s && *t != 0 && d == r => Some(Leaf::Offset(*k as i16 as i64)),
+            _ => None,
+        };
         Self {
+            archive: None,
+            leaf,
             return_below,
             read_only_provider: provider::eligible(f),
             reductions: reductions.into(),
-            words: words.into(),
+            words: Words::new(words),
             constants: constants.into(),
         }
     }
+}
+
+#[cfg(all(test, feature = "compact-bytecode"))]
+#[test]
+fn packed_word_roundtrip_and_large_register_fallback() {
+    use Code::*;
+    let mut words = vec![
+        Word(Imm, 255, 65535, 0),
+        Word(Branch, 255, 65535, 0),
+        Word(Jump, 65535, 0, 0),
+        Word(ImmSub, 3, 65534, 262),
+        Word(Read, 222, 300, 400),
+        Word(Single(Bin::Div), 23, 34, 45),
+    ];
+    let packed = Words::pack(&words).unwrap();
+    for (pc, &Word(code, a, b, c)) in words.iter().enumerate() {
+        let Word(op, x, y, z) = packed.get(pc);
+        assert_eq!((op, x, y, z), (code, a, b, c));
+    }
+    words.push(Word(Add, 256, 0, 1));
+    assert!(matches!(Words::new(words), Words::Full(_)));
 }

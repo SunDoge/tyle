@@ -96,7 +96,9 @@ cargo test --locked -p tyle-compiler --test host_allocator --test allocator_edge
 
 固定缓冲区不会自动回退到系统堆。上限或固定分区耗尽返回 `HeapLimit`，分配器拒绝申请返回 `OutOfMemory`。编译、验证、模块、宿主注册表与回调、可选 Wasmi 引擎有独立的内存需求。[运行时文档](../RUNTIME.md#内存和回收协议) 说明分区、日志和计量边界。
 
-重复调用时，宿主可在每次调用后执行 `vm.runtime.collect_if_needed(&roots)`，将仍需持有的值列为根。长期复用 VM 时，可先调用一次 `vm.runtime.heap.enable_incremental_gc()` 启用分步回收。需要在脚本执行期间自动回收时，另用 `vm.set_auto_gc(true)`，并用 `vm.persist(value)` 保留宿主还要使用的堆对象。显式 `collect(&roots)` 始终执行全量回收。详见[运行时文档](../RUNTIME.md#内存和回收协议)和[GC 测量记录](../experiments/gc/README.md)。
+寄存器 VM 默认开启自动增量 GC。直接创建 VM 并调用脚本即可。需要跨调用保留的堆值用 `vm.persist(value)?` 登记，释放句柄后 GC 才能回收它。返回给 Rust 的自有 String、Vec 等无需登记。
+
+短生命周期的一次性 VM 可以用 `vm.set_auto_gc(false)` 关闭自动回收。手动管理时，可在调用间用 `vm.runtime.collect_if_needed(&roots)` 按阈值回收，或用 `vm.runtime.collect(&roots)` 强制全量回收。详见[运行时文档](../RUNTIME.md#内存和回收协议)和[GC 测量记录](../experiments/gc/README.md)。
 
 ## 宿主授权与确定性
 

@@ -31,7 +31,7 @@ fn operands(op: &mut Op, mut read: impl FnMut(&mut Reg)) -> Option<&mut Reg> {
             read(s);
             None
         }
-        Yield(None) | Jump(_) | InvalidVariant => None,
+        Select(..) | Yield(None) | Jump(_) | InvalidVariant => None,
     }
 }
 
@@ -108,6 +108,10 @@ impl Expansion<'_> {
 }
 
 fn rewrite(types: &Registry, fs: &[Function], f: &Function, work: &mut usize) -> Option<Function> {
+    // This pass only relocates single-target jumps.
+    if f.code.iter().any(|i| matches!(i.op, Op::Select(..))) {
+        return None;
+    }
     let end = loop_ends(f);
     if !end.iter().any(|&p| p != 0) {
         return None;

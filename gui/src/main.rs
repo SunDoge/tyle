@@ -66,7 +66,6 @@ impl Application {
         let mut slots = vec![Slot::default(); count];
         let mut frames = [Frame::default(); 32];
         let mut vm = Vm::new(&module, &mut slots, &mut frames);
-        vm.set_auto_gc(true);
         let panel = Mounted::render(&module, &mut vm, config)?;
         let runtime = vm.runtime;
         Ok(Self {
@@ -100,7 +99,6 @@ impl Application {
             &mut self.frames,
             std::mem::take(&mut self.runtime),
         );
-        vm.set_auto_gc(true);
         let result = (|| {
             let next = self.panel.buttons[index]
                 .1

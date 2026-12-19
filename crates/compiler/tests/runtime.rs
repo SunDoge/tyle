@@ -258,6 +258,7 @@ fn page_accounting_and_compaction() {
 #[test]
 fn scheduled_gc_preserves_roots_and_rejects_stale_handles() {
     let mut rt = Runtime::default();
+    rt.heap.disable_incremental_gc();
     let root = rt.heap.text("root").unwrap();
     let old = rt.heap.text("temporary").unwrap();
     assert!(!rt.collect_if_needed(&[root]));

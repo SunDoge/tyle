@@ -14,6 +14,7 @@ fn arrays() -> (Registry, Type, Type) {
 fn a_late_parent_protects_an_earlier_window_and_duplicate_edges() {
     let (types, row, table) = arrays();
     let mut rt = Runtime::default();
+    rt.heap.disable_incremental_gc();
     let s = rt.heap.text("shared payload").unwrap();
     let r = rt.heap.array(&types, row, &[s, s]).unwrap();
     for _ in 0..600 {
@@ -315,4 +316,51 @@ fn reverse_registration_duplicates_and_dropped_roots_across_windows() {
     let _again = rt.heap.persist(values[300]).unwrap();
     rt.collect(&[]);
     assert_eq!(rt.heap.live(), 1);
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn timed_sweep_resumes_and_clears_skipped_marks_before_full_trace() {
+    let (types, row, _) = arrays();
+    let mut rt = Runtime::default();
+    rt.heap.set_gc_step_time(Some(std::time::Duration::ZERO));
+    for _ in 0..40 {
+        rt.heap.text("dead").unwrap();
+    }
+    let child = rt.heap.text("live").unwrap();
+    let parent = rt.heap.array(&types, row, &[child]).unwrap();
+    let pending = rt.heap.text("next").unwrap();
+    for _ in 0..60 {
+        rt.heap.text("dead").unwrap();
+    }
+    assert!(rt.collect_if_needed(&[parent]));
+    assert_eq!(rt.heap.live(), 71);
+    assert_eq!(rt.heap.as_str(pending), Ok("next"));
+    for _ in 0..16 {
+        rt.heap.text("dead").unwrap();
+    }
+    assert!(rt.collect_if_needed(&[parent]));
+    assert_eq!(rt.heap.as_str(pending), Err(Trap::InvalidHandle));
+    for _ in 0..16 {
+        rt.heap.text("dead").unwrap();
+    }
+    let last = rt.heap.text("last").unwrap();
+    rt.collect_if_needed(&[last, parent]);
+    rt.collect(&[parent]);
+    assert_eq!(rt.heap.live(), 2);
+    assert_eq!(rt.heap.as_str(child), Ok("live"));
+}
+
+#[test]
+fn large_numeric_buffers_need_no_edge_tracing() {
+    let mut types = Registry::new("big", 1);
+    let row = types.declare("Row").unwrap();
+    types.define(row, Kind::Array(Type::I64)).unwrap();
+    types.validate().unwrap();
+    let mut rt = Runtime::default();
+    let a = rt.heap.array(&types, row, &[Value::I64(0); 2048]).unwrap();
+    assert!(rt.collect_if_needed(&[]));
+    assert_eq!(rt.heap.incremental_steps(), 1);
+    assert_eq!(rt.heap.values(a), Err(Trap::InvalidHandle));
+    assert!(!rt.heap.compaction_pending());
 }

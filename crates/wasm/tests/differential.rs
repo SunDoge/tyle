@@ -300,7 +300,10 @@ fn deferred_callbacks_and_fuel_boundaries() {
     let mut slots = vec![Slot::default(); n];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::with_runtime(&m, &mut slots, &mut frames, rt);
+    // Wasmi has no in-call GC. Start each fuel comparison with both heaps clean.
     for fuel in 0..80 {
+        vm.runtime.collect(&[]);
+        wasm.runtime().collect(&[]);
         assert_eq!(
             vm.call("main", &[], fuel),
             wasm.call("main", &[], fuel),

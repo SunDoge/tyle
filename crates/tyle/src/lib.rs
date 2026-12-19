@@ -46,11 +46,11 @@ impl Module {
 
     /// Wrap a project module that has already passed bytecode verification.
     pub fn from_verified(module: vm::VerifiedModule) -> Self {
-        let functions = module.functions();
+        let count = module.function_count();
         let mut by_name = Vec::new();
-        if functions.len() > 16 {
-            by_name.extend(0..functions.len());
-            by_name.sort_unstable_by_key(|&i| &functions[i].name);
+        if count > 16 {
+            by_name.extend(0..count);
+            by_name.sort_unstable_by_key(|&i| module.signature(i).unwrap().0);
         }
         Self(Arc::new(Code {
             verified: module,
@@ -59,25 +59,24 @@ impl Module {
     }
 
     pub fn function<A: Arguments, R: Tyle>(&self, name: &str) -> Result<Callback<A, R>, Trap> {
-        let functions = self.functions();
+        let name_at = |i| self.signature(i).unwrap().0;
         let index = &self.0.by_name;
         let id = if index.is_empty() {
-            functions
-                .iter()
-                .position(|f| &*f.name == name)
+            (0..self.function_count())
+                .find(|&i| name_at(i) == name)
                 .ok_or(Trap::UnknownFunction)?
         } else {
             let pos = index
-                .binary_search_by(|&i| (*functions[i].name).cmp(name))
+                .binary_search_by(|&i| name_at(i).cmp(name))
                 .map_err(|_| Trap::UnknownFunction)?;
             index[pos]
         };
         if !self.registry().is_public(name) {
             return Err(Trap::PermissionDenied);
         }
-        let f = &self.functions()[id];
-        A::check(self.registry(), &f.regs[..f.params])?;
-        if f.result != R::ty(self.registry())? {
+        let (_, params, result) = self.signature(id).unwrap();
+        A::check(self.registry(), params)?;
+        if result != R::ty(self.registry())? {
             return Err(Trap::SignatureMismatch);
         }
         Ok(Callback {

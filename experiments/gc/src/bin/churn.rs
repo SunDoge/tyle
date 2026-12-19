@@ -60,8 +60,8 @@ fn run(mode: &str, retain: usize, rows: usize, text: &str, samples: &mut Samples
         objects: 1 << 19,
         ..Limits::default()
     });
-    if mode == "incremental" {
-        rt.heap.enable_incremental_gc();
+    if mode != "incremental" {
+        rt.heap.disable_incremental_gc();
     }
     let mut roots = vec![Value::Bool(false); retain];
     let adaptive = mode == "adaptive";
