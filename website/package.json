@@ -3,16 +3,22 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun src/build.js",
-    "dev": "bun src/server.js --dev",
+    "prepare-site": "bash ../web/build.sh && bun src/build.js",
+    "build": "bun run prepare-site && astro build",
+    "dev": "bun run prepare-site && astro dev",
     "preview": "bun src/server.js",
     "test": "bun src/test.js"
   },
   "dependencies": {
+    "@astrojs/markdown-remark": "^7.4.0",
+    "@astrojs/starlight": "^0.43.3",
+    "@astrojs/starlight-tailwind": "^5.0.0",
     "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@fontsource-variable/space-grotesk": "5.3.1",
-    "lucide-static": "1.31.0",
-    "marked": "18.1.1"
+    "@tailwindcss/vite": "^4.3.5",
+    "astro": "^7.5.2",
+    "tailwindcss": "^4.3.5",
+    "unist-util-visit": "^5.2.0"
   },
   "devDependencies": {
     "playwright": "1.66.0"

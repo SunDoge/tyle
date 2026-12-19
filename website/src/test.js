@@ -21,6 +21,15 @@ try {
     );
   await page.goto("/");
   await text("value", "45");
+  assert.equal(await page.inputValue("#fuel"), "100000000");
+  await page.fill("#source", "fn main()->i64{let mut sum=0; for i in 0..1000000 {sum=sum+i;} sum}");
+  await page.fill("#fuel", "1000000");
+  await page.click("#run");
+  await text("status", "T001");
+  await page.click("#fuel-reset");
+  await page.click("#run");
+  await text("value", "499999500000");
+  await page.fill("#fuel", "12345678");
   await page.click('[data-file="types.tyl"]');
   await page.click("#run");
   await text("value", "true");
@@ -32,12 +41,19 @@ try {
   await text("value", "true");
   await page.keyboard.press("Control+k");
   await page.fill("dialog input", "容器操作");
-  await page.locator("#matches a").first().waitFor();
+  await page.locator("#matches a").filter({ hasText: "容器操作" }).first().waitFor();
   await page.keyboard.press("Enter");
   await page.waitForURL("**/docs/language/#*");
   assert.equal(await page.locator(":target").innerText(), "容器操作");
   await page.goto("/playground/");
   await text("value", "45");
+  assert.equal(await page.inputValue("#fuel"), "12345678");
+  await page.fill("#fuel", "18446744073709551616");
+  await page.click("#run");
+  await text("status", "Invalid fuel");
+  await page.reload();
+  await text("value", "45");
+  assert.equal(await page.inputValue("#fuel"), "12345678");
   await page.fill("#fuel", "1");
   await page.click("#run");
   await text("status", "T001");
@@ -49,6 +65,8 @@ try {
     await page.locator("#source").evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)),
     "missing",
   );
+  await page.click("#fuel-reset");
+  assert.equal(await page.inputValue("#fuel"), "100000000");
   await page.setViewportSize({ width: 375, height: 780 });
   await page.click("#menu");
   await page.click('nav a[href="/docs/start/"]');
@@ -56,8 +74,9 @@ try {
   const pages = new Set([
     "/",
     "/playground/",
-    ...(await page.locator(".side a").evaluateAll((links) => links.map((a) => a.pathname))),
+    ...(await page.locator("nav.sidebar a").evaluateAll((links) => links.filter(a => a.origin === location.origin).map((a) => a.pathname))),
   ]);
+  assert.equal(pages.size, 21);
   const ids = new Map(),
     links = [];
   for (const path of pages) {

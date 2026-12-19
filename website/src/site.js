@@ -3,9 +3,22 @@ const dialog = $("dialog"),
   query = $("dialog input"),
   results = $("#matches");
 let index;
-function matches() {
+let request = 0;
+async function matches() {
+  const current = ++request;
   const term = query.value.trim().toLowerCase();
-  const items = index.filter(({ title, name }) => (title + " " + name).toLowerCase().includes(term));
+  if (!term) {
+    results.textContent = "输入关键词搜索文档";
+    return;
+  }
+  const hits = await index.search(term);
+  const pages = await Promise.all(hits.results.slice(0, 8).map(hit => hit.data()));
+  if (current !== request) return;
+  const items = pages.flatMap(page => page.sub_results.map(section => ({
+    title: page.meta.title,
+    name: section.title,
+    href: section.url,
+  }))).sort((a, b) => Number(b.name === term) - Number(a.name === term));
   results.replaceChildren(
     ...items.map(({ title, name, href }) => {
       const a = document.createElement("a"),
@@ -24,7 +37,7 @@ async function search() {
   dialog.showModal();
   query.select();
   try {
-    index ??= await (await fetch("/search.json")).json();
+    index ??= await import(/* @vite-ignore */ "/pagefind/pagefind.js");
     matches();
   } catch {
     results.textContent = "文档索引加载失败，请重新打开搜索。";
@@ -55,18 +68,10 @@ document.addEventListener(
   true,
 );
 $("#menu").onclick = () => {
-  const visible = $("nav").classList.toggle("open");
+  const visible = $("nav").getAttribute("aria-expanded") !== "true";
+  $("nav").setAttribute("aria-expanded", String(visible));
   $("#menu").setAttribute("aria-expanded", String(visible));
 };
-const side = $(".side");
-if (side) {
-  const screen = matchMedia("(max-width:800px)");
-  const sync = () => {
-    side.open = !screen.matches;
-  };
-  screen.onchange = sync;
-  sync();
-}
 const tabs = document.querySelectorAll("[data-file]");
 if (tabs.length) {
   const select = $("#sample");

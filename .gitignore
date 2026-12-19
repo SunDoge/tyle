@@ -3,3 +3,9 @@
 /.anvix/
 /website/node_modules/
 /website/dist/
+/website/.cloudflare/
+/website/.astro/
+/website/src/content/docs/docs/
+/website/public/playground/
+/website/public/sky.svg
+/website/public/*-LICENSE.txt

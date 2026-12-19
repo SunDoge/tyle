@@ -1,0 +1,42 @@
+---
+const { full = false } = Astro.props;
+const files = ["sum.tyl", "types.tyl", "build.tyl", "validation.tyl", "constants.tyl"];
+const overlay = "absolute inset-y-0 left-10 w-[calc(100%-2.5rem)] overflow-auto px-3 py-4 whitespace-pre outline-none";
+---
+<section class="overflow-hidden rounded-xl border border-white/15 bg-[#101422] font-mono text-[13px] shadow-2xl">
+  <div class="flex flex-wrap items-center gap-2 border-b border-white/10 bg-white/4 px-3 py-2 text-xs sm:gap-4 sm:text-sm">
+    <select disabled id="sample" aria-label="示例" hidden={!full} class="mr-auto bg-slate-900 p-2">
+      {files.map(file => <option>{file}</option>)}
+    </select>
+    {!full && <div class="mr-auto flex w-full justify-between gap-2 sm:w-auto sm:gap-5">
+      {files.slice(0,3).map(file => <button data-file={file} class="py-2 text-slate-400 aria-pressed:text-orange-300 hover:text-white">{file}</button>)}
+    </div>}
+    <div class:list={["flex items-center gap-2 max-sm:mr-auto", full && "max-sm:order-last max-sm:w-full"]}>
+      <label class="flex items-center gap-2 text-slate-300" title="每次运行的指令预算">Fuel
+        <input id="fuel" class="w-32 rounded border border-white/15 bg-slate-950/50 px-2 py-1.5 text-slate-100 focus:border-orange-300 focus:outline-none aria-invalid:border-red-400" inputmode="numeric" autocomplete="off" list="budgets" />
+      </label>
+      <datalist id="budgets"></datalist>
+      <button id="fuel-reset" class="text-slate-400 hover:text-orange-300" title="恢复默认 Fuel" aria-label="恢复默认 Fuel">默认</button>
+    </div>
+    <button id="reset" title="还原示例" aria-label="还原示例" class="text-lg">↺</button>
+    <button id="check" hidden={!full}>检查</button>
+    <button id="run" class="rounded-md bg-orange-400 px-3 py-2 font-bold text-slate-950 hover:bg-orange-300">▶ Run</button>
+  </div>
+  <div class="grid md:grid-cols-[2fr_1fr]">
+    <div class:list={["relative min-w-0 leading-6", full ? "h-[52vh]" : "h-76"]}>
+      <pre id="lines" aria-hidden="true" class="h-full w-10 overflow-hidden py-4 text-right text-slate-500"></pre>
+      <pre id="paint" aria-hidden="true" class:list={[overlay,"pointer-events-none [&_.kw]:text-violet-300 [&_.str]:text-teal-300 [&_.comment]:text-slate-500 [&_.fn]:text-sky-300 [&_.ty]:text-amber-300 [&_.num]:text-orange-300"]}></pre>
+      <textarea id="source" class:list={[overlay,"resize-none text-transparent caret-white"]} readonly spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" aria-label="Tyle 源码"></textarea>
+    </div>
+    <aside aria-live="polite" class="min-w-0 border-t border-white/10 bg-black/20 p-5 md:border-t-0 md:border-l [&.error_pre]:text-red-300">
+      <div class="flex justify-between text-slate-400">输出 <small id="time"></small></div>
+      <pre id="value" class="my-3 max-h-60 overflow-auto text-lg whitespace-pre-wrap text-emerald-300 wrap-anywhere"></pre>
+      <span id="status" class="text-slate-400"></span>
+      <button id="jump" hidden class="text-orange-300 underline"></button>
+    </aside>
+  </div>
+  <div class="flex justify-between border-t border-white/10 p-3 text-xs text-slate-400">
+    <span id="state" class="[&.ready]:text-emerald-300">Loading WebAssembly</span><span id="position"></span><span class="hidden sm:inline">Ctrl / ⌘ + Enter 运行</span>
+  </div>
+</section>
+<script is:inline type="module" src="/playground/app.js"></script>

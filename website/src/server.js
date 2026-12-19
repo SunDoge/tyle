@@ -1,6 +1,4 @@
-import { watch } from "node:fs";
 import { resolve, sep } from "node:path";
-import { build, compileWeb } from "./build.js";
 
 export function serve(port) {
   const root = resolve("dist");
@@ -29,35 +27,5 @@ export function serve(port) {
   });
 }
 if (import.meta.main) {
-  if (process.argv.includes("--dev")) {
-    await compileWeb();
-    build();
-    let timer;
-    for (const dir of [
-      "src",
-      ".",
-      "../docs",
-      "..",
-      "../experiments/plico",
-      "../web",
-      "../web/playground",
-      "../examples",
-      "../gui",
-      "../crates/ffi",
-    ]) {
-      watch(dir, (_, name) => {
-        if (!name?.match(/\.(js|css|md|html|tyl)$/)) return;
-        clearTimeout(timer);
-        timer = setTimeout(async () => {
-          try {
-            if (dir === "../web/playground" || dir === "../examples") await compileWeb();
-            build();
-          } catch (e) {
-            console.error(e);
-          }
-        }, 150);
-      });
-    }
-  }
   console.log("Tyle website", serve(Number(process.env.PORT || 4321)).url.href);
 }

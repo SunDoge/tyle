@@ -1,0 +1,39 @@
+---
+import Layout from "../Layout.astro";
+import Editor from "../Editor.astro";
+import { readFileSync } from "node:fs";
+const version = readFileSync("../Cargo.toml", "utf8").match(/^version = "([^"]+)"/m)[1];
+const guides = [
+  ["语言导览", "从类型值、模式匹配到错误传播。", "tour"],
+  ["Rust 互操作", "绑定宿主函数、结构体和异步任务。", "bindings"],
+  ["运行时与安全", "配置内存、指令预算和宿主权限。", "runtime"],
+];
+---
+<Layout title="嵌入式脚本语言">
+  <main>
+    <section class="relative isolate overflow-hidden">
+      <img src="/sky.svg" alt="" class="absolute inset-0 -z-10 size-full object-cover object-[68%_center] max-sm:opacity-50" />
+      <div class="mx-auto max-w-6xl px-5 pt-16 pb-24">
+        <div class="flex items-center gap-4">
+          <h1 class="text-7xl font-bold tracking-tight sm:text-8xl">Tyle</h1>
+          <a href="/docs/release/" class="rounded-full border border-orange-300/40 px-3 py-1 font-mono text-xs text-orange-200">v{version}</a>
+        </div>
+        <h2 class="my-5 text-xl font-semibold sm:text-3xl">静态强类型的嵌入式脚本语言</h2>
+        <p class="leading-7 text-slate-200">用 Rust 实现，为应用扩展、界面脚本和配置规则而设计。<br/>宿主掌控权限、内存与执行预算。</p>
+        <div class="mt-7 flex gap-3 text-sm font-semibold">
+          <a class="rounded-lg bg-orange-400 px-5 py-3 text-slate-950 hover:bg-orange-300" href="/docs/start/">快速开始 →</a>
+          <a class="rounded-lg border border-white/30 bg-slate-950/50 px-5 py-3 hover:bg-slate-800" href="/playground/">在线体验</a>
+        </div>
+      </div>
+    </section>
+    <div class="relative mx-auto -mt-10 max-w-6xl px-5">
+      <Editor />
+      <section class="mt-12 grid gap-7 sm:grid-cols-3">
+        {guides.map(([title, desc, slug]) => <a href={"/docs/"+slug+"/"} class="group">
+          <h3 class="mb-2 text-lg font-semibold group-hover:text-orange-300">{title} <span class="text-orange-400">↗</span></h3>
+          <p class="text-sm text-slate-400">{desc}</p>
+        </a>)}
+      </section>
+    </div>
+  </main>
+</Layout>

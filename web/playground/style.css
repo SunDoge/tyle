@@ -110,7 +110,7 @@ select {
     padding: 0 10px;
 }
 input {
-    width: 111px;
+    width: 144px;
 }
 section {
     background: #151c2d;
@@ -287,8 +287,9 @@ footer {
         font-size: 13px;
     }
     input {
-        width: 82px;
+        width: 124px;
     }
+    #fuel-reset,
     #run,
     #check {
         order: 4;
