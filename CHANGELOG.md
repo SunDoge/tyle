@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/SunDoge/tyle/compare/v0.1.0...v0.2.0) - 2026-12-19
+
+### Added
+
+- [**breaking**] streamline Rust bindings and add typed components and fixed arrays
+- *(lsp)* complete SDK exports, variants and builders
+- *(lsp)* load packages and resolve imported symbols
+- *(modules)* [**breaking**] use import for package declarations
+- *(modules)* [**breaking**] use string specifiers for module imports
+- *(vm)* expose an opt-in profiler for calls and heap growth
+- *(lsp)* support file-specific host declarations
+- *(plico)* cache reactive rows and benchmark styled panels with async HTTP
+- *(plico)* add component-local signals, lifecycle hooks and incremental bindings
+- *(language)* [**breaking**] unify defaults and support inferred structs and derived equality
+- *(bindings)* pass Rust trait objects directly to typed script calls
+- *(signals)* implement reactive state in Tyle with generic cells
+- *(compiler)* support host preludes in loader-based projects
+- *(bindings)* let hosts bound mapped array output
+- *(bindings)* map VM arrays into host values with borrowed fields
+- *(bindings)* expose checked test discovery to embedding hosts
+- *(compiler)* support named field shorthand and struct updates
+
+### Fixed
+
+- *(vm)* expose pending compaction for host maintenance between frames
+- *(profiler)* measure coroutine execution slices
+
+### Other
+
+- license Tyle and its distributions under Apache-2.0
+- *(tyle)* [**breaking**] index large modules and reuse typed VM sessions
+- *(signals)* specialize cell and closure operations and reuse stable dependencies
+- *(bindings)* reuse checked schemas during array conversion
+- *(bindings)* decode aggregate fields in one pass
+- *(bindings)* validate array element schemas once before decoding
+- *(vm)* add opt-in incremental heap reclamation and size-class reuse
+- *(compiler)* use expect_err for invalid module imports
+- *(vm)* reuse bytecode literals between collections
+- *(vm)* reuse empty array storage between collections
+- *(compiler)* reuse imported source syntax across compilations
+- *(vm)* grow paged heap arenas geometrically within limits
+- *(vm)* collect iterator results in linear time
+- *(vm)* reuse payloads directly and streamline validated array allocation
+- *(vm)* trace typed stack roots, adapt sweep budgets and share heap indices
+- *(vm)* reduce peak heap usage and track fixed partition pressure
+- *(vm)* specialize verified small array construction
+- *(vm)* bound inline import scratch to the value width
+- *(workspace)* move Rust workspace members into crates/
+
 ## [0.1.0](https://github.com/SunDoge/tyle/releases/tag/v0.1.0) - 2026-12-17
 
 ### Other
