@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 type Signatures<'a> = BTreeMap<&'a str, (usize, &'a Decl<'a>)>;
 #[derive(Clone, Copy)]
 struct Binding {
+    declaration: Span,
     handle: Option<Annotation>,
     reg: Reg,
     mutable: bool,
@@ -379,6 +380,7 @@ impl<'a> Builder<'a> {
             .insert(
                 t.text,
                 Binding {
+                    declaration: t.span,
                     handle: None,
                     reg,
                     mutable,
@@ -389,7 +391,24 @@ impl<'a> Builder<'a> {
         {
             return Err(duplicate(t));
         }
+        self.record_local(t.span, t.span, reg);
         Ok(())
+    }
+    // One source position can have several generic instantiations. Do not
+    // advertise a concrete type when they disagree.
+    fn record_local(&self, usage: Span, declaration: Span, reg: Reg) {
+        if let Some(locals) = &self.generics.locals {
+            let value = Some((declaration, self.regs[reg]));
+            locals
+                .borrow_mut()
+                .entry(usage.start)
+                .and_modify(|old| {
+                    if *old != value {
+                        *old = None
+                    }
+                })
+                .or_insert(value);
+        }
     }
     fn lookup(&self, name: &str) -> Option<Binding> {
         self.scopes.iter().rev().find_map(|s| s.get(name).copied())
@@ -624,6 +643,7 @@ impl<'a> Builder<'a> {
                         unknown(n, s)
                     }
                 })?;
+                self.record_local(s, binding.declaration, binding.reg);
                 if binding.handle.is_some() {
                     return Err(diag("E259", "task handles can only be used in select", s));
                 }
@@ -1010,8 +1030,13 @@ impl<'a> Builder<'a> {
                 }
                 Assign(t, e) => {
                     let binding = self.lookup(t.text).ok_or_else(|| unknown(t.text, t.span))?;
+                    self.record_local(t.span, binding.declaration, binding.reg);
                     if !binding.mutable {
-                        return Err(diag("E206", "immutable binding", t.span));
+                        return Err(diag(
+                            "E206",
+                            "immutable binding; use `let mut` for a writable local",
+                            t.span,
+                        ));
                     }
                     let a = self.annotated(e, self.annotation(binding.reg))?;
                     self.emit(Op::Move(binding.reg, a), s);

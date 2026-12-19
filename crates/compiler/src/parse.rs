@@ -280,7 +280,7 @@ pub fn source_spans(src: &str) -> Result<Vec<Span>> {
     }
     let arena = bumpalo::Bump::new();
     let mut tokens = vec![];
-    scan(src, 0, Some(&arena), 0, &mut tokens, true)?;
+    scan(src, 0, Some(&arena), 0, &mut tokens, true, None)?;
     Ok(tokens.into_iter().map(|t| t.span).collect())
 }
 fn lex(src: &str) -> Result<Vec<Token<'_>>> {
@@ -294,7 +294,11 @@ fn source_tokens<'a>(
     target: Target,
 ) -> Result<Vec<Token<'a>>> {
     let mut tokens = tokenize(src, Some(arena))?;
-    for t in &mut tokens {
+    normalize_widths(&mut tokens, arena, target);
+    Ok(tokens)
+}
+fn normalize_widths<'a>(tokens: &mut [Token<'a>], arena: &'a bumpalo::Bump, target: Target) {
+    for t in tokens {
         let name = t.text;
         let numeric = name.as_bytes().first().is_some_and(u8::is_ascii_digit);
         let suffix = if numeric {
@@ -317,11 +321,10 @@ fn source_tokens<'a>(
             ty.name()
         };
     }
-    Ok(tokens)
 }
 fn tokenize<'a>(src: &'a str, arena: Option<&'a bumpalo::Bump>) -> Result<Vec<Token<'a>>> {
     let mut tokens = Vec::new();
-    let pos = scan(src, 0, arena, 0, &mut tokens, false)?;
+    let pos = scan(src, 0, arena, 0, &mut tokens, false, None)?;
     tokens.push(Token::new(
         "",
         Span {
@@ -338,6 +341,7 @@ fn scan<'a>(
     depth: usize,
     tokens: &mut Vec<Token<'a>>,
     raw: bool,
+    mut checkpoints: Option<&mut Vec<(usize, usize)>>,
 ) -> Result<usize> {
     let b = src.as_bytes();
     let mut braces = 0usize;
@@ -455,6 +459,13 @@ fn scan<'a>(
             return Err(limit(span));
         }
         tokens.push(Token::new(&src[start..pos], span));
+        // Only the outer scanner may checkpoint. A semicolon inside an
+        // interpolation cannot be resumed without its enclosing string.
+        if matches!(c, b';' | b'}')
+            && let Some(points) = &mut checkpoints
+        {
+            points.push((pos, tokens.len()));
+        }
     }
     Ok(pos)
 }
@@ -470,11 +481,13 @@ struct Parser<'a> {
     in_pattern: bool,
     types: Registry,
 }
+pub(crate) type Locals = std::collections::BTreeMap<usize, Option<(Span, Type)>>;
 pub struct Checked<'a> {
     pub state: Option<Type>,
     pub functions: Vec<Decl<'a>>,
     pub types: Registry,
     pub ir: Box<[Function]>,
+    pub locals: Option<Locals>,
 }
 pub fn module<'a>(
     src: &'a str,
@@ -483,7 +496,13 @@ pub fn module<'a>(
     target: Target,
     extensions: Option<&extension::Compiler>,
 ) -> Result<Checked<'a>> {
-    expand::expand(source_tokens(src, arena, target)?, types, arena, extensions)
+    expand::expand(
+        source_tokens(src, arena, target)?,
+        types,
+        arena,
+        extensions,
+        false,
+    )
 }
 fn parse_tokens<'a>(
     tokens: Vec<Token<'a>>,

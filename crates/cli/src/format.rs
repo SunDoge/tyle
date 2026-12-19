@@ -2,7 +2,7 @@
 use std::{
     ffi::OsString,
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -277,18 +277,52 @@ fn update(path: &Path, check: bool) -> Result<bool, String> {
     }
     Ok(true)
 }
+fn stdin(check: bool) -> Result<bool, String> {
+    let mut source = String::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_string(&mut source)
+        .map_err(|e| e.to_string())?;
+    let formatted = format(&source)?;
+    if check {
+        return Ok(formatted == source);
+    }
+    std::io::stdout()
+        .lock()
+        .write_all(formatted.as_bytes())
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut check = false;
     let mut paths = Vec::<PathBuf>::new();
     for arg in args {
         if arg == "--check" && !check {
             check = true
+        } else if arg == "-" {
+            paths.push(arg.into())
         } else if arg.to_string_lossy().starts_with('-') {
             eprintln!("E400 usage: tyle fmt [--check] [PATH ...]");
             return ExitCode::from(3);
         } else {
             paths.push(arg.into())
         }
+    }
+    if paths.iter().any(|p| p == Path::new("-")) {
+        if paths.len() != 1 {
+            eprintln!("E400 stdin cannot be combined with file paths");
+            return ExitCode::from(3);
+        }
+        return match stdin(check) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(e) => {
+                eprintln!("stdin: E404 {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if paths.is_empty() {
         paths.push(".".into())

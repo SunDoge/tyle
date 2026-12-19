@@ -200,6 +200,11 @@ impl Host {
         self.types.add::<T>();
         self
     }
+    /// Register an explicit group of imports with their individual fuel costs.
+    pub fn exports(self, bindings: impl IntoIterator<Item = Binding>) -> Self {
+        bindings.into_iter().fold(self, Self::export)
+    }
+
     /// Include an existing #[tyle::export] function via name::binding(cost).
     pub fn export(mut self, binding: Binding) -> Self {
         (binding.types)(&mut self.types);

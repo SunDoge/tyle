@@ -28,6 +28,8 @@ pub struct Project {
 /// Public names and file-local module bindings from the most recent analysis.
 #[derive(Default)]
 pub struct ProjectIndex {
+    locals: Locals,
+    names: BTreeMap<Type, String>,
     exports: BTreeMap<String, Vec<(String, Span)>>,
     aliases: BTreeMap<String, BTreeMap<String, String>>,
     prelude: Option<String>,
@@ -252,7 +254,8 @@ impl Project {
         self.index.as_ref()
     }
 
-    /// Keep a bounded, in-memory cache of the syntax of imported source files.
+    /// Cache imported syntax, entry siblings when indexed, and the last
+    /// standalone file's normalized token prefix within fixed size limits.
     /// Every compilation still resolves imports and checks their types.
     pub fn with_syntax_cache() -> Self {
         Self {
@@ -261,7 +264,13 @@ impl Project {
         }
     }
 
-    /// Number of imported source files reused during the last compilation.
+    /// Number of standalone tokens reused in the most recent compile_file.
+    pub fn reused_tokens(&self) -> usize {
+        self.syntax_cache
+            .as_ref()
+            .map_or(0, |cache| cache.prefix.reused)
+    }
+    /// Number of complete files reused during the last project compilation.
     pub fn syntax_cache_hits(&self) -> usize {
         self.syntax_cache.as_ref().map_or(0, |cache| cache.hits)
     }
@@ -275,6 +284,7 @@ impl Project {
         }
         if let Some(cache) = &mut self.syntax_cache {
             cache.hits = 0;
+            cache.prefix.reused = 0;
         }
     }
 
@@ -294,13 +304,45 @@ impl Project {
             },
         ))
     }
+    /// Resolve a local identifier at its first byte to a declaration and
+    /// inferred type. Offsets are file-relative. Use None for compile_file.
+    pub fn local_at(&self, path: Option<&str>, byte: usize) -> Option<(Span, &str)> {
+        let index = self.index.as_ref()?;
+        let base = match path {
+            Some(path) => {
+                self.files
+                    .iter()
+                    .find(|f| f.path == path && byte < f.bytes.len())?
+                    .start
+            }
+            None if self.files.is_empty() => 0,
+            None => return None,
+        };
+        let (span, ty) = (*index.locals.get(&base.checked_add(byte)?)?)?;
+        let local = Span {
+            start: span.start.checked_sub(base)?,
+            end: span.end.checked_sub(base)?,
+        };
+        Some((local, index.names.get(&ty)?))
+    }
     pub fn tests(&self) -> &[(String, Span)] {
         &self.tests
     }
     pub fn compile_file(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedModule> {
         self.reset();
         let arena = Bump::new();
-        let checked = crate::parse_file(bytes, &arena, Registry::default(), self.target)?;
+        let source = crate::source_text(bytes)?;
+        let tokens = match &mut self.syntax_cache {
+            Some(cache) => cache.prefix.lex(source, &arena, self.target)?,
+            None => source_tokens(source, &arena, self.target)?,
+        };
+        let checked = expand::expand(
+            tokens,
+            Registry::default(),
+            &arena,
+            None,
+            self.index.is_some(),
+        )?;
         self.finish(checked, require_main, None)
     }
     pub fn compile(
@@ -374,6 +416,18 @@ impl Project {
         require_main: bool,
         entry: Option<&str>,
     ) -> Result<VerifiedModule> {
+        if let (Some(index), Some(locals)) = (&mut self.index, checked.locals.as_ref()) {
+            for &(_, ty) in locals.values().flatten() {
+                index
+                    .names
+                    .entry(ty)
+                    .or_insert_with(|| checked.types.name(ty).to_owned());
+            }
+        }
+        let mut checked = checked;
+        if let Some(index) = &mut self.index {
+            index.locals = checked.locals.take().unwrap_or_default();
+        }
         let tests = checked
             .functions
             .iter()
@@ -445,7 +499,7 @@ impl<'a> Graph<'a> {
                 package: id.into(),
             });
             let file = project.files.last().unwrap();
-            let cache = if id == self.entry {
+            let cache = if id == self.entry && project.index.is_none() {
                 None
             } else {
                 project.syntax_cache.as_mut()
@@ -682,7 +736,15 @@ impl<'a> Graph<'a> {
         } = self.qualify(project, entry, prelude)?;
         stage::evaluate(&mut all, arena)?;
         let eof = Token::new("", Span::default());
-        let checked = expand::expand_groups(all, types, arena, eof, false, reserved)?;
+        let checked = expand::expand_groups(
+            all,
+            types,
+            arena,
+            eof,
+            false,
+            reserved,
+            project.index.is_some(),
+        )?;
         access.check(project, &checked)?;
         Ok(checked)
     }

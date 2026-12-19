@@ -543,6 +543,7 @@ pub(super) fn expand<'a>(
     mut types: Registry,
     arena: &'a Bump,
     extensions: Option<&extension::Compiler>,
+    indexed: bool,
 ) -> Result<Checked<'a>> {
     let eof = tokens.pop().unwrap();
     let tokens = explicit_results(tokens)?;
@@ -561,7 +562,7 @@ pub(super) fn expand<'a>(
         }
     }
     stage::evaluate(&mut all, arena)?;
-    expand_groups(all, types, arena, eof, false, reserved)
+    expand_groups(all, types, arena, eof, false, reserved, indexed)
 }
 pub(super) fn expand_groups<'a>(
     all: Vec<Tokens<'a>>,
@@ -570,8 +571,10 @@ pub(super) fn expand_groups<'a>(
     eof: Token<'a>,
     stage: bool,
     reserved: BTreeSet<String>,
+    indexed: bool,
 ) -> Result<Checked<'a>> {
     let generics = lower::generic::Generics {
+        locals: indexed.then(Default::default),
         lengths: stage::array_lengths(&all, arena)?,
         reserved,
         ..Default::default()
@@ -846,6 +849,9 @@ pub(super) fn expand_prepared<'a>(
             return Err(limit(eof.span));
         }
         functions.sort_by_key(|d| d.callback.is_some());
+        if let Some(map) = &mut generics.locals {
+            map.get_mut().clear();
+        }
         let result = lower::module(
             &functions, &constants, &mut types, stage, &generics, &mut work,
         );
@@ -855,6 +861,7 @@ pub(super) fn expand_prepared<'a>(
                 functions,
                 types,
                 ir: result?,
+                locals: generics.locals.map(std::cell::RefCell::into_inner),
             });
         };
         let span = request.span;

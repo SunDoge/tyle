@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 #[derive(Default)]
 pub(crate) struct Generics<'a> {
+    pub locals: Option<std::cell::RefCell<Locals>>,
     pub fields: BTreeMap<(Type, usize, usize), Expr<'a>>,
     pub method_defaults: Vec<BTreeMap<usize, (Annotation, Expr<'a>)>>,
     pub equality: BTreeMap<Type, Span>,

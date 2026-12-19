@@ -141,11 +141,12 @@ impl Loader for Overlay<'_> {
 }
 
 pub(super) fn analyze(
+    project: &mut Project,
     cwd: &Path,
     root: &Path,
     host: Option<&HostPrelude>,
     docs: &BTreeMap<String, (i64, String)>,
-) -> Result<(Project, Option<Diagnostic>), String> {
+) -> Result<Option<Diagnostic>, String> {
     let packages = match host {
         Some(_) => Packages::local(root),
         None => Packages::open(root)?,
@@ -162,17 +163,15 @@ pub(super) fn analyze(
             .collect(),
         host: host.map(|host| (host, root.join(&host.entry))),
     };
-    let mut project = Project::default();
-    project.enable_index();
     let checked = if host.is_some() {
         project.compile_with_prelude(&entry, &mut overlay, false, SDK)
     } else {
         project.compile(&entry, &mut overlay, false)
     };
-    Ok((project, checked.err()))
+    Ok(checked.err())
 }
 
-fn offset(text: &str, position: &Json) -> Option<usize> {
+pub(super) fn offset(text: &str, position: &Json) -> Option<usize> {
     let line = usize::try_from(position["line"].as_u64()?).ok()?;
     let column = usize::try_from(position["character"].as_u64()?).ok()?;
     let mut base = 0;
@@ -201,7 +200,10 @@ fn identifier(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphanumeric()
 }
 
-pub(super) fn context<'a>(text: &'a str, position: &Json) -> Option<(Scope<'a>, &'a str, &'a str)> {
+pub(super) fn context<'a>(
+    text: &'a str,
+    position: &Json,
+) -> Option<(Scope<'a>, usize, &'a str, &'a str)> {
     let offset = offset(text, position)?;
     let head = &text[..offset];
     let start = head.trim_end_matches(identifier).len();
@@ -219,7 +221,12 @@ pub(super) fn context<'a>(text: &'a str, position: &Json) -> Option<(Scope<'a>, 
     let width = text[offset..]
         .find(|ch| !identifier(ch))
         .unwrap_or(text.len() - offset);
-    Some((scope, &text[start..offset], &text[start..offset + width]))
+    Some((
+        scope,
+        start,
+        &text[start..offset],
+        &text[start..offset + width],
+    ))
 }
 
 fn constructor(receiver: &str) -> Option<Scope<'_>> {

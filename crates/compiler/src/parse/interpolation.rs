@@ -63,7 +63,7 @@ pub(super) fn string<'a>(
                 fragment(arena, src, piece, pos, tokens);
                 let mark = tokens.len();
                 tokens.extend([Token::new("fmt#display", span), Token::new("(", span)]);
-                pos = scan(src, pos + 2, Some(arena), depth + 1, tokens, false)?;
+                pos = scan(src, pos + 2, Some(arena), depth + 1, tokens, false, None)?;
                 if mark + 2 == tokens.len() {
                     return Err(syntax(span));
                 }

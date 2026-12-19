@@ -50,7 +50,7 @@ cargo run -q -p tyle-cli --features wasm -- run --wasm examples/build.tyl
 | `tyle check [--json] PATH` | 允许无 main 的库模块。成功静默退出 |
 | `tyle run [--fuel N] [--wasm] PATH` | 零参数 main，默认 1,000,000 fuel。仅构建时启用 wasm 功能才接受 --wasm |
 | `tyle test [--fuel N] [PATH]` | 逐项执行入口包的测试 |
-| `tyle fmt [--check] [PATH ...]`、`tyle lsp` | 格式化与编辑器服务 |
+| `tyle fmt [--check] [PATH ... \| -]`、`tyle lsp` | 格式化与编辑器服务 |
 | 退出 0 / 1 | 成功 / 输入 E001–E003、解析 E1xx、语义 E2xx、验证或后端 E3xx 出错 |
 | 退出 2 / 3 | 运行失败 / 参数错误 E400 |
 

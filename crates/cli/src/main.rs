@@ -136,7 +136,7 @@ Usage:
   tyle check [--json] FILE_OR_PROJECT
   tyle run [--fuel N] [--profile]{backend} FILE_OR_PROJECT
   tyle test [--fuel N] [--profile] [FILE_OR_PROJECT]
-  tyle fmt [--check] [PATH ...]
+  tyle fmt [--check] [PATH ... | -]
   tyle lsp
   tyle init MODULE
   tyle add ALIAS --git URL (--tag TAG | --rev SHA) [--package PATH]
@@ -146,7 +146,7 @@ Usage:
 
 run requires main(). test runs #[test] functions. Default fuel: 1000000.
 --profile reports VM statistics as JSON on stderr on the native backend.
-fmt writes files unless --check is set. lsp uses stdin and stdout."
+fmt writes files unless --check is set. Use - for stdin/stdout. lsp uses stdin and stdout."
     );
 }
 fn main() -> ExitCode {

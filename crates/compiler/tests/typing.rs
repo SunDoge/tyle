@@ -154,3 +154,25 @@ fn bounded_inference_and_no_dynamic_schema_escape() {
         "E225"
     );
 }
+
+#[test]
+fn binding_errors_identify_the_input() {
+    for (source, needle) in [
+        (
+            "fn f(size:i64){} fn main(){f(false);}",
+            "argument `size`: expected i64, found bool",
+        ),
+        (
+            "struct Boxed{flag:bool} fn f(n:i64)->Boxed{.{flag:n}}",
+            "field `flag`: expected bool, found i64",
+        ),
+        (
+            "fn f(size:i64){} fn main(){f(siz:1);}",
+            "Available names: size",
+        ),
+        ("fn f(){let a=1;a=2;}", "let mut"),
+    ] {
+        let error = compile(source.as_bytes()).unwrap_err();
+        assert!(error.message.contains(needle), "{error}");
+    }
+}

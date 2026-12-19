@@ -181,3 +181,34 @@ fn native_profile_keeps_program_output_and_reports_heap_growth() {
     assert!(profile["heap_growths"].as_u64().unwrap() > 0);
     assert!(profile["heap_growth_ns"].as_u64().unwrap() > 0);
 }
+
+#[test]
+fn format_stdin_is_bounded_and_check_is_silent() {
+    use std::{io::Write, process::Stdio};
+    let run = |args: &[&str], src: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tyle"))
+            .arg("fmt")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(src).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let src = b"fn main()->i64{1}";
+    let formatted = run(&["-"], src);
+    assert_eq!(formatted.stdout, b"fn main() -> i64 {\n    1\n}\n");
+    let check = run(&["--check", "-"], src);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(check.stdout.is_empty());
+    assert!(run(&["--check", "-"], &formatted.stdout).status.success());
+    assert_eq!(run(&["-", "foo.tyl"], b"").status.code(), Some(3));
+    assert!(!run(&["-"], &[255]).status.success());
+    assert!(
+        !run(&["-"], &vec![b' '; tyle_compiler::MAX_BYTES + 1])
+            .status
+            .success()
+    );
+}

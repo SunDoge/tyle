@@ -42,6 +42,23 @@ let title: String = app.call("title", ())?;
 - Script 共享已验证模块。每次 call 或 call_async 使用独立的堆、栈及绑定闭包副本，返回自有值。默认分配 64 帧，可通过 `.stack_depth(32)` 调整。跨调用共享状态可捕获 Arc。通过 `script.module().function` 可提前取得函数句柄。
 - 需要指定分配器、长期持有脚本对象或自行调度时使用下方 Module 与 Vm 接口。
 
+### 批量注册 Rust 导入
+
+`Host::exports` 接受产生 `Binding` 的迭代器。`tyle::exports!` 可将多个已标记的函数组合成数组。每个导入分别声明 fuel 成本，类型按函数签名收集。
+
+```rust
+#[tyle::export]
+fn width(text: &str) -> i64 { text.chars().count() as i64 }
+
+#[tyle::export]
+async fn version() -> String { "0.2".into() }
+
+let mut app = tyle::Host::new()
+    .exports(tyle::exports![width => 8, version => 20])
+    .load(r#"pub fn size() -> i64 { width("Tyle") }"#)?;
+assert_eq!(app.call::<i64>("size", ())?, 4);
+```
+
 [网络面板](experiments/plico/updates.rs)使用的异步注册方式如下。宿主保留客户端和授权地址，脚本只调用 fetch_feed。
 
 ```rust

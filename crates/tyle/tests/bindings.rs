@@ -1062,3 +1062,19 @@ fn async_workspace_defaults() {
         Poll::Ready(Ok("ready".into()))
     );
 }
+
+#[test]
+fn grouped_exports_register_types_and_keep_individual_costs() {
+    let host = |cost| {
+        tyle::Host::new()
+            .exports(tyle::exports![process => 5, self::lengths => cost, fetch => 7,])
+            .fuel(100)
+            .load(r#"pub fn measure()->i64{ lengths("hi", b"abc") }"#)
+            .unwrap()
+    };
+    assert_eq!(host(1).call::<i64>("measure", ()).unwrap(), 5);
+    assert_eq!(
+        host(500).call::<i64>("measure", ()).unwrap_err().trap,
+        Trap::OutOfFuel
+    );
+}

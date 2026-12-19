@@ -1,4 +1,5 @@
-//! Full-sync stdio server with in-memory overlays for read-only project loading.
+//! Incremental stdio server with in-memory overlays for read-only project loading.
+mod editor;
 mod project;
 use serde_json::{Value as Json, json};
 use std::{
@@ -139,8 +140,16 @@ fn preludes(value: &Json) -> Result<BTreeMap<String, String>, String> {
     Ok(entries)
 }
 
+#[derive(PartialEq)]
+enum AnalysisKey {
+    Package(PathBuf, bool),
+    Buffer(String),
+}
+
 #[derive(Default)]
 struct Server {
+    project: tyle_compiler::Project,
+    analyzed: Option<AnalysisKey>,
     preludes: BTreeMap<String, String>,
     docs: BTreeMap<String, (i64, String)>,
     cwd: PathBuf,
@@ -157,22 +166,35 @@ impl Server {
     }
 
     fn analyze(
-        &self,
+        &mut self,
         root: &Path,
         host: bool,
-    ) -> Result<(tyle_compiler::Project, Option<tyle_compiler::Diagnostic>), String> {
-        project::analyze(
+    ) -> Result<Option<tyle_compiler::Diagnostic>, String> {
+        self.analyzed = None;
+        let diagnostic = project::analyze(
+            &mut self.project,
             &self.cwd,
             root,
             self.host.as_ref().filter(|_| host),
             &self.docs,
-        )
+        )?;
+        self.analyzed = Some(AnalysisKey::Package(root.to_owned(), host));
+        Ok(diagnostic)
+    }
+
+    fn standalone(&mut self, uri: &str) -> Option<tyle_compiler::Diagnostic> {
+        let text = &self.docs.get(uri)?.1;
+        let prefix = editor::prefix(&self.preludes, uri);
+        let source = format!("{prefix}{text}");
+        let error = self.project.compile_file(source.as_bytes(), false).err();
+        self.analyzed = Some(AnalysisKey::Buffer(uri.into()));
+        error
     }
 
     fn diagnostics(&mut self, root: PathBuf, host: bool, uri: &str) -> Vec<Json> {
         let failure = match self.analyze(&root, host) {
-            Ok((project, Some(diagnostic))) => {
-                let location = project::location(&project, diagnostic.span);
+            Ok(Some(diagnostic)) => {
+                let location = project::location(&self.project, diagnostic.span);
                 let target = location
                     .as_ref()
                     .and_then(|loc| loc["uri"].as_str())
@@ -184,7 +206,7 @@ impl Server {
                     json!({"range":range,"severity":1,"source":"tyle","code":diagnostic.code,"message":diagnostic.message}),
                 ))
             }
-            Ok((_, None)) => None,
+            Ok(None) => None,
             Err(message) => Some((
                 uri.to_owned(),
                 json!({"range":range("",0,0),"severity":1,"source":"tyle","code":"E401","message":message}),
@@ -208,39 +230,87 @@ impl Server {
         vec![]
     }
 
-    fn symbol(&self, uri: &str, position: &Json, complete: bool) -> Json {
+    fn symbol(&mut self, uri: &str, position: &Json, method: &str) -> Json {
+        let complete = method == "textDocument/completion";
+        let hover = method == "textDocument/hover";
         let empty = if complete { json!([]) } else { Json::Null };
-        let Some((_, text)) = self.docs.get(uri) else {
+        if !self.docs.contains_key(uri) {
+            return empty;
+        }
+        let entry = self.entrypoint(uri);
+        let (file, shift) = if let Some((root, host)) = entry {
+            let Some(path) = project::path(&self.cwd, uri) else {
+                return empty;
+            };
+            if self.analyzed != Some(AnalysisKey::Package(root.clone(), host))
+                && self.analyze(&root, host).is_err()
+            {
+                return empty;
+            }
+            (Some(path), 0)
+        } else {
+            if self.analyzed != Some(AnalysisKey::Buffer(uri.into())) {
+                self.standalone(uri);
+            }
+            (None, editor::prefix(&self.preludes, uri).len())
+        };
+        let text = &self.docs[uri].1;
+        let Some((scope, start, prefix, member)) = project::context(text, position) else {
             return empty;
         };
-        let Some((scope, prefix, member)) = project::context(text, position) else {
+        let project = &self.project;
+        let path = file.as_ref().and_then(|path| path.to_str());
+        let plain = matches!(scope, project::Scope::Prelude);
+        if plain
+            && !complete
+            && !member.is_empty()
+            && let Some((def, ty)) = project.local_at(path, start + shift)
+            && let (Some(a), Some(b)) = (def.start.checked_sub(shift), def.end.checked_sub(shift))
+            && text.get(a..b) == Some(member)
+        {
+            return if hover {
+                editor::hover(text, start, member, &format!("{member}: {ty}"))
+            } else {
+                json!({"uri":uri,"range":range(text,a,b)})
+            };
+        }
+        if plain && complete {
+            let mut names = editor::completions(text, start, prefix);
+            if let (Some(file), Some(index)) = (path, project.index()) {
+                names.extend(
+                    index
+                        .prelude_exports(file)
+                        .iter()
+                        .map(|(n, _)| n.as_str())
+                        .filter(|n| n.starts_with(prefix)),
+                );
+            }
+            return Json::Array(
+                names
+                    .into_iter()
+                    .take(2048)
+                    .map(|name| json!({"label":name}))
+                    .collect(),
+            );
+        }
+        if plain && let Some(reply) = editor::declaration(text, uri, start, member, hover) {
+            return reply;
+        }
+        let (Some(file), Some(index)) = (path, project.index()) else {
             return empty;
         };
-        let Some((root, host)) = self.entrypoint(uri) else {
-            return empty;
-        };
-        let Some(file) = project::path(&self.cwd, uri) else {
-            return empty;
-        };
-        let Ok((project, _)) = self.analyze(&root, host) else {
-            return empty;
-        };
-        let Some(index) = project.index() else {
-            return empty;
-        };
-        let file = file.to_string_lossy();
         let (exports, kind) = match scope {
-            project::Scope::Prelude => (index.prelude_exports(&file), None),
+            project::Scope::Prelude => (index.prelude_exports(file), None),
             project::Scope::Namespace(qualifier) => {
-                let exports = index.exports(&file, qualifier);
+                let exports = index.exports(file, qualifier);
                 if exports.is_empty() {
-                    (index.variants(&file, qualifier), Some(20))
+                    (index.variants(file, qualifier), Some(20))
                 } else {
                     (exports, None)
                 }
             }
             project::Scope::Constructor { name, chain } => {
-                let methods = index.constructor_methods(&file, &name);
+                let methods = index.constructor_methods(file, &name);
                 if chain
                     .iter()
                     .any(|step| !methods.iter().any(|(name, _)| name == step))
@@ -273,7 +343,19 @@ impl Server {
         exports
             .iter()
             .find(|(name, _)| name == member)
-            .and_then(|(_, span)| project::location(&project, *span))
+            .and_then(|(_, span)| {
+                if !hover {
+                    return project::location(project, *span);
+                }
+                let (_, bytes, local) = project.locate(*span)?;
+                let src = std::str::from_utf8(bytes).ok()?;
+                Some(editor::hover(
+                    text,
+                    start,
+                    member,
+                    editor::signature(src, local.start)?,
+                ))
+            })
             .unwrap_or(Json::Null)
     }
 
@@ -300,13 +382,18 @@ impl Server {
                         Err(message) => return Some(error(id, -32602, &message)),
                     };
                 self.initialized = true;
-                json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"documentFormattingProvider":true,"documentSymbolProvider":true,"completionProvider":{"triggerCharacters":[":","."]},"definitionProvider":true},"serverInfo":{"name":"tyle"}})
+                json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":true},"hoverProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"completionProvider":{"triggerCharacters":[":","."]},"definitionProvider":true},"serverInfo":{"name":"tyle"}})
             }
             "shutdown" if request => {
                 self.shutdown = true;
                 Json::Null
             }
+            "workspace/didChangeWatchedFiles" | "textDocument/didSave" if !request => {
+                self.analyzed = None;
+                return None;
+            }
             "textDocument/didClose" if !request => {
+                self.analyzed = None;
                 let root = self.entrypoint(uri);
                 self.docs.remove(uri)?;
                 if let Some((root, host)) = root {
@@ -317,17 +404,14 @@ impl Server {
             "textDocument/didOpen" | "textDocument/didChange" if !request => {
                 let version = doc["version"].as_i64()?;
                 let text = if method == "textDocument/didOpen" {
-                    doc["text"].as_str()?
+                    doc["text"].as_str()?.to_owned()
                 } else {
                     if self.docs.get(uri)?.0 >= version {
                         return None;
                     }
-                    let change = p["contentChanges"].as_array()?.last()?;
-                    if change.get("range").is_some() {
-                        return None;
-                    }
-                    change["text"].as_str()?
+                    editor::changes(&self.docs.get(uri)?.1, p["contentChanges"].as_array()?)?
                 };
+                self.analyzed = None;
                 let mut diagnostics = vec![];
                 let total: usize = self
                     .docs
@@ -338,40 +422,32 @@ impl Server {
                 if uri.is_empty() || uri.len() > 8192 {
                     return None;
                 }
-                let path = uri.split(['?', '#']).next().unwrap_or_default();
-                let name = path.rsplit('/').next().unwrap_or_default();
-                let prefix = self.preludes.get(name).map_or("", String::as_str);
-                if prefix.len() + text.len() > MAX_BYTES
+                let shift = editor::prefix(&self.preludes, uri).len();
+                if shift + text.len() > MAX_BYTES
                     || total + uri.len() + text.len() > 16 * MAX_BYTES
                     || self.docs.len() >= 256 && !self.docs.contains_key(uri)
                 {
                     self.docs.remove(uri);
                     diagnostics.push(json!({"range":range("",0,0),"severity":1,"source":"tyle","code":"E002","message":"language server document limit exceeded"}))
                 } else {
-                    self.docs.insert(uri.into(), (version, text.into()));
+                    self.docs.insert(uri.into(), (version, text));
                     if let Some((root, host)) = self.entrypoint(uri) {
                         diagnostics = self.diagnostics(root, host, uri);
-                    } else {
-                        let source;
-                        let input = if prefix.is_empty() {
-                            text
-                        } else {
-                            source = format!("{prefix}{text}");
-                            &source
-                        };
-                        if let Err(d) = compile(input.as_bytes()) {
-                            let start = d.span.start.saturating_sub(prefix.len());
-                            let end = d.span.end.saturating_sub(prefix.len());
-                            diagnostics.push(json!({"range":range(text,start,end),"severity":1,"source":"tyle","code":d.code,"message":d.message}))
-                        }
+                    } else if let Some(d) = self.standalone(uri) {
+                        let text = &self.docs[uri].1;
+                        let start = d.span.start.saturating_sub(shift);
+                        let end = d.span.end.saturating_sub(shift);
+                        diagnostics.push(json!({"range":range(text,start,end),"severity":1,"source":"tyle","code":d.code,"message":d.message}))
                     }
                 }
                 return Some(
                     json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"version":version,"diagnostics":diagnostics}}),
                 );
             }
-            "textDocument/completion" | "textDocument/definition" if request => {
-                self.symbol(uri, &p["position"], method == "textDocument/completion")
+            "textDocument/completion" | "textDocument/definition" | "textDocument/hover"
+                if request =>
+            {
+                self.symbol(uri, &p["position"], method)
             }
             "textDocument/formatting" | "textDocument/documentSymbol" if request => {
                 let Some((_, src)) = self.docs.get(uri) else {
@@ -396,7 +472,10 @@ fn publish(uri: &str, diagnostics: Vec<Json>) -> Json {
     json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"diagnostics":diagnostics}})
 }
 fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
+    let mut project = tyle_compiler::Project::with_syntax_cache();
+    project.enable_index();
     let mut server = Server {
+        project,
         cwd: std::env::current_dir()?.canonicalize()?,
         ..Server::default()
     };

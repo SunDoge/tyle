@@ -51,7 +51,20 @@ pub(super) fn plan<'e, 'a, 'n>(
                 Diagnostic {
                     code,
                     span: label.span,
-                    message: format!("unknown or repeated {kind} `{}`", label.text).into(),
+                    message: {
+                        let mut message = format!("unknown or repeated {kind} `{}`", label.text);
+                        let candidates = remaining
+                            .keys()
+                            .copied()
+                            .filter(|n| !n.is_empty())
+                            .take(8)
+                            .collect::<Vec<_>>();
+                        if !candidates.is_empty() {
+                            message
+                                .push_str(&format!(". Available names: {}", candidates.join(", ")));
+                        }
+                        message.into()
+                    },
                 }
             })?
         } else {
@@ -121,7 +134,17 @@ impl<'a> Builder<'a> {
         let count = order.len();
         let mut inputs = vec![usize::MAX; len];
         for (i, value) in order {
-            inputs[i] = self.annotated(value, formal(i).annotation)?;
+            let param = formal(i);
+            inputs[i] = self.annotated(value, param.annotation).map_err(|mut e| {
+                if e.code == "E202" && !param.name.is_empty() && e.span == value.span {
+                    let kind = match site {
+                        Site::Fields => "field",
+                        Site::Call { .. } => "argument",
+                    };
+                    e.message = format!("{kind} `{}`: {}", param.name, e.message).into();
+                }
+                e
+            })?;
         }
         // An update evaluates its base exactly once, even with no missing fields.
         if let Some((ty, expr)) = base {

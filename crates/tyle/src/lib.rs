@@ -7,6 +7,14 @@ pub use tyle_vm::{
     self as vm, Failure, Heap, HostPtr, Kind, Persistent, Profile, Registry, Runtime, Trap, Type,
     Value, Vm, WeakValue,
 };
+/// Build a group of `#[tyle::export]` bindings with explicit fuel costs.
+/// Pass the resulting array to [Host::exports].
+#[macro_export]
+macro_rules! exports {
+    ($($($name:ident)::+ => $cost:expr),+ $(,)?) => {
+        [$($($name)::+::binding($cost)),+]
+    };
+}
 mod convert;
 mod host;
 pub use host::*;
