@@ -47,7 +47,7 @@ fn containers_and_chains() {
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
     assert_eq!(vm.call("main", &[], 10000), Ok(Value::I64(18)));
     assert_eq!(
-        run("let mut xs=Array<i64>(1,2,3);let mut s=0;for x in xs{xs=xs.push(4);s=s+x;}return s;"),
+        run("let mut xs=Vec<i64>(1,2,3);let mut s=0;for x in xs{xs=xs.push(4);s=s+x;}return s;"),
         6
     );
     assert_eq!(
@@ -64,7 +64,7 @@ fn containers_and_chains() {
         run("let mut s=0;for i in 0..3{for j in 0..i{s=s+1;}}return s;"),
         3
     );
-    assert_eq!(run("return i64(Array<f64>(1.5,2.5).iter().sum());"), 4);
+    assert_eq!(run("return i64(Vec<f64>(1.5,2.5).iter().sum());"), 4);
 }
 #[test]
 fn reject_bad_iterators() {

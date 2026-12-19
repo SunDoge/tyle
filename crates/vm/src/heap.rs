@@ -74,7 +74,7 @@ enum Stored<'a> {
     Values(Range<usize>),
     Collect(Range<usize>, usize),
     // Private array or aggregate storage. Never a script value.
-    Buffer(Range<usize>, usize),
+    Buffer(Range<usize>, usize, buffer::Lookup),
     External(u64),
     Shared(std::sync::Arc<dyn std::any::Any + Send + Sync>),
     Pointer(Option<&'a (dyn std::any::Any + Send + Sync)>),
@@ -207,7 +207,7 @@ const LITERAL_CACHE_SIZE: usize = 64;
 type Undo = std::collections::BTreeMap<u64, (Value, Value)>;
 pub struct Heap<'a> {
     undo: Option<Box<Undo>>,
-    roots: Vec<std::sync::Weak<Value>>,
+    roots: Vec<(u32, std::sync::Weak<Value>)>,
     collections: usize,
     pub(crate) profile: Option<Profile>,
     owner: u32,
@@ -803,7 +803,7 @@ impl<'a> Heap<'a> {
             Stored::Shared(_) | Stored::Pointer(Some(_)) => View::Pointer,
             // The host recorder can inspect the initialized prefix. validate()
             // rejects this internal handle at every public argument boundary.
-            Stored::Buffer(r, len) => View::Values(&self.values[r.start..r.start + len]),
+            Stored::Buffer(r, len, _) => View::Values(&self.values[r.start..r.start + len]),
             Stored::Pointer(None) | Stored::Collect(..) => {
                 return Err(Trap::InvalidHandle);
             }
@@ -1122,7 +1122,7 @@ impl<'a> Heap<'a> {
                 mark(v, &mut heap.cells, &mut heap.free);
             }
         }
-        for w in &heap.roots {
+        for (_, w) in &heap.roots {
             if let Some(v) = w.upgrade() {
                 mark(*v, &mut heap.cells, &mut heap.free)
             }
@@ -1134,7 +1134,7 @@ impl<'a> Heap<'a> {
         drop(scan);
         while self.free.len() > prefix {
             let i = self.free.pop().unwrap() as usize;
-            if let Some(Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _)) =
+            if let Some(Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _)) =
                 &self.cells[i].data
             {
                 for &v in &self.values[r.clone()] {
@@ -1168,7 +1168,7 @@ impl<'a> Heap<'a> {
             }
         });
         compact(&mut self.values, &mut self.cells, &mut self.free, |d| {
-            if let Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _) = d {
+            if let Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) = d {
                 Some(r)
             } else {
                 None

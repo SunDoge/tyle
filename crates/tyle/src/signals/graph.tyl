@@ -11,20 +11,20 @@ enum RxValue {
 // The common case has zero or one subscriber. Allocate a mutable list only
 // when subscribers start sharing a source.
 enum RxUsers {
-    Small(Array<i64>),
-    Shared(Cell<Array<i64>>),
+    Small(Vec<i64>),
+    Shared(Cell<Vec<i64>>),
 }
 struct RxRecord {
     writable:bool,
     value:RxValue,
-    inputs:Array<i64>,
+    inputs:Vec<i64>,
     users:RxUsers,
 }
 struct RxContext {
     active:Cell<i64>,
-    parents:Cell<Array<i64>>,
+    parents:Cell<Vec<i64>>,
     previous:Cell<i64>,
-    pending:Cell<Array<i64>>,
+    pending:Cell<Vec<i64>>,
     edges:Cell<i64>,
     depth:Cell<i64>,
 }
@@ -46,9 +46,9 @@ fn rxContext()->RxContext {
     if !poolReady() {
         let _=poolInit(RxContext{
             active:Cell<i64>(0),
-            parents:Cell<Array<i64>>(Array<i64>()),
+            parents:Cell<Vec<i64>>(Vec<i64>()),
             previous:Cell<i64>(0),
-            pending:Cell<Array<i64>>(Array<i64>()),
+            pending:Cell<Vec<i64>>(Vec<i64>()),
             edges:Cell<i64>(0),
             depth:Cell<i64>(0),
         });
@@ -57,7 +57,7 @@ fn rxContext()->RxContext {
 }
 
 fn rxRecord(writable:bool,value:RxValue)->Cell<RxRecord> {
-    Cell<RxRecord>(RxRecord{writable:writable,value:value,inputs:Array<i64>(),users:.Small(Array<i64>())})
+    Cell<RxRecord>(RxRecord{writable:writable,value:value,inputs:Vec<i64>(),users:.Small(Vec<i64>())})
 }
 
 fn rxWrite(id:i64,value:RxValue) {
@@ -65,7 +65,7 @@ fn rxWrite(id:i64,value:RxValue) {
     let old=slot.get();
     slot.set(RxRecord{writable:old.writable,value:value,inputs:old.inputs,users:old.users});
 }
-fn rxInputs(id:i64,inputs:Array<i64>) {
+fn rxInputs(id:i64,inputs:Vec<i64>) {
     let slot=poolAt(id);
     let old=slot.get();
     slot.set(RxRecord{writable:old.writable,value:old.value,inputs:inputs,users:old.users});
@@ -76,7 +76,7 @@ fn rxUsers(id:i64,users:RxUsers) {
     slot.set(RxRecord{writable:old.writable,value:old.value,inputs:old.inputs,users:users});
 }
 
-fn rxSubscribers(users:RxUsers)->Array<i64> {
+fn rxSubscribers(users:RxUsers)->Vec<i64> {
     match users {.Small(xs)=>xs,.Shared(buffer)=>buffer.get()}
 }
 fn rxLink(id:i64,user:i64) {
@@ -84,9 +84,9 @@ fn rxLink(id:i64,user:i64) {
     if match users {.Shared(buffer)=>buffer.push(user),_=>false} {return;}
     let xs=rxSubscribers(users);
     if xs.is_empty() {
-        rxUsers(id,.Small(Array<i64>(user)));
+        rxUsers(id,.Small(Vec<i64>(user)));
     } else {
-        rxUsers(id,.Shared(Cell<Array<i64>>(xs.push(user))));
+        rxUsers(id,.Shared(Cell<Vec<i64>>(xs.push(user))));
     }
 }
 fn rxUnlink(id:i64,user:i64) {
@@ -95,7 +95,7 @@ fn rxUnlink(id:i64,user:i64) {
     rxUsers(id,.Small(rxWithout(rxSubscribers(users),user)));
 }
 
-fn rxWithout(xs:Array<i64>,value:i64)->Array<i64> {
+fn rxWithout(xs:Vec<i64>,value:i64)->Vec<i64> {
     for i in 0..xs.len() {
         if xs.get(i)==value {return xs.remove(i);}
     }
@@ -130,7 +130,7 @@ fn rxDetach(id:i64) {
     for input in inputs {
         rxUnlink(input,id);
     }
-    rxInputs(id,Array<i64>());
+    rxInputs(id,Vec<i64>());
     let edges=rxContext().edges;
     edges.set(edges.get()-inputs.len());
 }
@@ -187,27 +187,52 @@ fn rxEnter(key:ptr<RxNode>)->bool {
     dirty
 }
 // Invalidate all derived caches before the first observer runs.
-fn rxInvalidate(users:Array<i64>,pending:Cell<Array<i64>>) {
-    let mut todo=users;
-    let mut i=0;
-    while i<todo.len() {
-        let id=todo.get(i);
-        i=i+1;
-        let node=poolAt(id).get();
-        if match node.value {.Watch(_)=>true,_=>false} {
-            let _=pending.insert_unique(id);
-        } else {
-            if match node.value {.Empty=>false,_=>true} {
-                rxWrite(id,.Empty);
-                for user in rxSubscribers(node.users) {todo=todo.push(user);}
+fn rxInvalidate(users:Vec<i64>,pending:Cell<Vec<i64>>) {
+    // Walk one level at a time. Only allocate a next level if a dirty
+    // computed value has dependents. Do not copy the entire visited prefix.
+    let mut level=users;
+    while !level.is_empty() {
+        let mut later:RxQueue = .Empty;
+        for id in level {
+            let node=poolAt(id).get();
+            if match node.value {.Watch(_)=>true,_=>false} {
+                let _=pending.insert_unique(id);
+            } else {
+                if match node.value {.Empty=>false,_=>true} {
+                    rxWrite(id,.Empty);
+                    let children=rxSubscribers(node.users);
+                    if !children.is_empty() {
+                        later = match later {
+                            .Empty=>.First(children),
+                            .First(xs)=>rxAppend(Cell<Vec<i64>>(xs),children),
+                            .Next(xs)=>rxAppend(xs,children),
+                        };
+                    }
+                }
             }
         }
+        if match later {.Empty=>true,_=>false} {return;}
+        level=match later {.First(xs)=>xs,.Next(xs)=>xs.get(),_=>Vec<i64>()};
     }
 }
-fn rxEffect(f:fn())->ptr<RxEffect> {
+enum RxQueue { Empty, First(Vec<i64>), Next(Cell<Vec<i64>>) }
+fn rxAppend(queue:Cell<Vec<i64>>,children:Vec<i64>)->RxQueue {
+    for user in children {let _=queue.push(user);}
+    .Next(queue)
+}
+fn effect(callback:fn())->ptr<RxEffect> {
     rxSweep();
-    let key=poolPin(rxRecord(false,.Watch(f)));
-    let _=poolLocal().pending.push(poolPinnedId(key));
+    let ctx=poolLocal();
+    let key=poolPin(rxRecord(false,.Watch(callback)));
+    let id=poolPinnedId(key);
+    if ctx.depth.get()!=0 {
+        let _=ctx.pending.push(id);
+    } else {
+        // A new observer has no previous edges. rxSweep verified idle state.
+        ctx.active.set(id);
+        callback();
+        rxStop(ctx,id);
+    }
     key
 }
 fn dispose(handle:ptr<RxEffect>)->bool {
@@ -224,7 +249,7 @@ fn flush_effects() {
     if ctx.depth.get()!=0 || ctx.active.get()!=0 {return;}
     let xs=ctx.pending.get();
     if xs.is_empty() {return;}
-    ctx.pending.set(Array<i64>());
+    ctx.pending.set(Vec<i64>());
     let ordered=if xs.len()==1 {xs} else {xs.sort()};
     for id in ordered {
         let node=poolAt(id).get();

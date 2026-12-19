@@ -30,7 +30,7 @@ fn all_fuel_boundaries_match_unsliced_execution() {
         include_str!("../../../examples/sum.tyl"),
         "fn fib(n:i64)->i64{if n<2{return n;}fib(n-1)+fib(n-2)} fn main()->i64{fib(6)}",
         "fn main()->i64{(0..30).filter(|i|i<15).map(|n|n*n).sum()}",
-        "fn main()->i64{let a=Array<i64>(1,2,3,4,5);a.get(3)}",
+        "fn main()->i64{let a=Vec<i64>(1,2,3,4,5);a.get(3)}",
         "fn main()->i64{let mut i=0;while i<5{i=i+1;} i/0}",
     ] {
         let m = compile(source.as_bytes()).unwrap();

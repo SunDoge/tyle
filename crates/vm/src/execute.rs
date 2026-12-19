@@ -980,6 +980,20 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         };
                         slots[d] = Slot::encode(result);
                     }
+                    FixedGet => {
+                        let Op::Native(target, _, ref regs) = f.code[here].op else {
+                            unreachable!()
+                        };
+                        let len = types.variant(f.regs[regs[0]], 0).unwrap().fields.len();
+                        let i = usize::try_from(slots[r].0)
+                            .ok()
+                            .filter(|&i| i < len)
+                            .ok_or_else(|| fail(Bounds))?;
+                        let w = width(target);
+                        charge(&mut fuel, w)?;
+                        let start = l + 1 + i * w;
+                        slots.copy_within(start..start + w, d);
+                    }
                     ArrayGet => {
                         fuel = fuel.checked_sub(1).ok_or_else(|| fail(OutOfFuel))?;
                         let index = usize::try_from(slots[r].0).map_err(|_| fail(Bounds))?;

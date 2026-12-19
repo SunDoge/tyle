@@ -1,0 +1,15 @@
+import fn patch(index:i64, value:i64) -> bool;
+
+fn watch(i:i64, s:Signal<i64>) {
+    let _ = effect([i,s] || { let _ = patch(i,s.get()); });
+}
+fn mount(rows:i64) -> Signal<i64> {
+    let first = signal(0);
+    watch(0, first);
+    for i in 1..rows { watch(i, signal(0)); }
+    first
+}
+fn change(first:Signal<i64>, revision:i64) -> i64 {
+    first.set(revision);
+    first.get()
+}

@@ -360,3 +360,36 @@ fn shared_subscribers_keep_order_after_disposal_and_rollback() {
         },
     );
 }
+
+#[test]
+fn layered_invalidation_handles_wide_diamonds_and_repeated_batched_writes() {
+    probe(
+        r#"
+        fn attach(s:Signal<i64>,offset:i64){
+            let left=computed([s] || s.get()*2);
+            let right=computed([s] || s.get()*3);
+            let total=computed([left,right] || left.get()+right.get());
+            let _=effect([total,offset] || {let _=emit(total.get()+offset);});
+        }
+        fn setup()->Signal<i64>{
+            let s=signal(0);
+            batch([s] || {
+                for i in 0..64 {attach(s,i);}
+            });
+            s
+        }
+        fn change(s:Signal<i64>){
+            batch([s] || {s.set(1);s.set(2);});
+        }
+    "#,
+        512,
+        |vm, log| {
+            let s = vm.call("setup", &[], 10_000_000).unwrap();
+            assert_eq!(*log.lock().unwrap(), (0..64).collect::<Vec<_>>());
+            log.lock().unwrap().clear();
+            vm.collect(&[s]).unwrap();
+            vm.call("change", &[s], 10_000_000).unwrap();
+            assert_eq!(*log.lock().unwrap(), (10..74).collect::<Vec<_>>());
+        },
+    );
+}

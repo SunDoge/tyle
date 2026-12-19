@@ -46,6 +46,7 @@ pub struct Callback<'a> {
     pub result: Annotation,
 }
 pub struct Decl<'a> {
+    pub extension: Option<u16>,
     pub name: Token<'a>,
     pub params: Vec<(Token<'a>, Annotation)>,
     pub result: Annotation,
@@ -84,7 +85,15 @@ pub enum Statement<'a> {
     Loop(Option<Token<'a>>, Option<Expr<'a>>, Vec<Stmt<'a>>),
     For(Option<Token<'a>>, Vec<Token<'a>>, Expr<'a>, Vec<Stmt<'a>>),
 }
+impl Expr<'_> {
+    /// Type synthesized during lowering. Syntax-only nodes such as patterns
+    /// and ranges need not have a runtime value.
+    pub fn ty(&self) -> Option<Type> {
+        self.inferred.get()
+    }
+}
 pub struct Expr<'a> {
+    pub(super) inferred: std::cell::Cell<Option<Type>>,
     pub span: Span,
     pub kind: Expression<'a>,
     height: usize,
@@ -118,6 +127,7 @@ pub enum Expression<'a> {
     TryBlock(Vec<Stmt<'a>>, Box<Expr<'a>>),
     Conditional(Box<Expr<'a>>, Vec<Stmt<'a>>, Vec<Stmt<'a>>),
     Name(&'a str),
+    Array(Vec<Expr<'a>>, Option<Token<'a>>),
     Tuple(Vec<Expr<'a>>),
     Construct(Option<Type>, Token<'a>, Shape, Fields<'a>, bool),
     Match(Box<Expr<'a>>, Vec<Arm<'a>>),
@@ -205,6 +215,7 @@ pub(super) fn intrinsic(s: &str) -> bool {
             | "ptr"
             | "Tuple"
             | "Array"
+            | "Vec"
             | "Cell"
             | "Map"
     )
@@ -255,6 +266,39 @@ pub fn source_spans(src: &str) -> Result<Vec<Span>> {
 }
 fn lex(src: &str) -> Result<Vec<Token<'_>>> {
     tokenize(src, None)
+}
+// Normalize after lexing so comments, strings and source offsets stay intact.
+// Generic specialization keys and runtime type values use the same canonical names.
+fn source_tokens<'a>(
+    src: &'a str,
+    arena: &'a bumpalo::Bump,
+    target: Target,
+) -> Result<Vec<Token<'a>>> {
+    let mut tokens = tokenize(src, Some(arena))?;
+    for t in &mut tokens {
+        let name = t.text;
+        let numeric = name.as_bytes().first().is_some_and(u8::is_ascii_digit);
+        let suffix = if numeric {
+            &name[name.find(['i', 'u', 'f']).unwrap_or(name.len())..]
+        } else {
+            name
+        };
+        let ty = match suffix {
+            "usize" => target.usize_type(),
+            "isize" => target.isize_type(),
+            _ => continue,
+        };
+        t.text = if numeric {
+            arena.alloc_str(&format!(
+                "{}{}",
+                &name[..name.len() - suffix.len()],
+                ty.name()
+            ))
+        } else {
+            ty.name()
+        };
+    }
+    Ok(tokens)
 }
 fn tokenize<'a>(src: &'a str, arena: Option<&'a bumpalo::Bump>) -> Result<Vec<Token<'a>>> {
     let mut tokens = Vec::new();
@@ -411,8 +455,14 @@ pub struct Checked<'a> {
     pub types: Registry,
     pub ir: Box<[Function]>,
 }
-pub fn module<'a>(src: &'a str, arena: &'a bumpalo::Bump, types: Registry) -> Result<Checked<'a>> {
-    expand::expand(tokenize(src, Some(arena))?, types, arena)
+pub fn module<'a>(
+    src: &'a str,
+    arena: &'a bumpalo::Bump,
+    types: Registry,
+    target: Target,
+    extensions: Option<&extension::Compiler>,
+) -> Result<Checked<'a>> {
+    expand::expand(source_tokens(src, arena, target)?, types, arena, extensions)
 }
 fn parse_tokens<'a>(
     tokens: Vec<Token<'a>>,
@@ -591,6 +641,11 @@ fn parse_tokens<'a>(
             p.block_inner(0, true)?
         };
         out.push(Decl {
+            extension: if let Some(Attribute::Extension(key)) = marker {
+                Some(key)
+            } else {
+                None
+            },
             name,
             params,
             result,
@@ -797,6 +852,7 @@ impl<'a> Parser<'a> {
                     Some(field) if self.in_pattern && matches!(self.peek().text, "," | "}") => {
                         self.node(depth + 1)?;
                         Expr {
+                            inferred: Default::default(),
                             kind: Expression::Name(field.text),
                             span: field.span,
                             height: 1,
@@ -877,6 +933,7 @@ impl<'a> Parser<'a> {
                     let body = self.block(depth + 1)?;
                     let expr = self.tail(
                         Expr {
+                            inferred: Default::default(),
                             kind: Expression::Loop(label, body),
                             height: 1,
                             span: self.range(label.unwrap_or(t)),
@@ -955,6 +1012,7 @@ impl<'a> Parser<'a> {
             let mut height = 1;
             let kind = self.construct(None, name, 0, &mut height, true)?;
             Expr {
+                inferred: Default::default(),
                 kind,
                 height,
                 span: self.range(name),
@@ -1080,11 +1138,13 @@ impl<'a> Parser<'a> {
                 if let Some(op) = op {
                     self.node(value.height)?;
                     let left = Expr {
+                        inferred: Default::default(),
                         span: name.span,
                         height: 1,
                         kind: Expression::Name(name.text),
                     };
                     value = Expr {
+                        inferred: Default::default(),
                         span: self.range(name),
                         height: value.height + 1,
                         kind: Expression::Binary(op, Box::new(left), Box::new(value)),
@@ -1124,6 +1184,7 @@ impl<'a> Parser<'a> {
         }
         self.uses_blocks = true;
         Ok(Statement::Tail(Expr {
+            inferred: Default::default(),
             span: self.range(t),
             height: 1,
             kind: Expression::Conditional(Box::new(cond), yes, no),
@@ -1151,6 +1212,22 @@ impl<'a> Parser<'a> {
         };
         Ok(body)
     }
+    fn capture_list(&self, start: usize) -> bool {
+        let mut level = 1;
+        for (i, t) in self.tokens.iter().enumerate().skip(start) {
+            match t.text {
+                "[" => level += 1,
+                "]" => {
+                    level -= 1;
+                    if level == 0 {
+                        return self.tokens.get(i + 1).is_some_and(|x| x.text == "|");
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
     fn closure(&mut self, t: Token, depth: usize, height: &mut usize) -> Result<Expression<'a>> {
         use Expression::*;
         Ok({
@@ -1163,6 +1240,7 @@ impl<'a> Parser<'a> {
                         self.expr(0, depth + 1)?
                     } else {
                         Expr {
+                            inferred: Default::default(),
                             kind: Name(name.text),
                             span: name.span,
                             height: 1,
@@ -1367,7 +1445,26 @@ impl<'a> Parser<'a> {
                     text.into_bytes().into(),
                 )
             }
-            "[" => self.closure(t, depth, &mut height)?,
+            "[" if self.capture_list(self.pos) => self.closure(t, depth, &mut height)?,
+            "[" => {
+                let mut items = vec![];
+                let mut repeat = None;
+                while !self.eat("]") {
+                    let e = self.expr(0, depth + 1)?;
+                    height = height.max(1 + e.height);
+                    items.push(e);
+                    if items.len() == 1 && self.eat(";") {
+                        repeat = Some(self.take()?);
+                        self.expect("]")?;
+                        break;
+                    }
+                    if self.eat("]") {
+                        break;
+                    }
+                    self.expect(",")?;
+                }
+                Array(items, repeat)
+            }
             "|" => {
                 self.uses_blocks = true;
                 let mut params = vec![];
@@ -1405,7 +1502,7 @@ impl<'a> Parser<'a> {
                     self.construct(Some(ty), variant, depth, &mut height, blocks)?
                 } else if self.eat("(") {
                     let mut args = self.arguments(depth, &mut height)?;
-                    if blocks && self.peek().text == "[" {
+                    if blocks && self.peek().text == "[" && self.capture_list(self.pos + 1) {
                         let arg = self.expression(PREFIX, depth + 1, true)?;
                         height = height.max(1 + arg.height);
                         args.push(arg);
@@ -1463,6 +1560,7 @@ impl<'a> Parser<'a> {
         }
         self.tail(
             Expr {
+                inferred: Default::default(),
                 kind,
                 height,
                 span: self.range(label.unwrap_or(t)),
@@ -1498,6 +1596,7 @@ impl<'a> Parser<'a> {
             }
             args.push(if let Some(label) = label {
                 Expr {
+                    inferred: Default::default(),
                     span: self.range(label),
                     height: arg.height,
                     kind: Expression::NamedArg(label, Box::new(arg)),
@@ -1520,14 +1619,24 @@ impl<'a> Parser<'a> {
         blocks: bool,
     ) -> Result<Expr<'a>> {
         loop {
-            if matches!(self.peek().text, "?" | "." | "(") {
+            if matches!(self.peek().text, "?" | "." | "(" | "[") {
                 self.node(depth)?;
                 let mut height = left.height + 1;
                 if height > DEPTH {
                     return Err(limit(left.span));
                 }
                 let start = left.span.start;
-                let kind = if self.eat("(") {
+                let kind = if self.eat("[") {
+                    self.uses_blocks = true;
+                    let index = self.expr(0, depth + 1)?;
+                    height = height.max(1 + index.height);
+                    if height > DEPTH {
+                        return Err(limit(index.span));
+                    }
+                    self.expect("]")?;
+                    let get = Token::new("get", index.span);
+                    Expression::Method(Box::new(left), get, vec![index])
+                } else if self.eat("(") {
                     let args = self.arguments(depth, &mut height)?;
                     Expression::Invoke(Box::new(left), args)
                 } else if self.eat("?") {
@@ -1556,6 +1665,7 @@ impl<'a> Parser<'a> {
                     }
                 };
                 left = Expr {
+                    inferred: Default::default(),
                     span: Span {
                         start,
                         end: self.tokens[self.pos - 1].span.end,
@@ -1574,6 +1684,7 @@ impl<'a> Parser<'a> {
                     return Err(limit(op.span));
                 }
                 return Ok(Expr {
+                    inferred: Default::default(),
                     height,
                     span: Span {
                         start: left.span.start,
@@ -1600,6 +1711,7 @@ impl<'a> Parser<'a> {
                 return Err(limit(span));
             }
             left = Expr {
+                inferred: Default::default(),
                 span,
                 height,
                 kind: Expression::Binary(op, Box::new(left), Box::new(right)),

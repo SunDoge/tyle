@@ -109,11 +109,22 @@ pub fn run(x: i64) -> i64 { return adjust(x); }
 
 ## 容器操作
 
+| 类型 | 长度和存储 | 初始化示例 |
+| --- | --- | --- |
+| `Vec<T>` | 动态长度，堆上保存，`push` 返回新值 | `let xs: Vec<i64> = [1, 2];` 或 `Vec<i64>()` |
+| `Array<T, N>` | 长度属于类型，按值内联存储 | `let rgb: Array<u8, 3> = [1, 2, 3];` |
+
+旧版单参数 `Array<T>` 统一改为 `Vec<T>`。两种容器之间没有隐式转换。没有目标类型时，`[1, 2]` 推导为 `Array<i64, 2>`。空字面量 `[]` 需要 `Vec<T>` 上下文。列表按源码顺序求值，`[expr; N]` 只求值一次，再复制所得的值。紧接参数列表的 `[x] |i| x[i]` 仍表示显式捕获闭包。
+
+定长数组和重复初始化的 N 可以是十进制字面量或模块级 `i64` 常量，范围为 1 到 256。每个编译单元最多使用 32 个不同的命名长度。嵌套值还受 VM 内联布局限制，定长数组最多 256 个载荷槽，另用一槽保存内部标签。普通结构体及枚举连同标签最多 256 槽。
+
+`xs[i]` 等价于 `xs.get(i)`。两种数组使用从零开始的 `i64` 索引，支持 `len()` 和迭代。定长数组的字面量索引越界在编译时报 E262，其余越界读取触发 Bounds。定长数组不支持增删及下标赋值。完整程序见[示例](examples/arrays.tyl)。
+
 ```tyl
 fn main() -> i64 {
     let scores = Map<str, i64>().put("Ada", 40);
     let names = scores.keys();
-    let values = Array<i64>().push(scores.get(names.get(0))).push(2);
+    let values = Vec<i64>().push(scores.get(names.get(0))).push(2);
     values.iter().sum()
 }
 ```
@@ -161,7 +172,7 @@ fn offset(index: Scalar) -> Scalar {
 - 接口支持类型参数、组合和依赖于其他类型参数的约束，例如 `interface Source<T>: Reader<T> { fn ready(self) -> bool; }` 和 `fn read<T, S: Source<T>>(source: S) -> T { source.read() }`。实现断言也可写为 `#[implements(Source<i64>)]`。
 - `fn next(mut self)` 允许在方法内重新赋值给 self。直接调用要求接收者是可变绑定，返回时将更新后的值写回该绑定。接口声明和实现的接收者可变性必须一致。
 - 内置接口 `Iterator<T>` 声明 `fn next(mut self) -> Option<T>;`。[Counter 示例](examples/iterator.tyl) 展示了等价的显式声明。`for` 和迭代链复制初始游标，在副本上逐次取值，遇到 None 停止。只读的 `next(self) -> Option<T>` 也可作为遍历入口。自定义游标不支持 `.rev()`。
-- `widget: Draw` 接受满足 Draw 的具体值或方法集包含 Draw 的接口值。接收者和各实参按源码顺序求值一次。支持 `Array<Draw>`，不做数组类型之间的隐式转换。接口值没有 null 状态。
+- `widget: Draw` 接受满足 Draw 的具体值或方法集包含 Draw 的接口值。接收者和各实参按源码顺序求值一次。支持 `Vec<Draw>`，不做数组类型之间的隐式转换。接口值没有 null 状态。
 - `fn show<T: Draw + Visible>(x: T) -> T` 保留 T，约束在显式或推导出的类型实参实例化时检查。沿用既有泛型的按需检查规则。无须标注分发方式。
 - `implements(t, Draw)` 返回 bool，可用于 `#[pure]`。首参可为运行时类型值，第二参须为静态已知的接口类型值。`type_of(widget)` 返回寄存器声明类型，接口参数在函数体内仍为接口类型。
 - `void` 使用无字段结构体表示。返回 void 的函数和方法可用 `return;` 或自然结束，调用可单独写成语句。其他结果仍须使用或显式丢弃。
@@ -331,7 +342,7 @@ fn paint(widget: ptr<RustWidget>) -> i64 {
 
 ## UTF-8 文本与二进制
 
-`str` 是合法 UTF-8，`bytes` 可包含任意字节，两者不可变，允许内嵌零字节。两种类型都与 `Array<u8>` 静态区分。文本相等按字节比较，不做 Unicode 规范化。
+`str` 是合法 UTF-8，`bytes` 可包含任意字节，两者不可变，允许内嵌零字节。两种类型都与 `Vec<u8>` 静态区分。文本相等按字节比较，不做 Unicode 规范化。
 
 - `s.len()` 对 str 和 bytes 都返回 i64 字节数。str 不支持下标或 `s.get(0)`。
 - `s.bytes()` 返回共享载荷的 bytes。遍历 bytes 和 `data.get(i)` 得到 u8，下标为 i64。按字节求和会检查 u8 溢出。需要更宽的累加器时写 `data.iter().map(|x| i64(x)).sum()`。
@@ -357,7 +368,7 @@ fn count(data: bytes) -> Result<i64, str> {
 | 数值、bool、str | 同类 JSON 标量，检查数值范围，不把字符串转成数值 |
 | `Option<T>` | null 映射为 None，其他值必须匹配 T 并包装为 Some。嵌套 Option 遇到 null 只取最外层 None |
 | struct 或枚举具名载荷 | 字段顺序任意，缺失的 Option 字段为 None。拒绝遗漏其他字段、多余字段和重复键 |
-| `Array<T>` | 按序解码数组，元素可以是嵌套类型 |
+| `Vec<T>` | 按序解码数组，元素可以是嵌套类型 |
 | `Map<str,T>` | JSON 对象，保留输入顺序，拒绝解转义后相同的键。不隐式转换其他键类型 |
 | 枚举 | 无载荷变体写 `"Idle"`，单位置载荷写 `{"Count":3}`，多个位置载荷写 `{"Pair":[4,5]}`，具名载荷写 `{"Point":{"x":7}}`。对象必须只有一个变体键 |
 
@@ -490,6 +501,12 @@ cargo run -q -p tyle-cli -- run examples/clarity.tyl
 
 这十种内建类型都有独立的类型身份，可作类型值、参数、返回值、字段和泛型实参。宿主必须提供签名对应的 Value 变体。见[颜色与坐标示例](examples/widths.tyl)。
 
+### 目标相关整数
+
+`usize` 和 `isize` 是透明别名，按编译目标的指针位宽解析。32 位目标对应 `u32/i32`，64 位目标对应 `u64/i64`。支持 `42usize`、`-1isize`、`usize(n)` 和 `let n: usize = 0;`。泛型与反射使用解析后的类型身份，例如 32 位目标满足 `type_of(1usize) == u32`。转换和算术沿用对应定宽类型的检查规则。默认整数仍为 `i64`，已有容器 API 的签名保持不变。这两个类型不提供地址转换或内存访问。
+
+`tyle_compiler::compile` 默认使用 `Target::HOST`。单文件用 `compile_for_target(bytes, target)` 指定布局，多文件用 `Project::set_target`，切换目标时清空已解析的导入缓存。目标布局指定 usize 和 isize 对应的指针宽度。
+
 ### 字面量与类型推导
 
 十进制数可紧接上表中的类型名。小数或带指数的字面量只接受浮点后缀，例如 `1.25f32` 和 `1e-3f64`。直接负号与数值一起检查范围，因此 `-128i8` 合法，`128i8`、`-0u8` 和 `256u8` 均报 E104。对表达式取负仍是独立运算，`-(-128i8)` 触发 Overflow。
@@ -577,7 +594,7 @@ fn main() -> bool {
 | --- | --- |
 | str | is_empty、bytes、chars、intern、trim、trim_start、trim_end、split、replace、to_lowercase、to_uppercase、starts_with、ends_with、contains、find、slice |
 | bytes | is_empty、first、last、get、len、find、contains、slice、按整数宽度和字节序读写，例如 read_u32_be、write_i64_le |
-| Array | is_empty、first、last、sort、reverse、insert、remove、slice、contains，字符串数组可 join |
+| Vec | is_empty、first、last、sort、reverse、insert、remove、slice、contains，字符串数组可 join |
 | Map | is_empty、remove、contains_key、values、entry，entry 返回 Option |
 | 迭代器 | take、skip、zip、find、any、all、collect。zip 右侧用数组或 bytes，按较短一侧停止。collect 逐项复制不可变数组，长序列可能有二次开销 |
 | Option 与 Result | map、and_then、unwrap_or、状态查询，Result 还可 map_err |

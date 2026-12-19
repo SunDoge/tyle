@@ -129,6 +129,7 @@ impl Native {
             },
             (Get, [t, k]) => match container(types, *t) {
                 Some(Kind::Array(e)) if *k == I64 => Some(*e),
+                Some(Kind::Struct(_)) if *k == I64 => types.fixed_array(*t).map(|(e, _)| e),
                 Some(Kind::Map(key, v)) if key == k => Some(*v),
                 _ if *t == Bytes && *k == I64 => Some(Type::U8),
                 _ => None,

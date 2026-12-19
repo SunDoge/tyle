@@ -220,6 +220,49 @@ impl<'a> Builder<'a> {
         self.emit(Op::Pack(r, tag, regs.into()), s);
         Ok(r)
     }
+    pub(super) fn array_literal(
+        &mut self,
+        items: &[Expr<'a>],
+        repeat: Option<Token>,
+        expected: Option<Annotation>,
+        s: Span,
+    ) -> Result<Reg> {
+        let n = repeat
+            .map(|size| generic::array_length(&size, &self.generics.lengths))
+            .transpose()?
+            .unwrap_or(items.len());
+        let vector = expected.and_then(|a| match self.types.descriptor(a.ty)?.kind {
+            Kind::Array(t) => Some((a.ty, t)),
+            _ => None,
+        });
+        let fixed = expected.and_then(|a| self.types.fixed_array(a.ty));
+        if vector.is_none() && (!(1..=256).contains(&n) || fixed.is_some_and(|(_, len)| len != n)) {
+            return Err(diag(
+                "E261",
+                "invalid fixed array length or initializer count",
+                s,
+            ));
+        }
+        let mut elem = vector.map(|(_, t)| t).or_else(|| fixed.map(|(t, _)| t));
+        let mut regs = Vec::with_capacity(n);
+        for item in items {
+            let r = self.contextual(item, elem.map(Annotation::plain))?;
+            elem = Some(self.regs[r]);
+            regs.push(r);
+        }
+        if repeat.is_some() {
+            regs.resize(n, regs[0]);
+        }
+        if let Some((ty, _)) = vector {
+            return self.native(Native::Array(ty), regs, s);
+        }
+        let element = elem.ok_or_else(|| mismatch(s))?;
+        let ty =
+            self.specialize_names("Array", vec![self.types.name(element), &n.to_string()], s)?;
+        let dst = self.reg(ty, s)?;
+        self.emit(Op::Pack(dst, 0, regs.into()), s);
+        Ok(dst)
+    }
     pub(super) fn tuple(
         &mut self,
         items: &[Expr<'a>],

@@ -52,6 +52,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     let mut writes = vec![];
     let mut reads = vec![];
     let mut declarations = vec![];
+    let mut dependencies = vec![];
     let mut checks = vec![];
     let count = cases.len();
     for (tag, (variant, fields)) in cases.into_iter().enumerate() {
@@ -74,6 +75,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
         for (i, field) in fields.iter().enumerate() {
             let id = format_ident!("value_{}", i);
             let ty = &field.ty;
+            dependencies.push(quote!(types.add::<#ty>();));
             let key = field
                 .ident
                 .as_ref()
@@ -133,6 +135,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     Ok(quote! {
         impl #impl_generics ::tyle::Tyle for #name #type_generics {
             fn name()->String{stringify!(#name).into()}
+            fn dependencies(types:&mut ::tyle::Declarations){#(#dependencies)*}
             fn matches_name(name:&str)->bool{name==stringify!(#name)}
             fn declaration()->String{let public = false; let cases:[String;#count]=[#(#declarations),*]; #declaration}
             fn public_declaration()->String{
@@ -259,12 +262,7 @@ fn function(sig: &Signature, vis: &syn::Visibility, trailing: bool) -> syn::Resu
             quote! {
                 runtime.grant_suspend(stringify!(#name),&params,out,cost,move |heap,args,_|{
                     let future=#call;
-                    let module=module.clone();
-                    Ok(::tyle::vm::HostResult::Future(Box::pin(async move{
-                        let result=future.await;
-                        let resolve: ::tyle::vm::Resolve=Box::new(move |heap|::tyle::Tyle::write(result,&module,heap));
-                        resolve
-                    })))
+                    Ok(module.host_future(future))
                 });
             },
         )
@@ -283,6 +281,12 @@ fn function(sig: &Signature, vis: &syn::Visibility, trailing: bool) -> syn::Resu
         #vis mod #name {
             #[allow(unused_imports)]
             use super::*;
+            pub fn binding(cost:u64)->::tyle::Binding{
+                ::tyle::Binding::new(declaration(), |types|{
+                    #(types.add::<#args>();)*
+                    types.add::<#ret>();
+                },move |module,runtime| grant(module,runtime,cost))
+            }
             pub fn declaration()->String{
                 let args:[String;#n]=[#(format!("{}:{}",#names,<#args as ::tyle::Tyle>::name())),*];
                 format!("{}import fn {}({})->{};",#marker,stringify!(#name),args.join(","),<#ret as ::tyle::Tyle>::name())

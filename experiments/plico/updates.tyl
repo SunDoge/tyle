@@ -1,0 +1,31 @@
+#[component]
+fn updates(s: Feed) {
+    column(16) {
+        title("Editor updates");
+        card(12) {
+            heading("Release notes");
+            text(s.message);
+            row(10) {
+                submit("Refresh") {
+                    Feed { loading: true, message: "Checking for updates...", count: s.count }
+                };
+                button("Cancel") { cancel(s) };
+            };
+        };
+        card(12) {
+            heading("Local interaction");
+            row(12) {
+                button("Count") {
+                    Feed { loading: s.loading, message: s.message, count: s.count + 1 }
+                };
+                text("Clicks: ${s.count}");
+            };
+            hint("Try clicking while the request is in progress.");
+        };
+    };
+}
+
+fn cancel(s: Feed) -> Feed {
+    if !s.loading { return s; }
+    Feed { loading: false, message: "Cancelled", count: s.count }
+}

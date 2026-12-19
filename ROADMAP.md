@@ -1,10 +1,12 @@
 # Tyle 嵌入式开发路线及验收记录
 
+当前优先完善寄存器 VM 的 Rust 绑定与 Plico 嵌入体验。
+
 每项以可运行示例、回归测试和实测记录验收。未验收项保持开放。
 
 | 阶段 | 工作 | 证据 |
 | --- | --- | --- |
-| P0 | str、Array、Map、迭代器、math、fmt、JSON、Option、Result、bytes 标准库 | [语义测试](crates/compiler/)tests/stdlib.rs)、[示例](examples/standard.tyl)，collect 仍逐项复制 |
+| P0 | str、Vec、Map、迭代器、math、fmt、JSON、Option、Result、bytes 标准库 | [语义测试](crates/compiler/)tests/stdlib.rs)、[示例](examples/standard.tyl)，collect 仍逐项复制 |
 | P0 | 字符串插值、静态格式检查、输出计费 | [插值测试](crates/compiler/)tests/stdlib.rs)、[后端对照](crates/wasm/)tests/differential.rs) |
 | P0 | 持久引用、弱引用、运行中回收、挂起任务根、宿主资源析构 | [长调用与弱引用](crates/compiler/)tests/roots.rs)、[GUI 回调](crates/tyle/)tests/bindings.rs)，寄存器 VM 可选保守扫描 |
 | P0 | 多文件、宿主加载器、跨包可见性、tyle.toml、Git 子包与锁文件 | [项目](crates/compiler/)tests/project.rs)、[本地 Git 集成](crates/cli/)tests/packages.rs)、[模块文档](MODULES.md)，远程传输待实测 |

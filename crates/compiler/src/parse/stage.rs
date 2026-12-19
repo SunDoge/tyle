@@ -94,6 +94,51 @@ pub(super) fn evaluate<'a>(groups: &mut Vec<Group<'a>>, arena: &'a Bump) -> Resu
     Ok(())
 }
 
+// Only module constants can determine a type layout. Evaluate a reference
+// through the usual checked constant machinery, once per distinct length.
+pub(super) fn array_lengths<'a>(
+    groups: &[Group<'a>],
+    arena: &'a Bump,
+) -> Result<BTreeMap<String, usize>> {
+    let mut needed = BTreeSet::new();
+    for g in groups {
+        let mut angles = Vec::new();
+        for (i, t) in g.iter().enumerate().skip(1) {
+            match t.text {
+                "<" => angles.push(g[i - 1].text == "Array"),
+                ">" if g[i - 1].text != "-" => {
+                    angles.pop();
+                }
+                "," if angles.last() == Some(&true)
+                    && g.get(i + 2).is_some_and(|x| x.text == ">") =>
+                {
+                    needed.insert(g[i + 1].text);
+                }
+                ";" if g.get(i + 2).is_some_and(|x| x.text == "]") => {
+                    needed.insert(g[i + 1].text);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut lengths = BTreeMap::new();
+    for g in groups
+        .iter()
+        .filter(|g| g[0].text == "const" && needed.remove(g[1].text))
+    {
+        let name = g[1];
+        if lengths.len() >= 32 {
+            return Err(limit(name.span));
+        }
+        let mut wrapper = tokens("const size = placeholder;", name.span)?;
+        wrapper[3] = name;
+        let value = stage(groups, Some(&wrapper), arena, false)?;
+        let length = value[0].text.parse().map_err(|_| failure(name.span))?;
+        lengths.insert(name.text.to_owned(), length);
+    }
+    Ok(lengths)
+}
+
 fn stage<'a>(
     groups: &[Group<'a>],
     expr: Option<&Group<'a>>,
@@ -130,7 +175,7 @@ fn stage<'a>(
     }
     let mut budget = 16384usize;
     for g in groups {
-        if !needed.contains(g[1].text)
+        if !needed.remove(g[1].text)
             || !(pure(g[0]) || matches!(g[0].text, "struct" | "enum" | "type" | "opaque" | "const"))
             || query(g)
         {
@@ -154,8 +199,16 @@ fn stage<'a>(
             defs.push(d);
         }
     }
+    let length = expr.is_some_and(|g| g[0].text == "const");
     if let Some(g) = expr {
-        let mut wrapper = tokens("fn entry()->type{return", span)?;
+        let mut wrapper = tokens(
+            if length {
+                "fn entry()->i64{return"
+            } else {
+                "fn entry()->type{return"
+            },
+            span,
+        )?;
         wrapper[0].attribute = Some(Attribute::Pure);
         wrapper[1].text = "_stage$entry";
         let body = &g[3..g.len() - 1];
@@ -166,13 +219,13 @@ fn stage<'a>(
         wrapper.extend(tokens(";}", span)?);
         defs.push(wrapper);
     }
-    let Checked { types, ir, .. } = expand::expand_groups(
+    let Checked { types, ir, .. } = expand::expand_prepared(
         defs,
         Registry::default(),
         arena,
         Token::new("", span),
         transforms,
-        BTreeSet::new(),
+        Default::default(),
     )?;
     let m = crate::constants::fold(verify_with(types, ir).map_err(|_| invalid())?)?;
     let Some(g) = expr else { return Ok(vec![]) };
@@ -237,7 +290,11 @@ fn stage<'a>(
             },
         );
     }
-    let Ok(Value::Type(out)) = vm.call("_stage$entry", &[], 4096) else {
+    let evaluated = vm.call("_stage$entry", &[], 4096);
+    if length && let Ok(Value::I64(n)) = evaluated {
+        return Ok(vec![Token::new(arena.alloc_str(&n.to_string()), span)]);
+    }
+    let Ok(Value::Type(out)) = evaluated else {
         return Err(invalid());
     };
     let name = types.name(out);

@@ -62,6 +62,7 @@ pub(crate) enum Code {
     Literal,
     Concat,
     Indexed,
+    FixedGet,
     ArrayGet,
     ScalarArray,
     SmallArray,
@@ -357,6 +358,11 @@ impl Stream {
                 }
                 Op::Native(d, crate::Native::Array(_), ref args) if args.len() <= 4 => {
                     Word(SmallArray, at(d), 0, 0)
+                }
+                Op::Native(d, crate::Native::Get, ref args)
+                    if types.fixed_array(f.regs[args[0]]).is_some() =>
+                {
+                    Word(FixedGet, at(d), at(args[0]), at(args[1]))
                 }
                 Op::Native(d, crate::Native::Get, ref args)
                     if !types.inline(f.regs[d])

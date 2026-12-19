@@ -1,9 +1,12 @@
+pub mod extension;
+mod target;
+pub use target::{Target, Width};
 mod constants;
 mod constructors;
 mod literals;
 mod lower;
 mod parse;
-pub use parse::project::{Loader, Project, ProjectIndex, Sources};
+pub use parse::project::{Loader, PackagePlan, PackageUnit, Project, ProjectIndex, Sources};
 pub use parse::source_spans;
 mod pure;
 pub mod reload;
@@ -37,6 +40,13 @@ pub fn compile(bytes: &[u8]) -> Result<VerifiedModule> {
     compile_module(bytes, false, Registry::default()).map(|(module, _)| module)
 }
 
+/// Resolve pointer-sized integer aliases before specialization and verification.
+pub fn compile_for_target(bytes: &[u8], target: Target) -> Result<VerifiedModule> {
+    let arena = bumpalo::Bump::new();
+    let checked = parse_file(bytes, &arena, Registry::default(), target)?;
+    finish(checked, false).map(|(module, _)| module)
+}
+
 /// Compile a script and require a zero-argument main. Keep this check
 /// next to the AST so diagnostics can identify the actual declaration.
 pub fn compile_script(bytes: &[u8]) -> Result<VerifiedModule> {
@@ -57,17 +67,24 @@ fn compile_module(
     registry: Registry,
 ) -> Result<(VerifiedModule, Option<Type>)> {
     let arena = bumpalo::Bump::new();
-    finish(parse_file(bytes, &arena, registry)?, require_main)
+    finish(
+        parse_file(bytes, &arena, registry, Target::HOST)?,
+        require_main,
+    )
 }
 fn parse_file<'a>(
     bytes: &'a [u8],
     arena: &'a bumpalo::Bump,
     registry: Registry,
+    target: Target,
 ) -> Result<parse::Checked<'a>> {
+    parse::module(source_text(bytes)?, arena, registry, target, None)
+}
+fn source_text(bytes: &[u8]) -> Result<&str> {
     if bytes.len() > MAX_BYTES {
         return Err(limit(Span::default()));
     }
-    let source = std::str::from_utf8(bytes).map_err(|e| {
+    std::str::from_utf8(bytes).map_err(|e| {
         let start = e.valid_up_to();
         diag(
             "E001",
@@ -77,15 +94,22 @@ fn parse_file<'a>(
                 end: e.error_len().map_or(bytes.len(), |len| start + len),
             },
         )
-    })?;
-    parse::module(source, arena, registry)
+    })
 }
 fn finish(checked: parse::Checked, require_main: bool) -> Result<(VerifiedModule, Option<Type>)> {
+    finish_with(checked, require_main, |_, _| Ok(()))
+}
+fn finish_with(
+    checked: parse::Checked,
+    require_main: bool,
+    inspect: impl FnOnce(&[parse::Decl], &VerifiedModule) -> Result<()>,
+) -> Result<(VerifiedModule, Option<Type>)> {
     let parse::Checked {
         state,
         functions,
         types,
         ir,
+        ..
     } = checked;
     if let Some(ty) = state {
         let init = functions.iter().find(|f| f.name.text == "init");
@@ -122,5 +146,7 @@ fn finish(checked: parse::Checked, require_main: bool) -> Result<(VerifiedModule
         }
     }
     let module = literals::fold(pure::fold(&functions, module)?)?;
-    Ok((constructors::optimize(module), state))
+    let module = constructors::optimize(module);
+    inspect(&functions, &module)?;
+    Ok((module, state))
 }

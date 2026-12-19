@@ -1,0 +1,14 @@
+// The host chooses the endpoint. This module can only read the release feed.
+
+struct Release {
+    version: str,
+    notes: str,
+}
+
+pub fn load() -> Result<str, str> {
+    let body = fetch_feed()?;
+    match json::decode(Release, body) {
+        .Ok(release) => Result<str, str>::Ok("Version ${release.version} · ${release.notes}"),
+        .Err(_) => Result<str, str>::Err("Invalid release data"),
+    }
+}

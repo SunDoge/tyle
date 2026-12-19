@@ -278,3 +278,41 @@ fn rejected_array_never_retains_earlier_fields() {
     assert_eq!(rt.heap.incremental_steps(), 1);
     assert_eq!(rt.heap.live(), 0);
 }
+
+#[test]
+fn reverse_registration_duplicates_and_dropped_roots_across_windows() {
+    let mut rt = Runtime::new(Limits {
+        objects: 2048,
+        ..Limits::default()
+    });
+    rt.heap.enable_incremental_gc();
+    let values: Vec<_> = (0..1200).map(|_| rt.heap.text("root").unwrap()).collect();
+    let mut guards = vec![];
+    for &v in values.iter().rev() {
+        guards.push(rt.heap.persist(v).unwrap());
+    }
+    for &v in &values[300..500] {
+        guards.push(rt.heap.persist(v).unwrap());
+    }
+    guards.drain(..1200);
+    for _ in 0..24 {
+        for _ in 0..96 {
+            rt.heap.text("unused").unwrap();
+        }
+        rt.collect_if_needed(&[]);
+        for &v in &values[300..500] {
+            assert_eq!(rt.heap.as_str(v), Ok("root"));
+        }
+    }
+    assert!(rt.heap.incremental_steps() > 10);
+    rt.collect(&[]);
+    assert_eq!(rt.heap.live(), 200);
+    for _ in 0..1848 {
+        guards.push(rt.heap.persist(Value::Bool(false)).unwrap());
+    }
+    assert_eq!(rt.heap.persist(values[300]).unwrap_err(), Trap::HeapLimit);
+    guards.clear();
+    let _again = rt.heap.persist(values[300]).unwrap();
+    rt.collect(&[]);
+    assert_eq!(rt.heap.live(), 1);
+}

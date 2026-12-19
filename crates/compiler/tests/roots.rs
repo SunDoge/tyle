@@ -85,12 +85,12 @@ fn incremental_steps_preserve_suspended_frames_and_heap_views() {
             for i in 0..2000 {
                 let words = "alpha123,beta1234".split(",");
                 let _ = words.get(0) + words.get(1);
-                let _ = json::decode(Array<Array<str>>, "[[\"some text\",\"more text\"],[]]");
+                let _ = json::decode(Vec<Vec<str>>, "[[\"some text\",\"more text\"],[]]");
             }
         }
         fn main()->str {
             let view = "preserve".to_uppercase().bytes();
-            let items = Array<bytes>(view);
+            let items = Vec<bytes>(view);
             task churn();
             let extra = wait();
             str.from_utf8(items.get(0)).unwrap_or("bad") + extra

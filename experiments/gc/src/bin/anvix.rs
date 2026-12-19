@@ -27,7 +27,7 @@ impl Loader for Inputs {
         if id == "build" {
             bytes.extend_from_slice(
                 br#"
-pub fn workload() -> Array<Rule> {
+pub fn workload() -> Vec<Rule> {
     build(BuildContext {
         package: ".", host: "x86_64-unknown-linux-gnu", target: "x86_64-unknown-linux-gnu",
         host_os: "linux", target_os: "linux", target_arch: "x86_64", target_abi: "gnu",

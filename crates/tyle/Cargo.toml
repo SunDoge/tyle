@@ -12,6 +12,7 @@ description = "Typed Rust bindings for embedding Tyle scripts"
 workspace = true
 
 [dependencies]
+snafu.workspace = true
 tyle-compiler.workspace = true
 tyle-vm.workspace = true
 tyle-macros.workspace = true

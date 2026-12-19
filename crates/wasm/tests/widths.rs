@@ -35,7 +35,7 @@ fn widths_and_layout() {
         Ok(Value::U8(255)),
     );
     check(
-        "fn main()->i32{return Array<i32>(2,3,-7).iter().sum();}",
+        "fn main()->i32{return Vec<i32>(2,3,-7).iter().sum();}",
         Ok(Value::I32(-2)),
     );
     check(
@@ -326,23 +326,23 @@ fn optimized_loops_preserve_every_fuel_boundary() {
 #[test]
 fn arrays_escape_bounds_and_snapshot() {
     check(
-        "fn main()->u8{let mut x=3u8;let a=Array<u8>(x,9);x=8;return a.get(0);}",
+        "fn main()->u8{let mut x=3u8;let a=Vec<u8>(x,9);x=8;return a.get(0);}",
         Ok(Value::U8(3)),
     );
     check(
-        "fn main()->i64{return Array<i64>(1,2).get(2);}",
+        "fn main()->i64{return Vec<i64>(1,2).get(2);}",
         Err(Trap::Bounds),
     );
     check(
-        "fn main()->i64{let a=Array<i64>(1/0,3);return a.get(1);}",
+        "fn main()->i64{let a=Vec<i64>(1/0,3);return a.get(1);}",
         Err(Trap::DivisionByZero),
     );
     check(
-        "fn main()->i64{let a=Array<i64>(1,2,3);return a.len()+a.get(1);}",
+        "fn main()->i64{let a=Vec<i64>(1,2,3);return a.len()+a.get(1);}",
         Ok(Value::I64(5)),
     );
     check(
-        "fn main()->i32{let a=Array<i32>(4,5,6,7,8);return a.iter().sum();}",
+        "fn main()->i32{let a=Vec<i32>(4,5,6,7,8);return a.iter().sum();}",
         Ok(Value::I32(30)),
     );
 }
@@ -355,7 +355,7 @@ fn fused_calls_and_dynamic_indices_replay_traps() {
             return recurse(i-1)+recurse(i-2);
         }
         fn array(i:i64)->i64{
-            let a=Array<i64>(i,20,30,40,50,60);
+            let a=Vec<i64>(i,20,30,40,50,60);
             return a.get(i);
         }
         fn shift(i:i64)->i64{return i-1;}
@@ -439,7 +439,7 @@ fn arithmetic_and_short_circuit_across_backends() {
     check("fn main()->i8{-128i8 % -1i8}", Err(Trap::Overflow));
     check("fn main()->u32{7u32%0}", Err(Trap::DivisionByZero));
     check(
-        r#"fn main()->i64{let a=Array<i64>(42);a.first().unwrap_or(0)}"#,
+        r#"fn main()->i64{let a=Vec<i64>(42);a.first().unwrap_or(0)}"#,
         Ok(Value::I64(42)),
     );
     check(

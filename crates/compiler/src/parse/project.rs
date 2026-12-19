@@ -3,7 +3,9 @@
 use super::*;
 use bumpalo::Bump;
 use std::collections::{BTreeMap, BTreeSet};
+mod plan;
 mod syntax;
+pub use plan::{PackagePlan, PackageUnit};
 
 pub type Sources = Vec<(String, Vec<u8>)>;
 /// Resolve a file-local specifier to a canonical package identity. The loader
@@ -15,6 +17,7 @@ pub trait Loader {
 }
 #[derive(Default)]
 pub struct Project {
+    target: Target,
     files: Vec<File>,
     tests: Vec<(String, Span)>,
     end: usize,
@@ -160,6 +163,7 @@ struct Unit<'a> {
     groups: Vec<Vec<Token<'a>>>,
 }
 struct Graph<'a> {
+    target: Target,
     arena: &'a Bump,
     units: Vec<Unit<'a>>,
     loaded: BTreeSet<String>,
@@ -229,6 +233,17 @@ fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &
     Ok((specifier, alias))
 }
 impl Project {
+    /// Cached tokens already contain the resolved pointer-width aliases.
+    pub fn set_target(&mut self, target: Target) {
+        if self.target != target {
+            self.reset();
+            self.target = target;
+            if let Some(cache) = &mut self.syntax_cache {
+                *cache = syntax::Cache::default();
+            }
+        }
+    }
+
     pub fn enable_index(&mut self) {
         self.index = Some(ProjectIndex::default());
     }
@@ -285,7 +300,7 @@ impl Project {
     pub fn compile_file(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedModule> {
         self.reset();
         let arena = Bump::new();
-        let checked = crate::parse_file(bytes, &arena, Registry::default())?;
+        let checked = crate::parse_file(bytes, &arena, Registry::default(), self.target)?;
         self.finish(checked, require_main, None)
     }
     pub fn compile(
@@ -322,10 +337,22 @@ impl Project {
         require_main: bool,
         prelude: Option<&str>,
     ) -> Result<VerifiedModule> {
-        self.reset();
         let arena = Bump::new();
+        let checked = self.check_project(entry, loader, prelude, &arena)?;
+        self.finish(checked, require_main, Some(entry))
+    }
+
+    fn check_project<'a>(
+        &mut self,
+        entry: &'a str,
+        loader: &mut dyn Loader,
+        prelude: Option<&str>,
+        arena: &'a Bump,
+    ) -> Result<Checked<'a>> {
+        self.reset();
         let mut graph = Graph {
-            arena: &arena,
+            target: self.target,
+            arena,
             units: vec![],
             loaded: BTreeSet::new(),
             visiting: BTreeSet::new(),
@@ -339,8 +366,7 @@ impl Project {
             graph.visiting.remove(entry);
         }
         graph.load(self, loader, entry, Span::default())?;
-        let checked = graph.link(self, entry, prelude)?;
-        self.finish(checked, require_main, Some(entry))
+        graph.link(self, entry, prelude)
     }
     fn finish(
         &mut self,
@@ -479,8 +505,8 @@ impl<'a> Graph<'a> {
             syntax::shift_span(&mut diagnostic.span, file.start);
             diagnostic
         };
-        let mut tokens =
-            tokenize(self.arena.alloc_str(source), Some(self.arena)).map_err(relocate)?;
+        let mut tokens = source_tokens(self.arena.alloc_str(source), self.arena, self.target)
+            .map_err(relocate)?;
         let count = tokens.len();
         if count > MAX_TOKENS - self.tokens {
             return Err(limit(at));
@@ -633,13 +659,40 @@ impl<'a> Access<'a> {
         Ok(())
     }
 }
+struct Qualified<'a> {
+    all: Vec<Vec<Token<'a>>>,
+    types: Registry,
+    reserved: BTreeSet<String>,
+    access: Access<'a>,
+}
+
 impl<'a> Graph<'a> {
     fn link(
-        mut self,
+        self,
         project: &mut Project,
         entry: &str,
         prelude: Option<&str>,
     ) -> Result<Checked<'a>> {
+        let arena = self.arena;
+        let Qualified {
+            mut all,
+            types,
+            reserved,
+            access,
+        } = self.qualify(project, entry, prelude)?;
+        stage::evaluate(&mut all, arena)?;
+        let eof = Token::new("", Span::default());
+        let checked = expand::expand_groups(all, types, arena, eof, false, reserved)?;
+        access.check(project, &checked)?;
+        Ok(checked)
+    }
+
+    fn qualify(
+        mut self,
+        project: &mut Project,
+        entry: &str,
+        prelude: Option<&str>,
+    ) -> Result<Qualified<'a>> {
         let mut tables = BTreeMap::<String, Symbols>::new();
         let mut reserved = BTreeSet::new();
         let mut imports = BTreeSet::new();
@@ -813,11 +866,12 @@ impl<'a> Graph<'a> {
                 all.push(out);
             }
         }
-        stage::evaluate(&mut all, self.arena)?;
-        let eof = Token::new("", Span::default());
-        let checked = expand::expand_groups(all, types, self.arena, eof, false, reserved)?;
-        access.check(project, &checked)?;
-        Ok(checked)
+        Ok(Qualified {
+            all,
+            types,
+            reserved,
+            access,
+        })
     }
 }
 

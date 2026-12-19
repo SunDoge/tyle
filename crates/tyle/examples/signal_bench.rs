@@ -32,6 +32,11 @@ fn mount_fanout()->Signal<i64>{
     for i in 0..100 { watch(s); }
     s
 }
+fn mount_large()->Signal<i64>{
+    let s=signal(0);
+    for i in 0..1000 { watch(s); }
+    s
+}
 fn change(s:Signal<i64>,n:i64)->i64 {s.set(n);s.get()}
 fn burst(s:Signal<i64>,n:i64)->i64 {
     batch([s,n] || {for i in 0..10 {s.set(n*10+i);}});
@@ -63,12 +68,15 @@ fn measure(module: &Module, backend: &str, round: usize, init: &str, update: &st
     let (initial, per_call, iterations) = match init {
         "mount" => (1000, 1, 2000),
         "mount_computed" => (1, 1, 2000),
+        "mount_large" => (1000, 1000, 50),
         _ => (100, 100, 200),
     };
     assert_eq!(counter.swap(0, Ordering::Relaxed), initial);
+    let mut gc = vec![];
     let mut samples = Vec::with_capacity(iterations);
     for i in 1..=iterations + 50 {
         let n = i as i64;
+        let count = vm.heap().collections();
         let start = Instant::now();
         let result = vm.call(update, &[*first, Value::I64(n)], FUEL).unwrap();
         let elapsed = start.elapsed().as_nanos();
@@ -79,26 +87,35 @@ fn measure(module: &Module, backend: &str, round: usize, init: &str, update: &st
         assert_eq!(counter.swap(0, Ordering::Relaxed), per_call);
         if i > 50 {
             samples.push(elapsed);
+            if vm.heap().collections() != count {
+                gc.push(elapsed);
+            }
         }
     }
     samples.sort_unstable();
+    gc.sort_unstable();
+    let gc_p99 = gc.get(gc.len() * 99 / 100).copied().unwrap_or(0);
     println!(
-        "{round},{backend},{init},{update},{iterations},{mount},{},{},{}",
+        "{round},{backend},{init},{update},{iterations},{mount},{},{},{},{},{gc_p99}",
         samples[iterations / 2],
         samples[iterations * 95 / 100],
-        samples[iterations * 99 / 100]
+        samples[iterations * 99 / 100],
+        gc.len()
     );
 }
 
 fn main() {
     let module = signals::compile(SOURCE).unwrap();
-    println!("round,backend,setup,operation,iterations,mount_ns,p50_ns,p95_ns,p99_ns");
+    println!(
+        "round,backend,setup,operation,iterations,mount_ns,p50_ns,p95_ns,p99_ns,gc_calls,gc_call_p99_ns"
+    );
     for round in 1..=6 {
         for (setup, update) in [
             ("mount", "change"),
             ("mount", "burst"),
             ("mount_computed", "change"),
             ("mount_fanout", "change"),
+            ("mount_large", "change"),
         ] {
             measure(&module, "tyle", round, setup, update);
         }

@@ -33,7 +33,7 @@ fn json_schema_handles_escaping_nesting_and_collection() {
     let m = compile(
         br#"
         struct Inner { a:u64, b:str }
-        struct Data { first:Inner, list:Array<Array<str>>, number:f32 }
+        struct Data { first:Inner, list:Vec<Vec<str>>, number:f32 }
         fn parse(s:str)->str{
             return match json::decode(Data,s){
                 Result<Data,str>::Ok(v)=>v.first.b+v.list.get(0).get(1),
@@ -45,9 +45,9 @@ fn json_schema_handles_escaping_nesting_and_collection() {
                 Result<f32,str>::Ok(_)=>true, Result<f32,str>::Err(_)=>false
             };
         }
-        fn words(s:str)->Array<str>{
-            return match json::decode(Array<str>,s){
-                Result<Array<str>,str>::Ok(v)=>v, Result<Array<str>,str>::Err(_)=>Array<str>()
+        fn words(s:str)->Vec<str>{
+            return match json::decode(Vec<str>,s){
+                Result<Vec<str>,str>::Ok(v)=>v, Result<Vec<str>,str>::Err(_)=>Vec<str>()
             };
         }
     "#,
@@ -190,8 +190,8 @@ fn small_pages_do_not_require_one_reservation_per_page() {
 fn repeated_empty_arrays_share_storage_without_surviving_collection() {
     let module = compile(
         br#"
-        fn strings()->Array<str> { Array<str>() }
-        fn numbers()->Array<i64> { Array<i64>() }
+        fn strings()->Vec<str> { Vec<str>() }
+        fn numbers()->Vec<i64> { Vec<i64>() }
     "#,
     )
     .unwrap();

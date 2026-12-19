@@ -415,6 +415,11 @@ impl<'a> Builder<'a> {
         }
     }
     fn elaborate(&mut self, e: &Expr<'a>, expected: Option<Annotation>) -> Result<Reg> {
+        let r = self.elaborate_inner(e, expected)?;
+        e.inferred.set(Some(self.regs[r]));
+        Ok(r)
+    }
+    fn elaborate_inner(&mut self, e: &Expr<'a>, expected: Option<Annotation>) -> Result<Reg> {
         use Expression::*;
         let s = e.span;
         *self.work = self.work.checked_sub(1).ok_or_else(|| limit(s))?;
@@ -475,6 +480,7 @@ impl<'a> Builder<'a> {
             Data(t, bytes) => return self.native(Native::Literal(*t, bytes.clone()), vec![], s),
             Field(x, n) => return self.field(x, *n, s),
             Conditional(cond, yes, no) => return self.conditional(cond, yes, no, expected, s),
+            Array(items, count) => return self.array_literal(items, *count, expected, s),
             Tuple(items) => return self.tuple(items, expected, s),
             TryBlock(body, tail) => return self.try_block(body, tail, expected, s),
             Try(x) => return self.propagate(x, s),

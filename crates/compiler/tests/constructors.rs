@@ -127,8 +127,8 @@ fn rejected_rewrite_retains_original_module() {
 fn shared_array_keeps_its_independent_snapshot() {
     let m = compile(
         br#"
-        struct List { items:Array<i64> }
-        fn empty()->List { List{items:Array<i64>()} }
+        struct List { items:Vec<i64> }
+        fn empty()->List { List{items:Vec<i64>()} }
         fn add(list:List,x:i64)->List { List{items:list.items.push(x)} }
         fn main(n:i64)->i64 {
             let mut sum=0;
@@ -163,7 +163,7 @@ fn private_append_chain_fuses_and_only_constant_fields_leave_loop() {
         fn main(n:i64)->i64 {
             let mut sum=0;
             for i in 0..n {
-                let xs=Array<Property>().push(property(7)).push(property(i));
+                let xs=Vec<Property>().push(property(7)).push(property(i));
                 sum=sum+xs.get(0).value+xs.get(1).value;
             }
             sum
@@ -218,7 +218,7 @@ fn append_does_not_cross_a_checked_expression() {
         fn main(n:i64)->i64 {
             let mut sum=0;
             for i in 0..n {
-                let xs=Array<i64>(5).push(4/i);
+                let xs=Vec<i64>(5).push(4/i);
                 sum=sum+xs.get(0);
             }
             sum
@@ -247,12 +247,12 @@ fn nested_and_sequential_loops_keep_dynamic_values_local() {
             for i in 0..n {
                 if i==1 {continue;}
                 for j in 0..n {
-                    let xs=Array<Pair>().push(Pair{a:2,b:3}).push(Pair{a:i,b:j});
+                    let xs=Vec<Pair>().push(Pair{a:2,b:3}).push(Pair{a:i,b:j});
                     sum=sum+xs.get(0).a+xs.get(1).a+xs.get(1).b;
                 }
             }
             for i in 0..n {
-                let ys=Array<Pair>().push(Pair{a:4,b:5});
+                let ys=Vec<Pair>().push(Pair{a:4,b:5});
                 sum=sum+ys.get(0).b;
             }
             sum

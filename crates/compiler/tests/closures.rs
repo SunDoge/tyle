@@ -54,7 +54,7 @@ fn captured_adapters_and_temporary_blocks() {
  fn main()->i64{
    let x=3;
    let f=[x] |n:i64| n*x;
-   let xs=Array<i64>(1,2,3);
+   let xs=Vec<i64>(1,2,3);
    let y=xs.iter().map(f).map([x] |n| n+x).filter([] |n| 6<n).fold(0,[] |a,b| a+b);
    return y + now() |v| {v+x};
  }"#),
@@ -247,10 +247,10 @@ fn nested_signatures_and_generic_inference() {
     "#),
         42
     );
-    let m = compile(b"fn f(xs:Array<fn(i64,bool)->fn()->i64>)->i64{return 1;}").unwrap();
+    let m = compile(b"fn f(xs:Vec<fn(i64,bool)->fn()->i64>)->i64{return 1;}").unwrap();
     assert!(
         m.registry()
-            .lookup("Array<fn(i64,bool)->fn()->i64>")
+            .lookup("Vec<fn(i64,bool)->fn()->i64>")
             .is_some()
     );
 }

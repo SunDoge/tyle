@@ -1,6 +1,12 @@
 use super::*;
 impl<'a> Builder<'a> {
     pub(super) fn native(&mut self, n: Native, inputs: Vec<Reg>, s: Span) -> Result<Reg> {
+        if matches!(n, Native::Length)
+            && let [r] = inputs.as_slice()
+            && let Some((_, len)) = self.types.fixed_array(self.regs[*r])
+        {
+            return self.literal(Value::I64(len as i64), s);
+        }
         if self.pure
             && matches!(
                 n,

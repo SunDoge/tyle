@@ -1,11 +1,46 @@
 # Signal 更新成本 · 2026-12-18
 
-当前只有 [Tyle 实现](../../crates/tyle/src/signals/graph.tyl)。Intel Core Ultra 9 285K，Linux x86_64，rustc 1.100.1，Cargo release，固定 CPU 4。[基准源码](../../crates/tyle/examples/signal_bench.rs)及[P0 逐轮数据](p0.csv)。
+当前只有 [Tyle 实现](../../crates/tyle/src/signals/graph.tyl)。Intel Core Ultra 9 285K，Linux x86_64，rustc 1.100.1，Cargo release，固定 CPU 4。[基准源码](../../crates/tyle/examples/signal_bench.rs)、[挂载与更新](scale.csv)、[整数集合](collections.csv)及[P0 逐轮数据](p0.csv)。
 
 ```sh
 cargo build --release --locked -p tyle --features signals --example signal_bench
 taskset -c 4 target/release/examples/signal_bench
 ```
+
+## 挂载、增量回收与大集合
+
+采用同一工作区的 release 配置，在独立副本检出 089ed6b 并复制当前两个基准文件，作为 before。after 使用本次优化。每组各 6 轮，依次执行 before、after、after、before。下表为每版 12 轮的中位数。Signal 基准沿用 P0 的预热、GC、计数和 fuel 设置，增加 1000 个订阅共享一个信号的广播场景，每轮预热 50 次、计时 50 次。挂载取 mount/change，每轮只计一次。时间不含脚本编译。
+
+| 工作量 | before | after |
+| --- | ---: | ---: |
+| 挂载 1000 行 | 8.841 ms | 5.912 ms |
+| 只改首行 p50 / p99 | 3.591 / 25.597 µs | 3.685 / 6.439 µs |
+| 只改首行，触发 GC 的调用 p99 | 26.630 µs | 6.921 µs |
+| 10 次批量写入 p50 / p99 | 14.457 / 36.761 µs | 14.852 / 17.683 µs |
+| 计算值读两次 p50 / p99 | 7.402 / 8.835 µs | 7.566 / 9.535 µs |
+| 广播 100 个订阅 p50 / p99 | 159.759 / 192.453 µs | 152.557 / 157.430 µs |
+| 广播 1000 个订阅 p50 / p99 | 3.450 / 3.499 ms | 1.510 / 1.815 ms |
+
+`gc_calls` 统计调用前后回收次数有变化的样本数。`gc_call_p99_ns` 包括这些调用的脚本和回收耗时，无法单独量出 GC 暂停时间。单行更新每轮 2000 次中有 63 次触发回收，两版相同。按基准的分位数算法，这 63 个样本的 p99 取最大值。单行与批量写的中位耗时略升，计算值场景也没有加速。
+
+宿主根按堆槽编号排序，增量回收只访问扫描区间内的根。注册时按容量压力清理失效弱引用。乱序注册可能移动已有条目。批次外的首次订阅直接调用，节点句柄真正释放后才扫描注册表。失效传播按层处理，避免扩展队列时重复复制已经访问过的节点。
+
+### 整数集合
+
+```sh
+cargo build --release --locked -p tyle --features signals --example collection_bench
+taskset -c 4 target/release/examples/collection_bench
+```
+
+[集合基准](../../crates/tyle/examples/collection_bench.rs)每次调用从空数组开始，依次去重插入 N 个整数，再按升序重复尝试 N 次并取一次快照。stride 1 为升序，683 生成步长与 N 互质的置换。每组预热一次，显式 GC 在计时外。每次调用上限 2 亿 fuel。结果为整次调用的毫秒数。
+
+| N | 升序 before → after | 乱序 before → after |
+| ---: | ---: | ---: |
+| 1024 | 0.899 → 0.187 | 0.896 → 0.178 |
+| 4096 | 12.661 → 0.756 | 12.681 → 0.729 |
+| 8192 | 49.750 → 1.533 | 49.782 → 1.474 |
+
+有序追加检查末项，重复查询用二分查找。较大的乱序集合在扩容时可用同一 VM 值池的第二段空间建立索引，索引另外占用一倍元素容量。额度不足时可退回线性查找。发生碰撞时逐项扣 fuel，极端输入仍可退化为线性查询。稳定删除要移动后续元素并重建已有索引。
 
 ## P0 与 Rust 版复测
 

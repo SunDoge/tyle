@@ -1,7 +1,9 @@
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const MAX_WIDTH: usize = 256;
+const INLINE_LIMIT: usize = 256;
+// A fixed array may use the entire payload limit plus its internal tag.
+pub const MAX_WIDTH: usize = INLINE_LIMIT + 1;
 pub const MAX_TYPES: usize = 512;
 pub const MAX_FRAME: usize = 16384;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -46,6 +48,23 @@ pub struct Descriptor {
     references: bool,
 }
 impl Descriptor {
+    fn fixed_array(&self) -> Option<(Type, usize)> {
+        let Kind::Struct(v) = &self.kind else {
+            return None;
+        };
+        if v.fields.len() > INLINE_LIMIT
+            || !self.name.starts_with("Array<")
+            || v.shape != Shape::Tuple
+        {
+            return None;
+        }
+        let element = v.fields.first()?.1;
+        v.fields
+            .iter()
+            .all(|(_, ty)| *ty == element)
+            .then_some((element, v.fields.len()))
+    }
+
     pub fn variants(&self) -> &[Variant] {
         match &self.kind {
             Kind::Enum(v) | Kind::Interface(v) => v,
@@ -153,6 +172,11 @@ impl Registry {
             .iter()
             .position(|d| d.name == name)
             .map(|i| self.id(i))
+    }
+    /// Fixed arrays are homogeneous tuple records. Check the complete
+    /// shape here because a host can supply arbitrary descriptor names.
+    pub fn fixed_array(&self, t: Type) -> Option<(Type, usize)> {
+        self.descriptor(t)?.fixed_array()
     }
     pub fn descriptor(&self, t: Type) -> Option<&Descriptor> {
         let Type::Named(id) = t else { return None };
@@ -393,7 +417,7 @@ impl Registry {
                 if !names.insert(&v.name)
                     || v.name.len() > 256
                     || v.name.is_empty()
-                    || v.fields.len() > MAX_WIDTH
+                    || v.fields.len() > INLINE_LIMIT
                     || v.shape == Shape::Unit && !v.fields.is_empty()
                 {
                     return Err("invalid variant");
@@ -422,6 +446,11 @@ impl Registry {
                 if d.width != usize::MAX {
                     continue;
                 }
+                let limit = if d.fixed_array().is_some() {
+                    MAX_WIDTH
+                } else {
+                    INLINE_LIMIT
+                };
                 let mut width = 1;
                 let mut references = false;
                 for v in d.variants() {
@@ -435,7 +464,7 @@ impl Registry {
                         }
                         sum = sum
                             .checked_add(w)
-                            .filter(|&n| n <= MAX_WIDTH)
+                            .filter(|&n| n <= limit)
                             .ok_or("inline width exceeded")?;
                     }
                     width = width.max(sum);

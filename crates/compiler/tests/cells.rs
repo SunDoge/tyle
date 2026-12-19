@@ -15,10 +15,10 @@ fn aliases_and_closures_share_the_same_cell() {
 fn check_cell_types_and_effects() {
     for source in [
         "fn f(){let _=Cell<i64>();}",
-        "fn f(c:Cell<Array<i64>>){let _=c.push(true);}",
-        "fn f(c:Cell<Array<bool>>){let _=c.insert_unique(true);}",
+        "fn f(c:Cell<Vec<i64>>){let _=c.push(true);}",
+        "fn f(c:Cell<Vec<bool>>){let _=c.insert_unique(true);}",
         "fn f(c:Cell<i64>){let _=c.remove_value(1);}",
-        "#[pure] fn f(c:Cell<Array<i64>>)->bool{c.insert_unique(1)}",
+        "#[pure] fn f(c:Cell<Vec<i64>>)->bool{c.insert_unique(1)}",
         "fn f(){let _=Cell<i64>(true);}",
         "fn f(c:Cell<i64>){c.set(false);}",
         "fn f(c:Cell<i64>)->bool{c.get()}",
@@ -95,9 +95,9 @@ fn trace_edits_across_gc_and_collect_unrooted_cycles() {
 #[test]
 fn array_edits_preserve_snapshots_and_rollback_across_collections() {
     let m=compile(br#"
-        fn make()->Cell<Array<i64>>{
-            let original=Array<i64>(1,2);
-            let c=Cell<Array<i64>>(original);
+        fn make()->Cell<Vec<i64>>{
+            let original=Vec<i64>(1,2);
+            let c=Cell<Vec<i64>>(original);
             let _=c.push(3);
             let before=c.get();
             let _=c.push(4);
@@ -105,11 +105,11 @@ fn array_edits_preserve_snapshots_and_rollback_across_collections() {
             if !c.insert_unique(5) || original.len()!=2 || before.len()!=3 || before.get(1)!=2 {let _=1/0;}
             c
         }
-        fn grow(c:Cell<Array<i64>>){
+        fn grow(c:Cell<Vec<i64>>){
             let _=c.remove_value(1);
             for i in 6..256 {let _=c.push(i);}
         }
-        fn read(c:Cell<Array<i64>>)->Array<i64>{c.get()}
+        fn read(c:Cell<Vec<i64>>)->Vec<i64>{c.get()}
     "#).unwrap();
     let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
@@ -158,12 +158,12 @@ fn reused_struct_and_array_payloads_trace_references_and_bound_allocations() {
         fn make()->Cell<Row>{Cell<Row>(Row{title:"initial"})}
         fn write(c:Cell<Row>,s:str)->bool{c.set(Row{title:s});true}
         fn title(c:Cell<Row>)->str{c.get().title}
-        fn rows()->Cell<Array<Row>>{
-            let c=Cell<Array<Row>>(Array<Row>());
+        fn rows()->Cell<Vec<Row>>{
+            let c=Cell<Vec<Row>>(Vec<Row>());
             for i in 0..128 {let _=c.push(Row{title:"row ${i}"});}
             c
         }
-        fn last(c:Cell<Array<Row>>)->str{c.get().get(127).title}
+        fn last(c:Cell<Vec<Row>>)->str{c.get().get(127).title}
     "#,
     )
     .unwrap();
@@ -196,4 +196,104 @@ fn reused_struct_and_array_payloads_trace_references_and_bound_allocations() {
     let last = vm.call("last", &[rows], 10000).unwrap();
     assert_eq!(vm.runtime.heap.as_str(last), Ok("row 127"));
     assert_eq!(vm.call("title", &[c], 10000).unwrap(), new);
+}
+
+#[test]
+fn integer_index_preserves_order_duplicates_and_transaction_boundaries() {
+    let m = compile(b"fn make()->Cell<Vec<i64>>{Cell<Vec<i64>>(Vec<i64>())}").unwrap();
+    let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    let cell = vm.call("make", &[], 1000).unwrap();
+    let _keep = vm.persist(cell).unwrap();
+    let rt = &mut vm.runtime;
+    rt.heap.enable_incremental_gc();
+    let mut expected = Vec::new();
+    let mut seed = 987654321u64;
+    for pass in 0..4 {
+        let saved = expected.clone();
+        rt.heap.begin_cell_edits().unwrap();
+        for i in 0..800 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let x = Value::I64(match (pass, i) {
+                (0, 0) => i64::MIN,
+                (0, 1..=300) => i,
+                (_, 301) => i64::MAX,
+                _ => (seed >> 54) as i64 - 512,
+            });
+            let (op, changed) = if i > 310 && i % 9 == 0 {
+                let pos = expected.iter().position(|v| *v == x);
+                if let Some(k) = pos {
+                    expected.remove(k);
+                }
+                (Native::CellRemoveValue, pos.is_some())
+            } else if i > 310 && i % 7 == 0 {
+                expected.push(x);
+                (Native::CellPush, true)
+            } else {
+                let add = !expected.contains(&x);
+                if add {
+                    expected.push(x);
+                }
+                (Native::CellInsertUnique, add)
+            };
+            let result = rt
+                .invoke(m.registry(), &op, &[cell, x], &mut 100000)
+                .unwrap();
+            assert_eq!(result, Value::Bool(changed));
+            if i % 97 == 0 {
+                rt.collect(&[]);
+            }
+        }
+        let commit = pass != 2;
+        rt.heap.finish_cell_edits(commit).unwrap();
+        if !commit {
+            expected = saved;
+        }
+        rt.collect(&[]);
+        let snap = rt
+            .invoke(m.registry(), &Native::CellGet, &[cell], &mut 100000)
+            .unwrap();
+        assert_eq!(rt.heap.values(snap).unwrap(), expected);
+    }
+}
+
+#[test]
+fn collision_chains_charge_fuel_before_editing() {
+    let m = compile(b"fn make()->Cell<Vec<i64>>{Cell<Vec<i64>>(Vec<i64>())}").unwrap();
+    let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    let cell = vm.call("make", &[], 1000).unwrap();
+    let rt = &mut vm.runtime;
+    // All keys hash to bucket zero at 128 slots.
+    let mut keys: Vec<_> = (0i64..)
+        .filter(|&x| (x as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 57 == 0)
+        .take(102)
+        .collect();
+    keys.reverse();
+    for &k in &keys[..100] {
+        assert_eq!(
+            rt.invoke(
+                m.registry(),
+                &Native::CellInsertUnique,
+                &[cell, Value::I64(k)],
+                &mut 10000
+            ),
+            Ok(Value::Bool(true))
+        );
+    }
+    let args = [cell, Value::I64(keys[100])];
+    assert_eq!(
+        rt.invoke(m.registry(), &Native::CellInsertUnique, &args, &mut 12),
+        Err(Trap::OutOfFuel)
+    );
+    assert_eq!(
+        rt.invoke(m.registry(), &Native::CellInsertUnique, &args, &mut 1000),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(
+        rt.invoke(m.registry(), &Native::CellInsertUnique, &args, &mut 1000),
+        Ok(Value::Bool(false))
+    );
 }

@@ -2,7 +2,7 @@
 
 Tyle 是用 Rust 实现的静态强类型嵌入式脚本语言。源码使用 `.tyl` 扩展名。编译器先检查类型，再由独立验证器检查指令，默认在寄存器 VM 上执行。宿主决定可调用的能力、内存和执行预算。
 
-[0.1.0 语言约定](LANGUAGE.md) · [版本说明与发布检查](RELEASE.md) · [示例](examples/quickstart.tyl)
+[0.1.0 语言约定](LANGUAGE.md) · [版本说明与发布检查](RELEASE.md) · [示例](examples/quickstart.tyl) · [Rust 宿主绑定](BINDINGS.md) · [Plico 网络面板](experiments/plico/UPDATES.md)
 
 ```sh
 cargo build --release --locked -p tyle-cli
@@ -17,7 +17,7 @@ Rust 嵌入可直接使用 [tyle 强类型绑定](BINDINGS.md)，支持 `pub fn`
 
 [Cell<T> 示例](examples/cells.tyl)演示如何在闭包和调用方之间共享可变状态。普通脚本可直接使用 `let n = Cell<i64>(0);` 和 `n.set(n.get() + 1);`。复制 Cell 会共享同一份状态，`set` 接受同型值并返回 `void`。创建、读取和写入都不能用于 `#[pure]` 函数。普通 VM 中已经执行的写入在 Trap 后仍然生效。
 
-`Cell<Array<T>>` 支持 `push(x)`，成功追加后返回 `true`。`Cell<Array<i64>>` 还支持 `insert_unique(x)` 和 `remove_value(x)`，返回是否发生修改。前者仅在值不存在时追加，后者移除首次匹配并保留其余顺序。两者都线性查找。普通数组仍按值使用，`get()` 取到的快照不会随后续写入变化。连续编辑可复用容量，取快照和事务内首次写入可能复制整个数组。
+`Cell<Vec<T>>` 支持 `push(x)`，成功追加后返回 `true`。`Cell<Vec<i64>>` 还支持 `insert_unique(x)` 和 `remove_value(x)`，返回是否发生修改。前者仅在值不存在时追加，后者移除首次匹配并保留其余顺序。连续去重插入时，有序列表使用尾部比较或二分查找，较大的乱序列表可在扩容时建立哈希索引。索引也计入 VM 堆额度，碰撞链按访问次数扣 fuel。稳定删除仍需线性移动。普通数组仍按值使用，`get()` 取到的快照不会随后续写入变化。连续编辑可复用容量，取快照和事务内首次写入可能复制整个数组。
 
 [可选 Signal 库](SIGNALS.md)支持按读取追踪依赖、惰性计算、订阅和批量更新。运行 `cargo run -p tyle --features signals --example signals`。
 
@@ -90,10 +90,11 @@ check 和 run 将诊断写入 stderr，遇第一个错误即停。文本行列�
 目录项目使用 [tyle.toml 和 Git 子包](MODULES.md)。运行 `cargo run -q -p tyle-cli -- run examples/project` 验证跨文件调用。单文件仍支持内联命名空间。
 
 - **函数与绑定**　[类型值](examples/types.tyl) 与 [循环](examples/sum.tyl)。函数支持前向引用和互递归。`let` 和参数不可重新赋值，`let mut` 允许同型赋值。内层块可遮蔽外层局部绑定，禁止隐藏类型、函数和模块。非 void 函数不能沿可达路径落出函数体。type_of 先执行一次实参。默认整数为受检 i64，除法向零截断。运行时 type 值不能用于静态标注。
-- **[数值](examples/numbers.tyl)**　支持 [i8/i16/i32/i64、u8/u16/u32/u64、f32/f64](LANGUAGE.md#定宽数值)。整数按声明宽度检查溢出，浮点按声明精度逐步舍入。`i64` 独立保存全部 64 位，范围为 −2⁶³ 到 2⁶³−1。`f64` 使用 IEEE 754 双精度，支持 `1.5`、`2e-3`、负号、四则运算和比较。浮点字面量必须有限。浮点除零按 IEEE 754 产生无穷或 NaN。混合运算须显式转换，`f64(i)` 对不能精确表示的整数舍入，`i64(x)` 向零截断，对非有限值或越界值触发 Overflow。无 NaN 装箱。
+- **[数值](examples/numbers.tyl)**　支持 [i8/i16/i32/i64、u8/u16/u32/u64、usize/isize、f32/f64](LANGUAGE.md#定宽数值)。整数按声明宽度检查溢出，浮点按声明精度逐步舍入。`i64` 独立保存全部 64 位，范围为 −2⁶³ 到 2⁶³−1。`f64` 使用 IEEE 754 双精度，支持 `1.5`、`2e-3`、负号、四则运算和比较。浮点字面量必须有限。浮点除零按 IEEE 754 产生无穷或 NaN。混合运算须显式转换，`f64(i)` 对不能精确表示的整数舍入，`i64(x)` 向零截断，对非有限值或越界值触发 Overflow。无 NaN 装箱。
 - **模式匹配**　[枚举与 match](examples/build.tyl)。支持单元、位置和具名载荷。具名参数按源码顺序求值、按声明顺序存储。已知目标枚举时可直接构造 `.Ok(user)`，见 [JSON 校验示例](examples/validation.tyl)。模式可写 `.Ok(.Some(n))` 或 `.Done { code, .. }`，支持完整路径、通配符 `_`、整数和布尔字面量。见[模式简写](LANGUAGE.md#match-模式简写)。守卫不参与穷尽证明。E212 表示被遮蔽的模式，E213 附遗漏样例，E214 表示模式矩阵超出预算。禁止递归内联布局和枚举隐式相等。
 - **数据类型**　不可变 UTF-8 文本 str 与二进制 bytes。`text.bytes()` 提供零拷贝视图，`str.from_utf8(data)` 检查编码，`text.chars()` 按 Unicode 标量遍历。见[示例](examples/utf8.tyl)和 [Rust 互操作](RUNTIME.md#rust-字符串互操作)。`struct` 按名义区分，`type A = B;` 声明透明别名。用 `module geometry { struct Point { x:i64 } }` 定义同一源码内的命名空间，通过 `geometry::Point` 引用。通过 `type_info(t).name`、`type_info(t).fields`、`type_info(t).variants` 读取反射信息，后两者返回 JSON 描述字符串。宿主可直接读取 Registry 的结构化描述。opaque 声明的对象只能由宿主提供。用 [ptr<T> 和 HostPtr](RUNTIME.md#rust-对象与动态分发) 可从脚本调用 Rust trait 对象。
 - **精确类型**　类型字面量、不可变别名和 type_of 可保留精确类型，`Type<User>` 限定特定类型值，允许拓宽为 type。在 `if t == User { ... }` 内可收窄不可变的动态类型。见[解码示例](examples/json.tyl)和[测试](crates/compiler/)tests/runtime.rs)。[JSON 解码](LANGUAGE.md#json-解码) 支持数值、布尔、字符串、嵌套结构体、数组、Option、字符串键 Map 和枚举。null 或缺失字段仅对 Option 合法。解码错误以 str 返回。
+- **[数组](examples/arrays.tyl)**　动态集合写作 `Vec<T>`，定长值写作 `Array<T, N>`，两者都支持 `xs[i]`。旧的 `Array<T>` 要改成 `Vec<T>`，包括构造函数、签名和 JSON 解码的目标类型。见[长度与初始化规则](LANGUAGE.md#容器操作)。
 - **泛型**　[泛型与容器](examples/containers.tyl)。按需单态化函数、枚举和结构体。可以显式写出 `identity::<i64>(42)`，也可以让编译器从调用位置推导。Option 和 Result 使用普通泛型枚举定义。[try 块](examples/try.tyl) 用末尾表达式构造 Ok，`?` 把 Err 传播到最近的 try 或兼容的返回边界。Option 返回函数也支持传播 None。Trap 始终终止调用。[容器方法](LANGUAGE.md#容器操作) `xs.push(v)` 和 `m.put(k, v)` 返回新容器，`m.get(k)` 读取值，`m.keys()` 按首次插入顺序返回键。`s.len()` 对字符串计 UTF-8 字节。`s.intern()` 将 str 规范化为受限 atom。浮点数可作容器元素和 Map 的值，暂不支持浮点键。
 - **编译期计算**　[编译期求值与类型派生](examples/pure.tyl) 在独立的验证后 VM 中执行。后端选择、两套执行器的测量与限制见[测量记录](MEASUREMENTS.md)。
 
@@ -133,10 +134,10 @@ fn choose<T>(sample: T) -> type { return T; }
 type Width = choose(1.0);
 
 fn identity<T>(x: T) -> T { return x; }
-fn empty<T>() -> Array<T> { return Array<T>(); }
+fn empty<T>() -> Vec<T> { return Vec<T>(); }
 
 fn main() -> Width {
-    let widths: Array<Width> = empty();
+    let widths: Vec<Width> = empty();
     let items = widths.push(16).push(24);
     let extra: Width = identity(2);
     return items.iter().map(identity).sum() + extra;

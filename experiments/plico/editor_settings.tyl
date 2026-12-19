@@ -1,0 +1,74 @@
+#[component]
+fn settings(s: Editor) {
+    column(16) {
+        title("Editor settings");
+        appearance(s);
+        behavior(s);
+        preview(s);
+        row(10) {
+            submit("Save changes") { Editor { draft: s.draft, saved: s.draft } };
+            button("Revert") { Editor { draft: s.saved, saved: s.saved } };
+            button("Restore defaults") { edit(s, defaults()) };
+            hint(status(s));
+        };
+    };
+}
+
+#[component]
+fn appearance(s: Editor) {
+    card(10) {
+        heading("Typography");
+        row(12) {
+            text("Font size");
+            button("Smaller") { resize(s, -1) };
+            text("${s.draft.size} px");
+            button("Larger") { resize(s, 1) };
+        };
+        hint("Choose a size between 12 and 24 pixels.");
+    };
+}
+
+#[component]
+fn behavior(s: Editor) {
+    card(12) {
+        heading("Reading code");
+        toggle("Line numbers", s.draft.numbers) {
+            edit(s, Prefs { size: s.draft.size, numbers: !s.draft.numbers, wrap: s.draft.wrap })
+        };
+        toggle("Word wrap", s.draft.wrap) {
+            edit(s, Prefs { size: s.draft.size, numbers: s.draft.numbers, wrap: !s.draft.wrap })
+        };
+    };
+}
+
+#[component]
+fn preview(s: Editor) {
+    card(10) {
+        heading("Live preview");
+        rule();
+        code(sample(), s.draft.size, s.draft.wrap, s.draft.numbers);
+    };
+}
+
+fn edit(s: Editor, draft: Prefs) -> Editor {
+    Editor { draft: draft, saved: s.saved }
+}
+
+fn resize(s: Editor, delta: i64) -> Editor {
+    let size = s.draft.size + delta;
+    if size < 12 || 24 < size { return s; }
+    edit(s, Prefs { size: size, numbers: s.draft.numbers, wrap: s.draft.wrap })
+}
+
+fn status(s: Editor) -> str {
+    if s.draft.size != s.saved.size || s.draft.numbers != s.saved.numbers || s.draft.wrap != s.saved.wrap {
+        return "Unsaved changes";
+    }
+    "Saved"
+}
+
+fn sample() -> str {
+    "fn greeting() -> str {\n    let message = \"Welcome back. Your workspace is ready.\";\n    message\n}"
+}
+
+pub fn defaults() -> Prefs { Prefs { size: 16, numbers: true, wrap: true } }

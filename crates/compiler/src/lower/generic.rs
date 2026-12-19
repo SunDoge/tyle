@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 #[derive(Default)]
 pub(crate) struct Generics {
+    pub lengths: BTreeMap<String, usize>,
     pub interfaces: super::interfaces::Interfaces,
     pub reserved: std::collections::BTreeSet<String>,
     pub signatures: BTreeMap<String, Signature>,
@@ -29,6 +30,20 @@ fn unresolved(span: Span) -> Diagnostic {
     )
 }
 
+pub(crate) fn array_length(size: &Token, lengths: &BTreeMap<String, usize>) -> Result<usize> {
+    size.text
+        .parse()
+        .ok()
+        .or_else(|| lengths.get(size.text).copied())
+        .filter(|n| (1..=256).contains(n))
+        .ok_or_else(|| {
+            diag(
+                "E261",
+                "array length must be a literal or named integer constant in 1..=256",
+                size.span,
+            )
+        })
+}
 pub(crate) fn canonical(name: &str, args: &[&str]) -> String {
     if name == "fn"
         && let Some((result, params)) = args.split_last()
@@ -162,6 +177,9 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|&t| self.types.name(t))
             .collect::<Vec<_>>();
+        self.specialize_names(name, args, span)
+    }
+    pub(super) fn specialize_names(&self, name: &str, args: Vec<&str>, span: Span) -> Result<Type> {
         if let Some(ty) = self.types.lookup(&canonical(name, &args)) {
             return Ok(ty);
         }

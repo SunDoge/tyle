@@ -3,8 +3,16 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(super) struct Key(i64);
+pub(super) struct Key(i64, Option<Arc<AtomicBool>>);
+impl Drop for Key {
+    fn drop(&mut self) {
+        if let Some(flag) = &self.1 {
+            flag.store(true, Ordering::Release);
+        }
+    }
+}
 struct Entry {
     owner: Option<Weak<Key>>,
     value: Persistent<Value>,
@@ -17,7 +25,7 @@ pub(super) struct Pool {
     next: i64,
     checkpoint: i64,
     removed: BTreeMap<i64, Entry>,
-    collections: Option<usize>,
+    dirty: Arc<AtomicBool>,
     dead: Vec<i64>,
 }
 impl Pool {
@@ -27,7 +35,7 @@ impl Pool {
         } else {
             drop(self.slots.split_off(&self.checkpoint));
             self.slots.append(&mut self.removed);
-            self.collections = None;
+            self.dirty.store(true, Ordering::Release);
         }
         self.checkpoint = self.next;
     }
@@ -52,16 +60,16 @@ impl Pool {
         }
         let id = self.next;
         self.next = id.checked_add(1).ok_or(Trap::HeapLimit)?;
-        let key = Arc::new(Key(id));
+        let key = Arc::new(Key(id, (!pin).then(|| self.dirty.clone())));
         let owner = (!pin).then(|| Arc::downgrade(&key));
         let value = h.persist(v)?;
         let token = ptr.share(h, key)?;
         self.slots.insert(id, Entry { owner, value });
         Ok(token)
     }
-    fn dead(&mut self, h: &Heap) -> Value {
-        if self.collections != Some(h.collections()) {
-            self.collections = Some(h.collections());
+    fn dead(&mut self) -> Value {
+        // Sweeping unrelated objects cannot invalidate a registered key.
+        if self.dirty.swap(false, Ordering::AcqRel) {
             self.dead = self
                 .slots
                 .iter()
@@ -182,7 +190,7 @@ pub(super) fn bind(vm: &mut Vm, limit: usize) -> Result<Arc<Mutex<Pool>>, Trap> 
             Ok(Value::Bool(true))
         }),
     );
-    bind("poolDead", &[], I64, Box::new(|t, h, _| Ok(t.dead(h))));
+    bind("poolDead", &[], I64, Box::new(|t, _, _| Ok(t.dead())));
     bind(
         "poolLimit",
         &[],

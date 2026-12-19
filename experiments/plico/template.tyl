@@ -1,0 +1,13 @@
+// Evaluated once when the host loads the module. No frame or row inputs.
+pub fn template() -> Vec<Op> {
+    Vec<Op>(
+        Op::Column(2),
+        Op::RepeatRow { gap: 4, height: 24 },
+        Op::Label { prefix: "Item ", separator: ": ", dynamic_row: 0, binding: "counter" },
+        Op::Button("Open")
+    )
+}
+
+pub fn counter(revision: i64) -> i64 {
+    revision
+}

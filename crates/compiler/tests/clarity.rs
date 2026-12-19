@@ -149,11 +149,11 @@ fn numeric_constraints_are_exact_in_both_directions() {
             "E229",
         );
     }
-    for pair in ["Array<f64>(0.25),1", "1,Array<f64>(0.25)"] {
+    for pair in ["Vec<f64>(0.25),1", "1,Vec<f64>(0.25)"] {
         let params = if pair.starts_with("1,") {
-            "x:T,xs:Array<T>"
+            "x:T,xs:Vec<T>"
         } else {
-            "xs:Array<T>,x:T"
+            "xs:Vec<T>,x:T"
         };
         assert_eq!(
             run(&format!(

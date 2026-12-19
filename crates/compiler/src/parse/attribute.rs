@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Attribute {
+    Extension(u16),
     Test,
     TupleType,
     NoEscape,
@@ -23,6 +24,13 @@ pub(super) fn misplaced(span: Span) -> Diagnostic {
 }
 
 pub(super) fn prefix(src: &[Token], i: &mut usize) -> Result<Option<Attribute>> {
+    prefix_with(src, i, None)
+}
+pub(super) fn prefix_with(
+    src: &[Token],
+    i: &mut usize,
+    extensions: Option<&extension::Compiler>,
+) -> Result<Option<Attribute>> {
     let mut found = None;
     while let Some(hash) = src.get(*i).filter(|t| t.text == "#") {
         let malformed = || diag("E106", "expected #[name] without arguments", hash.span);
@@ -39,6 +47,9 @@ pub(super) fn prefix(src: &[Token], i: &mut usize) -> Result<Option<Attribute>> 
             "test" => Attribute::Test,
             "pure" => Attribute::Pure,
             "trailing" => Attribute::Trailing,
+            _ if let Some(id) = extensions.and_then(|c| c.id(name.text)) => {
+                Attribute::Extension(id)
+            }
             _ => {
                 return Err(Diagnostic {
                     code: "E105",

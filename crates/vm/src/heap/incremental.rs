@@ -135,7 +135,10 @@ impl Incremental {
 
 fn edges(data: &Stored<'_>) -> Range<usize> {
     match data {
-        Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _) => r.clone(),
+        // Only homogeneous i64 arrays can acquire these lookup modes. Their
+        // items and the optional bucket table contain no heap references.
+        Stored::Buffer(_, _, buffer::Lookup::Ordered | buffer::Lookup::Hashed) => 0..0,
+        Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => r.clone(),
         _ => 0..0,
     }
 }
@@ -206,7 +209,7 @@ impl<'a> Heap<'a> {
                         return self.publish_cell(ty, Stored::Bytes(hole), padding);
                     }
                 }
-                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _) => {
+                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => {
                     debug_assert_eq!(r.end, self.values.len());
                     if let Some(hole) = gc.take_values(&self.values, r.len()) {
                         self.values.copy_within(r.clone(), hole.start);
@@ -293,7 +296,13 @@ impl<'a> Heap<'a> {
                 protect(v);
             }
         }
-        for w in &self.roots {
+        // A strong guard outside this window cannot be swept. Still check
+        // generations in protect() because dead registrations can linger.
+        let lo = self.roots.partition_point(|&(i, _)| (i as usize) < start);
+        for (index, w) in &self.roots[lo..] {
+            if *index as usize >= end {
+                break;
+            }
             if let Some(v) = w.upgrade() {
                 protect(*v);
             }
@@ -319,9 +328,9 @@ impl<'a> Heap<'a> {
             remaining -= fields.len();
             let data = c.data.take().unwrap();
             match data {
-                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _) => {
+                Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => {
                     gc.force_full |=
-                        adjust(&mut self.cells, self.owner, &self.values[r.clone()], false);
+                        adjust(&mut self.cells, self.owner, &self.values[fields], false);
                     gc.release_values(&mut self.values, r);
                 }
                 Stored::Bytes(r) => {
