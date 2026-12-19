@@ -17,3 +17,4 @@ tyle-vm = { path = "crates/vm", version = "=0.2.0" }
 tyle-compiler = { path = "crates/compiler", version = "=0.2.0" }
 tyle-macros = { path = "crates/macros", version = "=0.2.0" }
 tyle-wasm = { path = "crates/wasm", version = "=0.2.0" }
+tyle-jit = { path = "crates/jit", version = "=0.2.0" }

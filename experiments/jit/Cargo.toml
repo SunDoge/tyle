@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "tyle-jit-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[features]
+default = []
+jit = ["tyle-jit/cranelift"]
+
+[dependencies]
+tyle-vm = { path = "../../crates/vm" }
+tyle-jit = { path = "../../crates/jit", optional = true }
+
+[dev-dependencies]
+tyle-compiler = { path = "../../crates/compiler" }
+
+[profile.release]
+strip = "symbols"

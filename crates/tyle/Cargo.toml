@@ -16,9 +16,13 @@ snafu.workspace = true
 tyle-compiler.workspace = true
 tyle-vm.workspace = true
 tyle-macros.workspace = true
+tyle-jit = { workspace = true, optional = true }
 
 [features]
 signals = []
+jit = ["dep:tyle-jit"]
+jit-cranelift = ["jit", "tyle-jit/cranelift"]
+jit-xla = ["jit", "tyle-jit/xla"]
 
 [[example]]
 name = "signals"

@@ -38,6 +38,9 @@ pub fn export_params(args: &[(&str, String, &str)], method: bool) -> (String, St
 
 #[derive(Debug, snafu::Snafu)]
 pub enum BindError {
+    #[cfg(feature = "jit")]
+    #[snafu(display("JIT compilation failed for {name}: {message}"))]
+    Jit { name: String, message: String },
     #[snafu(display("Cannot read {}: {source}", path.display()))]
     File {
         path: std::path::PathBuf,
@@ -112,6 +115,8 @@ impl Binding {
 /// Build a typed module without manually concatenating imports or allocating slots.
 #[must_use]
 pub struct Host {
+    #[cfg(feature = "jit")]
+    pub(crate) jit: Option<host_jit::Plan>,
     types: Declarations,
     imports: Vec<Binding>,
     depth: usize,
@@ -125,6 +130,8 @@ pub struct Host {
 impl Default for Host {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "jit")]
+            jit: None,
             types: Declarations::default(),
             imports: vec![],
             depth: 64,
@@ -324,6 +331,9 @@ impl Host {
             grants.push(binding.install);
         }
         let (verified, artifacts) = compiler.compile(input)?;
+        // Compile before packing the IR to avoid retaining an expanded copy.
+        #[cfg(feature = "jit")]
+        let jit = host_jit::Entries::compile(self.jit, &verified)?;
         let module = Module::from_verified(if self.compact {
             verified.compact_ir()
         } else {
@@ -340,6 +350,8 @@ impl Host {
         }
         let slots = module.slots_for_depth(self.depth).ok_or(Trap::SlotLimit)?;
         let script = Script {
+            #[cfg(feature = "jit")]
+            jit,
             module,
             grants: grants.into(),
             slots,
@@ -356,6 +368,8 @@ impl Host {
 /// Reuses verified code. Each invocation gets an independent heap and stack.
 #[derive(Clone)]
 pub struct Script {
+    #[cfg(feature = "jit")]
+    jit: host_jit::Entries,
     module: Module,
     grants: Arc<[Box<Install>]>,
     slots: usize,
@@ -373,6 +387,12 @@ fn buffer<T: Default + Clone>(len: usize) -> Result<Vec<T>, Failure> {
     Ok(buf)
 }
 impl Script {
+    /// Generated code size, or None for an interpreted entry.
+    #[cfg(feature = "jit")]
+    pub fn jit_code_bytes(&self, name: &str) -> Option<usize> {
+        self.jit.get(name).map(jit::Executable::code_bytes)
+    }
+
     pub fn module(&self) -> &Module {
         &self.module
     }
@@ -415,7 +435,34 @@ impl Script {
         let (mut slots, mut frames) = self.stack()?;
         let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
         vm.set_task_limit(self.tasks).map_err(failure)?;
-        entry.call(&mut vm, args, fuel)
+        self.invoke(&entry, &mut vm, args, fuel)
+    }
+
+    fn invoke<A: Arguments, R: for<'h> Read<'h>>(
+        &self,
+        entry: &Callback<A, R>,
+        vm: &mut Vm,
+        args: A,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        #[cfg(feature = "jit")]
+        if let Some((name, params, result)) = self.module.signature(entry.id)
+            && let Some(code) = self.jit.get(name)
+            && vm.profile().is_none()
+        {
+            let values = entry.prepare(vm, args)?;
+            vm.runtime.check_links(&self.module)?;
+            let args = values.as_ref();
+            if args.len() != params.len() || args.iter().zip(params).any(|(v, t)| v.ty() != *t) {
+                return Err(failure(Trap::SignatureMismatch));
+            }
+            let value = code.call(args, fuel)?;
+            if value.ty() != result {
+                return Err(failure(Trap::SignatureMismatch));
+            }
+            return R::read(Input::new(&self.module, &vm.runtime.heap, value)).map_err(failure);
+        }
+        entry.call(vm, args, fuel)
     }
 
     pub async fn call_async<R: for<'h> Read<'h>>(
@@ -440,6 +487,12 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Generated code size, or None for an interpreted entry.
+    #[cfg(feature = "jit")]
+    pub fn jit_code_bytes(&self, name: &str) -> Option<usize> {
+        self.script.jit_code_bytes(name)
+    }
+
     /// Reuse stack storage with a fresh heap and fresh grants per call.
     pub fn call<R: for<'h> Read<'h>>(
         &mut self,
@@ -471,13 +524,16 @@ impl Workspace {
             self.script.runtime()?,
         );
         vm.set_task_limit(self.script.tasks).map_err(failure)?;
-        Ok(Session { module, vm })
+        Ok(Session {
+            script: &self.script,
+            vm,
+        })
     }
 }
 
 /// Calls within a session share a VM. Each still has its own fuel budget.
 pub struct Session<'a> {
-    pub(crate) module: &'a Module,
+    pub(crate) script: &'a Script,
     pub(crate) vm: Vm<'a, 'static>,
 }
 impl Session<'_> {
@@ -493,10 +549,8 @@ impl Session<'_> {
         args: impl Arguments,
         fuel: u64,
     ) -> Result<R, Failure> {
-        self.module
-            .function::<_, R>(name)
-            .map_err(failure)?
-            .call(&mut self.vm, args, fuel)
+        let entry = self.script.module.function::<_, R>(name).map_err(failure)?;
+        self.script.invoke(&entry, &mut self.vm, args, fuel)
     }
     pub async fn call_async<R: for<'h> Read<'h>>(
         &mut self,
@@ -504,7 +558,8 @@ impl Session<'_> {
         args: impl Arguments,
         fuel: u64,
     ) -> Result<R, Failure> {
-        self.module
+        self.script
+            .module
             .function::<_, R>(name)
             .map_err(failure)?
             .call_async(&mut self.vm, args, fuel)

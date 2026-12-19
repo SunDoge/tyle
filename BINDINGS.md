@@ -125,6 +125,27 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 - `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/tests/bindings.rs)。
 - 绑定宏依赖 Rust crate 名 `tyle`。生成的声明参与正常的名称检查和语法检查，源位置按拼接后的文本计算。程序员仍需选择权限、执行预算和宿主对象的生命周期。
 
+## 可选 JIT 引擎
+
+默认使用解释器。可信脚本中反复调用的数值入口可以单独选择 Cranelift，在依赖中启用 `tyle = { path = "../tyle/crates/tyle", features = ["jit-cranelift"] }`。
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = tyle::Host::new()
+        .jit(tyle::jit::Cranelift, ["inc"])
+        .load("pub fn inc(x:i64)->i64 { x + 1 }")?;
+    assert!(app.jit_code_bytes("inc").is_some());
+    assert_eq!(app.call::<i64>("inc", (41_i64,))?, 42);
+    Ok(())
+}
+```
+
+宿主在验证后编译指定的公开入口。重复名称只编译一次，再次配置 `.jit()` 会覆盖前一次选择。`Script` 的克隆共享机器码。未知名称、私有入口和后端编译错误会使加载失败。后端不支持的函数保留解释执行，`jit_code_bytes` 返回 `None`。执行期间的 Trap 直接返回，保留 fuel 和源码位置，不重试。
+
+只有 `Script`、`Workspace` 和 `Session` 的同步 `call` 使用已编译入口。开启 profiling、异步调用、直接调用 VM 或 Callback、脚本内部调用仍走解释器。Cranelift 目前只处理使用 i64、f64 和 bool 的无调用数值函数，支持分支与循环。原生栈和编译内存没有纳入 VM 预算，仅在 Linux x86-64 测试。详见[支持范围和基准](experiments/jit/README.md)。
+
+自定义引擎只需打开 `jit`，实现 `tyle::jit::Engine` 与 `tyle::jit::Executable`。引擎是可信宿主代码，必须自行维持解释器语义和计费，只接管无需 VM 堆和宿主授权的函数。返回 `Ok(None)` 可跳过不支持的入口。
+
 ## 直接传入 Rust trait 对象
 
 ```rust
@@ -237,3 +258,7 @@ pub fn setup(name: str) -> void {
 `Diagnostic`、`VerifyError`、`Trap`、`Failure` 和 `ReloadError` 使用 SNAFU 实现 `Display` 和 `std::error::Error`。宿主可用 `?` 传播错误，按 `Diagnostic.code` 或 `Failure.trap` 分类。字节区间左闭右开。VM 返回固定大小的 `Failure`，宿主在执行结束后按需格式化。
 
 热重载错误的元组变体改为具名字段。匹配 `ReloadError::Execution { source }` 可取得 `Failure`，再通过 `source.trap` 判断原因。`Compile` 和 `Trap` 也用 `source` 字段，`Incompatible` 使用 `name` 字段。
+
+## 逐元素计算与 XLA
+
+启用 `jit-xla` 后，宿主可在 `extension::Compiler` 注册 `tyle::jit::xla::Xla { lanes: 4096 }`，通过 `Host::compile_with` 取得 `#[elementwise]` 的 StableHLO 产物。标量调用仍使用 VM，批量计算由宿主提交给 PJRT。详见 [XLA CPU 示例与限制](experiments/xla/README.md)。

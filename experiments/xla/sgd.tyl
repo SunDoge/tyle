@@ -1,0 +1,4 @@
+#[elementwise]
+pub fn update(weight: f32, gradient: f32) -> f32 {
+    weight - 0.125f32 * gradient
+}

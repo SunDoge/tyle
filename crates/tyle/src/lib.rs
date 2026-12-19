@@ -17,7 +17,11 @@ macro_rules! exports {
 }
 mod convert;
 mod host;
+#[cfg(feature = "jit")]
+mod host_jit;
 pub use host::*;
+#[cfg(feature = "jit")]
+pub use tyle_jit as jit;
 #[cfg(feature = "signals")]
 pub mod signals;
 pub use convert::*;

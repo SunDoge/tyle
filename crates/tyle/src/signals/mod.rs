@@ -193,7 +193,10 @@ impl ReactiveWorkspace {
         let mut vm = Vm::with_runtime(module, &mut self.slots, &mut self.frames, runtime);
         vm.set_task_limit(1).map_err(failure)?;
         vm.runtime.heap.begin_cell_edits().map_err(failure)?;
-        let mut session = Session { module, vm };
+        let mut session = Session {
+            script: &self.script,
+            vm,
+        };
         let result = run(&mut session);
         let mut runtime = session.vm.runtime;
         let finish = runtime.heap.finish_cell_edits(result.is_ok());
