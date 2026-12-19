@@ -106,6 +106,75 @@ impl<'a> Builder<'a> {
         body: &[Stmt<'a>],
         s: Span,
     ) -> Result<Reg> {
+        self.trailing_inner(name, args, params, body, s, None)
+    }
+
+    pub(super) fn trailing_method(
+        &mut self,
+        source: &Expr<'a>,
+        method: Token<'a>,
+        args: &[Expr<'a>],
+        params: &[Token<'a>],
+        body: &[Stmt<'a>],
+        s: Span,
+    ) -> Result<Reg> {
+        let receiver = self.infer(source)?;
+        let name = format!("{}${}", self.types.name(self.regs[receiver]), method.text);
+        if !self
+            .signatures
+            .get(name.as_str())
+            .and_then(|(_, f)| f.callback.as_ref())
+            .is_some_and(|cb| cb.trailing)
+        {
+            return Err(missing(s));
+        }
+        self.trailing_inner(&name, args, params, body, s, Some(receiver))
+    }
+
+    /// A concrete noescape method can also accept a final explicit lambda.
+    pub(super) fn explicit_method_block(
+        &mut self,
+        receiver: Reg,
+        method: Token<'_>,
+        args: &[Expr<'a>],
+        s: Span,
+    ) -> Result<Option<Reg>> {
+        let Some((last, rest)) = args.split_last() else {
+            return Ok(None);
+        };
+        let last = match &last.kind {
+            Expression::NamedArg(_, value) => value.as_ref(),
+            _ => last,
+        };
+        let Expression::Lambda(params, body) = &last.kind else {
+            return Ok(None);
+        };
+        let name = format!("{}${}", self.types.name(self.regs[receiver]), method.text);
+        let Some(cb) = self
+            .signatures
+            .get(name.as_str())
+            .and_then(|(_, f)| f.callback.as_ref())
+        else {
+            return Ok(None);
+        };
+        if let Expression::NamedArg(label, _) = &args.last().unwrap().kind
+            && label.text != cb.name.text
+        {
+            return Err(diag("E246", "expected callback parameter name", label.span));
+        }
+        self.trailing_inner(&name, rest, params, body, s, Some(receiver))
+            .map(Some)
+    }
+
+    fn trailing_inner(
+        &mut self,
+        name: &str,
+        args: &[Expr<'a>],
+        params: &[Token<'a>],
+        body: &[Stmt<'a>],
+        s: Span,
+        receiver: Option<Reg>,
+    ) -> Result<Reg> {
         let &(_, f) = self.signatures.get(name).ok_or_else(|| missing(s))?;
         let cb = f.callback.as_ref().ok_or_else(|| missing(s))?;
         if self.lookup(name).is_some() {
@@ -114,15 +183,30 @@ impl<'a> Builder<'a> {
         if self.pure {
             return Err(pure::violation(s));
         }
-        if args.len() != f.params.len() || params.len() != cb.inputs.len() {
+        let positional = &f.params[usize::from(receiver.is_some())..];
+        if args.len() != positional.len() || params.len() != cb.inputs.len() {
             return Err(arity(s));
         }
         if self.inline_depth >= 12 {
             return Err(limit(s));
         }
         let mut locals = BTreeMap::new();
-        for (i, arg) in arguments::plan(args, f.params.iter().map(|p| p.0.text), s)? {
-            let (t, annotation) = &f.params[i];
+        if let Some(receiver) = receiver {
+            let (token, annotation) = f.params[0];
+            let copy = self.reg(annotation.ty, s)?;
+            self.emit(Op::Move(copy, receiver), s);
+            self.known[copy] = annotation.exact;
+            locals.insert(
+                token.text,
+                Binding {
+                    reg: copy,
+                    mutable: false,
+                    constant: None,
+                },
+            );
+        }
+        for (i, arg) in arguments::plan(args, positional.iter().map(|p| p.0.text), s)? {
+            let (t, annotation) = &positional[i];
             let r = self.annotated(arg, *annotation)?;
             let copy = self.reg(annotation.ty, arg.span)?;
             self.emit(Op::Move(copy, r), arg.span);

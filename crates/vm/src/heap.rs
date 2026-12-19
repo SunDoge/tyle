@@ -1000,9 +1000,20 @@ impl<'a> Heap<'a> {
         {
             return true;
         }
-        let threshold = if self.incremental.is_some() { 96 } else { 32 };
-        let objects = (self.limits.objects.saturating_sub(self.last_live) / 2).clamp(1, threshold);
-        let bytes = (self.limits.bytes.saturating_sub(self.last_payload) / 4).clamp(1, 16384);
+        // Incremental sweeping uses its bounded step thresholds. Full
+        // collection must amortize traversal as the surviving set grows.
+        let (object_threshold, byte_threshold) = if self.incremental.is_some() {
+            (96, 16384)
+        } else {
+            (
+                (self.last_live / 2).max(32),
+                (self.last_payload / 2).max(16384),
+            )
+        };
+        let objects =
+            (self.limits.objects.saturating_sub(self.last_live) / 2).clamp(1, object_threshold);
+        let bytes =
+            (self.limits.bytes.saturating_sub(self.last_payload) / 4).clamp(1, byte_threshold);
         growth >= objects || self.active_payload() - self.last_payload >= bytes
     }
     pub fn collections(&self) -> usize {

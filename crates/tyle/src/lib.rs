@@ -39,6 +39,12 @@ impl Module {
         Self(Arc::new(module))
     }
 
+    /// Reuse checked Rust schemas while synchronously converting values from this module.
+    pub fn with_schema_cache<R>(&self, convert: impl FnOnce() -> R) -> R {
+        let _schemas = convert::SchemaCacheScope::new(self.registry());
+        convert()
+    }
+
     pub fn function<A: Arguments, R: Tyle>(&self, name: &str) -> Result<Callback<A, R>, Trap> {
         let id = self
             .functions()

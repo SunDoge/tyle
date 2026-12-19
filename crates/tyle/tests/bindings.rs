@@ -526,3 +526,38 @@ fn mapped_array_checks_element_schema_once() {
     // needs just one additional check for the whole array.
     assert_eq!(CHECKS.load(Ordering::Relaxed), 1 + values.len());
 }
+
+#[test]
+fn contextual_import_observes_stable_call_paths() {
+    use tyle::vm::{CallSite, Type};
+    let module = Module::compile(
+        r#"
+        import fn observe() -> i64;
+        fn helper() -> i64 { return observe(); }
+        pub fn first() -> i64 { return helper(); }
+        pub fn second() -> i64 { return helper(); }
+        pub fn scalar_forward() -> i64 { return observe(); }
+    "#,
+    )
+    .unwrap();
+    let paths = Arc::new(Mutex::new(Vec::<Vec<CallSite>>::new()));
+    let observed = paths.clone();
+    machine!(module, vm);
+    vm.runtime
+        .grant_with_site("observe", &[], Type::I64, 1, move |_, _, site| {
+            observed.lock().unwrap().push(site.sites().collect());
+            Ok(Value::I64(42))
+        });
+    let first = module.function::<(), i64>("first").unwrap();
+    let second = module.function::<(), i64>("second").unwrap();
+    let scalar_forward = module.function::<(), i64>("scalar_forward").unwrap();
+    assert_eq!(first.call(&mut vm, (), 100), Ok(42));
+    assert_eq!(second.call(&mut vm, (), 100), Ok(42));
+    assert_eq!(first.call(&mut vm, (), 100), Ok(42));
+    assert_eq!(scalar_forward.call(&mut vm, (), 100), Ok(42));
+    let paths = paths.lock().unwrap();
+    assert_eq!(paths[0], paths[2]);
+    assert_ne!(paths[0], paths[1]);
+    assert_eq!(paths[0].last(), paths[1].last());
+    assert!(paths[0].len() > paths[3].len());
+}

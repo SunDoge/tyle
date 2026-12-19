@@ -105,3 +105,30 @@ fn reject_incompatible_callback_signatures() {
         assert!(compile(src.as_bytes()).is_err(), "{src}");
     }
 }
+
+#[test]
+fn concrete_methods_accept_typed_trailing_blocks() {
+    let source = r#"
+        struct Panel { value: i64 }
+        impl Panel {
+            fn add(self, n: i64) -> Panel { return Panel { value: self.value + n }; }
+            #[trailing]
+            fn show(self, offset: i64, #[noescape] body: fn(i64) -> i64) -> i64 {
+                return body(self.value + offset);
+            }
+        }
+        fn main() -> i64 {
+            let p = Panel { value: 10 };
+            let extra = 7;
+            return p.add(20).show(5) |value| { value + extra };
+        }
+    "#;
+    assert_eq!(result(source), Value::I64(42));
+    assert!(compile(source.replace("#[trailing]", "").as_bytes()).is_err());
+    let explicit = source.replace(
+        ".show(5) |value| { value + extra }",
+        ".show(5, |value| { value + extra })",
+    );
+    assert_eq!(result(&explicit), Value::I64(42));
+    assert_eq!(result(&explicit.replace("#[trailing]", "")), Value::I64(42));
+}

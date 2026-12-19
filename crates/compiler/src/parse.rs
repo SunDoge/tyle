@@ -113,6 +113,13 @@ pub enum Expression<'a> {
     Invoke(Box<Expr<'a>>, Vec<Expr<'a>>),
     EscapingTrailing(&'a str, Vec<Expr<'a>>),
     Method(Box<Expr<'a>>, Token<'a>, Vec<Expr<'a>>),
+    MethodTrailing(
+        Box<Expr<'a>>,
+        Token<'a>,
+        Vec<Expr<'a>>,
+        Vec<Token<'a>>,
+        Vec<Stmt<'a>>,
+    ),
     Range(Box<Expr<'a>>, Box<Expr<'a>>, bool),
     Try(Box<Expr<'a>>),
     TryBlock(Vec<Stmt<'a>>, Box<Expr<'a>>),
@@ -561,14 +568,24 @@ fn parse_tokens<'a>(
             return Err(diag("E256", "#[test] expects fn() -> bool", name.span));
         }
         if let Some((ty, requirement)) = owner {
-            interfaces.method(
-                ty,
-                requirement,
-                name,
-                &params,
-                result,
-                (marker == Some(Attribute::NoSuspend), mutable_receiver),
-            )?;
+            if callback.is_some() {
+                if requirement || mutable_receiver {
+                    return Err(diag(
+                        "E228",
+                        "non-escaping method callbacks require a concrete immutable receiver",
+                        name.span,
+                    ));
+                }
+            } else {
+                interfaces.method(
+                    ty,
+                    requirement,
+                    name,
+                    &params,
+                    result,
+                    (marker == Some(Attribute::NoSuspend), mutable_receiver),
+                )?;
+            }
             if requirement {
                 p.expect(";")?;
                 continue;
@@ -1260,6 +1277,30 @@ impl<'a> Parser<'a> {
         }
         false
     }
+    fn trailing_lambda(
+        &mut self,
+        depth: usize,
+        span: Span,
+    ) -> Result<(Vec<Token<'a>>, Vec<Stmt<'a>>)> {
+        let mut params = vec![];
+        if self.eat("|") {
+            loop {
+                if params.len() >= MAX_REGS {
+                    return Err(limit(span));
+                }
+                params.push(self.name()?);
+                if self.eat("|") {
+                    break;
+                }
+                self.expect(",")?;
+            }
+        }
+        self.uses_blocks = true;
+        self.nested += depth + 2;
+        let body = self.block_inner(0, true)?;
+        self.nested -= depth + 2;
+        Ok((params, body))
+    }
     fn expression(&mut self, min: u8, depth: usize, blocks: bool) -> Result<Expr<'a>> {
         self.node(depth)?;
         let label = self.loop_label()?;
@@ -1403,23 +1444,7 @@ impl<'a> Parser<'a> {
                         args.push(arg);
                         EscapingTrailing(s, args)
                     } else if blocks && self.trailing_block() {
-                        let mut params = vec![];
-                        if self.eat("|") {
-                            loop {
-                                if params.len() >= MAX_REGS {
-                                    return Err(limit(t.span));
-                                }
-                                params.push(self.name()?);
-                                if self.eat("|") {
-                                    break;
-                                }
-                                self.expect(",")?;
-                            }
-                        }
-                        self.uses_blocks = true;
-                        self.nested += depth + 2;
-                        let body = self.block_inner(0, true)?;
-                        self.nested -= depth + 2;
+                        let (params, body) = self.trailing_lambda(depth, t.span)?;
                         Trailing(s, args, params, body)
                     } else {
                         Call(s, args)
@@ -1542,7 +1567,12 @@ impl<'a> Parser<'a> {
                         // A later operand may update the receiver of a method.
                         self.uses_blocks = true;
                         let args = self.arguments(depth, &mut height)?;
-                        Expression::Method(Box::new(left), name, args)
+                        if blocks && self.trailing_block() {
+                            let (params, body) = self.trailing_lambda(depth, name.span)?;
+                            Expression::MethodTrailing(Box::new(left), name, args, params, body)
+                        } else {
+                            Expression::Method(Box::new(left), name, args)
+                        }
                     } else {
                         Expression::Field(Box::new(left), name)
                     }

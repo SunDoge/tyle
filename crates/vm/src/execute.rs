@@ -31,6 +31,47 @@ pub struct Frame {
     dest: usize,
 }
 
+/// A static instruction within one verified module. Stable across repeated executions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CallSite {
+    pub function: usize,
+    pub instruction: usize,
+}
+
+/// The active call path, from the invocation root to a synchronous host call.
+/// No stack allocation or source-name lookup is required to inspect it.
+#[derive(Clone, Copy)]
+pub struct CallPath<'a> {
+    callers: &'a [Frame],
+    current: CallSite,
+}
+
+impl<'a> CallPath<'a> {
+    pub fn sites(self) -> impl Iterator<Item = CallSite> + 'a {
+        self.callers
+            .iter()
+            .map(|frame| CallSite {
+                function: frame.id,
+                instruction: frame.pc.saturating_sub(1),
+            })
+            .chain(std::iter::once(self.current))
+    }
+
+    /// Deterministic identity within the same verified module, including callers.
+    pub fn fingerprint(self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        for site in self.sites() {
+            site.hash(&mut hash);
+        }
+        hash.finish()
+    }
+
+    pub fn current(self) -> CallSite {
+        self.current
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy, snafu::Snafu)]
 pub enum Trap {
     UnknownFunction,
@@ -106,6 +147,14 @@ pub enum Step {
     Returned(Value),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskBoundary {
+    Start,
+    Yield,
+    Returned,
+    Other,
+}
+
 /// Exclusive access keeps suspended registers and heap handles alive. Dropping
 /// an unfinished task cancels it and rolls back its pending actions.
 pub struct Task<'v, 'a, 'mem> {
@@ -116,6 +165,7 @@ pub struct Task<'v, 'a, 'mem> {
     checkpoint: usize,
     used: Usage,
     done: bool,
+    boundary: TaskBoundary,
 }
 impl<'mem> Task<'_, '_, 'mem> {
     /// No runnable lane remains. Complete a pending request before polling again.
@@ -253,6 +303,36 @@ impl<'mem> Task<'_, '_, 'mem> {
         &self.vm.runtime
     }
 
+    /// Begin a bounded host command batch at the start of a task or after a yield.
+    pub fn begin_batch(&mut self, max_calls: usize, max_values: usize) -> Result<(), Trap> {
+        if self.done || !matches!(self.boundary, TaskBoundary::Start | TaskBoundary::Yield) {
+            return Err(Trap::HostError);
+        }
+        self.vm.runtime.begin_batch(max_calls, max_values)
+    }
+
+    /// Consume commands only at an explicit yield or final return. A time-slice
+    /// expiration is not a transaction boundary, so a partial batch stays rooted.
+    pub fn finish_batch<R>(
+        &mut self,
+        read: impl FnOnce(&Heap<'_>, &HostBatch) -> R,
+    ) -> Result<R, Trap> {
+        if !matches!(self.boundary, TaskBoundary::Yield | TaskBoundary::Returned) {
+            return Err(Trap::HostError);
+        }
+        self.vm.runtime.finish_batch(read)
+    }
+
+    /// Supply a new bounded execution budget at an explicit cooperative yield.
+    /// Hosts can use this to schedule long-lived tasks one frame at a time.
+    pub fn reset_fuel_at_yield(&mut self, fuel: u64) -> Result<(), Trap> {
+        if self.done || self.boundary != TaskBoundary::Yield {
+            return Err(Trap::HostError);
+        }
+        self.used.paused.as_mut().ok_or(Trap::HostError)?.1 = fuel;
+        Ok(())
+    }
+
     /// Run at most `instructions` logical instructions across the whole task group.
     /// The slice never refills fuel. A zero slice runs no instructions. Native
     /// operations are atomic and can cost additional fuel or wall-clock time.
@@ -266,6 +346,7 @@ impl<'mem> Task<'_, '_, 'mem> {
             return None;
         }
         if self.used.group.waiting {
+            self.boundary = TaskBoundary::Other;
             return Some(Ok(Step::Waiting));
         }
         let started = self
@@ -285,6 +366,11 @@ impl<'mem> Task<'_, '_, 'mem> {
             self.vm
                 .execute(self.entry, self.args, self.fuel, &mut self.used, budget)
         });
+        self.boundary = match result {
+            Ok(Step::Yielded(_)) => TaskBoundary::Yield,
+            Ok(Step::Returned(_)) => TaskBoundary::Returned,
+            _ => TaskBoundary::Other,
+        };
         if matches!(result, Err(_) | Ok(Step::Returned(_))) {
             if let Err(e) = result {
                 self.vm.capture(self.used.active, e.span);
@@ -528,6 +614,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                 ..Usage::default()
             },
             done: false,
+            boundary: TaskBoundary::Start,
         }
     }
     pub fn module(&self) -> &VerifiedModule {
@@ -1082,12 +1169,19 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                 self.runtime.start_request(types, name, args, &mut fuel)
                             } else {
                                 self.runtime
-                                    .invoke_scoped(
+                                    .invoke_scoped_at(
                                         types,
                                         n,
                                         args,
                                         &mut fuel,
                                         (&mut used.cleanups, top),
+                                        CallPath {
+                                            callers: &self.frames[bottom..top],
+                                            current: CallSite {
+                                                function: id,
+                                                instruction: here,
+                                            },
+                                        },
                                     )
                                     .map(Ok)
                             }

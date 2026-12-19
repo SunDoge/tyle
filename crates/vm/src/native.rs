@@ -172,11 +172,39 @@ struct SuspendImport {
     cost: u64,
     callback: SuspendCallback,
 }
-type Callback = Box<dyn FnMut(&mut Heap, &[Value]) -> Result<Value, Trap> + Send + Sync>;
+type Callback =
+    Box<dyn FnMut(&mut Heap, &[Value], Option<CallPath<'_>>) -> Result<Value, Trap> + Send + Sync>;
+enum ImportHandler {
+    Immediate {
+        callback: Callback,
+        requires_site: bool,
+    },
+    Batch(u32),
+}
+impl ImportHandler {
+    fn requires_site(&self) -> bool {
+        match self {
+            Self::Immediate { requires_site, .. } => *requires_site,
+            Self::Batch(_) => true,
+        }
+    }
+
+    fn immediate(
+        &mut self,
+        heap: &mut Heap,
+        args: &[Value],
+        site: Option<CallPath<'_>>,
+    ) -> Result<Value, Trap> {
+        match self {
+            Self::Immediate { callback, .. } => callback(heap, args, site),
+            Self::Batch(_) => Err(Trap::HostError),
+        }
+    }
+}
 struct Import {
     params: Box<[Type]>,
     out: Type,
-    callback: Callback,
+    handler: ImportHandler,
     cost: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +223,7 @@ pub struct Runtime<'a> {
     epoch: usize,
     allow_actions: bool,
     record: bool,
+    batch: Option<HostBatch>,
 }
 impl<'a> Runtime<'a> {
     fn with_heap(heap: Heap<'a>) -> Self {
@@ -208,6 +237,7 @@ impl<'a> Runtime<'a> {
             epoch: 0,
             allow_actions: false,
             record: false,
+            batch: None,
         }
     }
     pub fn new(limits: Limits) -> Self {
@@ -250,7 +280,8 @@ impl<'a> Runtime<'a> {
             .saturating_add(stack.cost())
             .saturating_add(args.len())
             .saturating_add(cleanups.entries.len() * MAX_DEFER_ARGS)
-            .saturating_add(self.providers.len());
+            .saturating_add(self.providers.len())
+            .saturating_add(self.batch.as_ref().map_or(0, |batch| batch.values.len()));
         *fuel = fuel.checked_sub(cost as u64).ok_or(Trap::OutOfFuel)?;
         let owner = self.heap.identity();
         let mut pending = arrayvec::ArrayVec::new();
@@ -270,13 +301,25 @@ impl<'a> Runtime<'a> {
     /// Include long-lived state and transient host roots without a temporary list.
     pub fn collect_roots(&mut self, roots: impl Iterator<Item = Value>) {
         self.heap.collect(
-            roots.chain(self.providers.values().flatten().copied()),
+            roots
+                .chain(self.providers.values().flatten().copied())
+                .chain(
+                    self.batch
+                        .iter()
+                        .flat_map(|batch| batch.values.iter().copied()),
+                ),
             false,
         )
     }
     fn collect_scheduled(&mut self, roots: impl Iterator<Item = Value>) {
         self.heap.collect(
-            roots.chain(self.providers.values().flatten().copied()),
+            roots
+                .chain(self.providers.values().flatten().copied())
+                .chain(
+                    self.batch
+                        .iter()
+                        .flat_map(|batch| batch.values.iter().copied()),
+                ),
             true,
         )
     }
@@ -294,7 +337,7 @@ impl<'a> Runtime<'a> {
     }
     pub(crate) fn binding(&self, key: &str) -> Option<(usize, u64)> {
         let id = *self.imports.get(key)?;
-        Some((id, self.grants[id].cost))
+        (!self.grants[id].handler.requires_site()).then_some((id, self.grants[id].cost))
     }
     #[inline(always)]
     pub(crate) fn call_scalar(
@@ -305,7 +348,7 @@ impl<'a> Runtime<'a> {
     ) -> Result<Value, Trap> {
         let grant = &mut self.grants[id];
         let owner = self.heap.identity();
-        let value = (grant.callback)(&mut self.heap, args)?;
+        let value = grant.handler.immediate(&mut self.heap, args, None)?;
         if owner != self.heap.identity() {
             return Err(Trap::InvalidHandle);
         }
@@ -362,14 +405,61 @@ impl<'a> Runtime<'a> {
         params: &[Type],
         out: Type,
         cost: u64,
-        callback: impl FnMut(&mut Heap, &[Value]) -> Result<Value, Trap> + Send + Sync + 'static,
+        mut callback: impl FnMut(&mut Heap, &[Value]) -> Result<Value, Trap> + Send + Sync + 'static,
+    ) {
+        self.grant_inner(
+            name,
+            params,
+            out,
+            cost,
+            ImportHandler::Immediate {
+                requires_site: false,
+                callback: Box::new(move |heap, args, _| callback(heap, args)),
+            },
+        );
+    }
+
+    /// Authorize a synchronous import that also observes its bytecode call path.
+    /// Direct runtime calls and deferred cleanup have no executing call path.
+    pub fn grant_with_site(
+        &mut self,
+        name: &str,
+        params: &[Type],
+        out: Type,
+        cost: u64,
+        mut callback: impl FnMut(&mut Heap, &[Value], CallPath<'_>) -> Result<Value, Trap>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.grant_inner(
+            name,
+            params,
+            out,
+            cost,
+            ImportHandler::Immediate {
+                requires_site: true,
+                callback: Box::new(move |heap, args, site| {
+                    callback(heap, args, site.ok_or(Trap::HostError)?)
+                }),
+            },
+        );
+    }
+
+    fn grant_inner(
+        &mut self,
+        name: &str,
+        params: &[Type],
+        out: Type,
+        cost: u64,
+        handler: ImportHandler,
     ) {
         self.changed();
         let grant = Import {
             params: params.into(),
             out,
             cost,
-            callback: Box::new(callback),
+            handler,
         };
         if let Some(&i) = self.imports.get(name) {
             self.grants[i] = grant;
@@ -378,6 +468,40 @@ impl<'a> Runtime<'a> {
             self.grants.push(grant);
         }
     }
+    /// Register an ordered command import returning void. Commands are held
+    /// until the host consumes a successful batch, with no per-command callback.
+    pub fn grant_batched(
+        &mut self,
+        types: &Registry,
+        name: &str,
+        params: &[Type],
+        cost: u64,
+        tag: u32,
+    ) -> Result<(), Trap> {
+        let out = types.lookup("void").ok_or(Trap::SignatureMismatch)?;
+        self.bind_registry(types)?;
+        self.grant_inner(name, params, out, cost, ImportHandler::Batch(tag));
+        Ok(())
+    }
+
+    /// Begin one bounded command batch. A trap discards pending commands.
+    pub fn begin_batch(&mut self, max_calls: usize, max_values: usize) -> Result<(), Trap> {
+        if self.batch.is_some() {
+            return Err(Trap::HostError);
+        }
+        self.batch = Some(HostBatch::new(max_calls, max_values));
+        Ok(())
+    }
+
+    /// Consume a batch while its values and heap are borrowed together.
+    pub fn finish_batch<R>(
+        &mut self,
+        read: impl FnOnce(&Heap<'_>, &HostBatch) -> R,
+    ) -> Result<R, Trap> {
+        let batch = self.batch.take().ok_or(Trap::HostError)?;
+        Ok(read(&self.heap, &batch))
+    }
+
     /// Register an explicitly suspending capability. The callback must copy
     /// any request data it needs after returning and must not block the VM.
     pub fn grant_suspend(
@@ -488,6 +612,9 @@ impl<'a> Runtime<'a> {
             Native::Defer(..) if self.record => Err(Trap::PermissionDenied),
             Native::Host(name, params, out) | Native::Defer(name, params, out) => {
                 let imp = &self.grants[*self.imports.get(name).ok_or(Trap::PermissionDenied)?];
+                if matches!(n, Native::Defer(..)) && imp.handler.requires_site() {
+                    return Err(Trap::PermissionDenied);
+                }
                 if imp.params != *params || imp.out != *out {
                     return Err(Trap::SignatureMismatch);
                 }
@@ -500,6 +627,7 @@ impl<'a> Runtime<'a> {
         self.heap.checkpoint()
     }
     pub fn rollback(&mut self, checkpoint: usize) {
+        self.batch = None;
         self.heap.rollback(checkpoint)
     }
     /// Import a flat value from another backend. Only active fields are read.
@@ -626,7 +754,7 @@ impl<'a> Runtime<'a> {
         args: &[Value],
         fuel: &mut u64,
     ) -> Result<Value, Trap> {
-        self.invoke_inner(types, n, args, fuel, None)
+        self.invoke_inner(types, n, args, fuel, None, None)
     }
     /// Keep one stack per invocation group, including all suspended lanes.
     pub fn invoke_scoped(
@@ -637,7 +765,18 @@ impl<'a> Runtime<'a> {
         fuel: &mut u64,
         scope: (&mut Cleanups, usize),
     ) -> Result<Value, Trap> {
-        self.invoke_inner(types, n, args, fuel, Some(scope))
+        self.invoke_inner(types, n, args, fuel, Some(scope), None)
+    }
+    pub(crate) fn invoke_scoped_at(
+        &mut self,
+        types: &Registry,
+        n: &Native,
+        args: &[Value],
+        fuel: &mut u64,
+        scope: (&mut Cleanups, usize),
+        site: CallPath<'_>,
+    ) -> Result<Value, Trap> {
+        self.invoke_inner(types, n, args, fuel, Some(scope), Some(site))
     }
     fn invoke_inner(
         &mut self,
@@ -646,6 +785,7 @@ impl<'a> Runtime<'a> {
         args: &[Value],
         fuel: &mut u64,
         scope: Option<(&mut Cleanups, usize)>,
+        site: Option<CallPath<'_>>,
     ) -> Result<Value, Trap> {
         use Native::*;
         self.check_registry(types)?;
@@ -890,7 +1030,15 @@ impl<'a> Runtime<'a> {
             Suspend(..) => return Err(Trap::WouldBlock),
             Host(name, ..) => {
                 let owner = h.identity();
-                let v = (self.grants[self.imports[name]].callback)(h, args)?;
+                let handler = &mut self.grants[self.imports[name]].handler;
+                let v = match handler {
+                    ImportHandler::Batch(tag) => {
+                        let batch = self.batch.as_mut().ok_or(Trap::HostError)?;
+                        batch.push(*tag, site.ok_or(Trap::HostError)?, args)?;
+                        h.pack(types, out, 0, &[])?
+                    }
+                    ImportHandler::Immediate { .. } => handler.immediate(h, args, site)?,
+                };
                 if h.identity() != owner {
                     return Err(Trap::InvalidHandle);
                 }
@@ -1011,7 +1159,7 @@ impl Cleanup {
         for &arg in &self.args {
             heap.validate(types, arg)?;
         }
-        let v = (grant.callback)(heap, &self.args)?;
+        let v = grant.handler.immediate(heap, &self.args, None)?;
         if owner != heap.identity() {
             return Err(Trap::InvalidHandle);
         }
