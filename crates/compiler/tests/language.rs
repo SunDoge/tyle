@@ -1,12 +1,9 @@
+mod support;
 use tyle_compiler::{MAX_BYTES, compile};
 use tyle_vm::*;
 
 fn run(src: &str) -> Result<Value, Trap> {
-    let module = compile(src.as_bytes()).unwrap();
-    let mut slots = vec![Slot::default(); module.slots_for_depth(32).unwrap()];
-    Vm::new(&module, &mut slots, &mut [Frame::default(); 32])
-        .call("main", &[], 5000)
-        .map_err(|e| e.trap)
+    support::run_main::<32>(src, 5000)
 }
 #[test]
 fn recursion_scope_and_precedence() {

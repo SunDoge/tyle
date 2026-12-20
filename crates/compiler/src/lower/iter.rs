@@ -112,19 +112,8 @@ impl<'a> Builder<'a> {
                 if f.callback.is_some() {
                     return Err(trailing::missing(span));
                 }
-                if self.pure && !f.pure {
-                    return Err(pure::violation(span));
-                }
-                if f.params.len() != inputs.len() {
-                    return Err(arity(span));
-                }
-                for ((_, param), &r) in f.params.iter().zip(inputs) {
-                    self.require(r, *param, span)?;
-                }
-                let out = self.reg(f.result.ty, span)?;
-                self.known[out] = f.result.exact;
-                self.emit(Op::Call(out, id, inputs.into()), span);
-                Ok(out)
+                self.check_registers(f, inputs, span, |_| span)?;
+                self.emit_call(id, f.result, inputs.into(), span)
             }
             _ => Err(invalid(span)),
         }

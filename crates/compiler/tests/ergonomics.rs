@@ -1,13 +1,10 @@
+mod support;
 use tyle_compiler::compile;
 use tyle_vm::*;
 
 fn run(body: &str) -> Result<Value, Trap> {
     let source = format!("fn main()->i64{{{body}}}");
-    let m = compile(source.as_bytes()).unwrap_or_else(|e| panic!("{e} in {source}"));
-    let mut slots = vec![Slot::default(); m.slots_for_depth(16).unwrap()];
-    Vm::new(&m, &mut slots, &mut [Frame::default(); 16])
-        .call("main", &[], 10000)
-        .map_err(|e| e.trap)
+    support::run_main::<16>(&source, 10000)
 }
 #[test]
 fn variants_need_one_expected_enum() {

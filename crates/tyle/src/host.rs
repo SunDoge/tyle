@@ -127,6 +127,18 @@ pub struct Host {
     compact: bool,
     invalid: Option<String>,
 }
+fn check_source_size(size: usize) -> Result<(), BindError> {
+    if size > MAX_BYTES {
+        return Err(Diagnostic {
+            code: "E002",
+            message: "compiler limit exceeded".into(),
+            span: Default::default(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 impl Default for Host {
     fn default() -> Self {
         Self {
@@ -186,14 +198,7 @@ impl Host {
             .take(MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(error)?;
-        if bytes.len() > MAX_BYTES {
-            return Err(Diagnostic {
-                code: "E002",
-                message: "compiler limit exceeded".into(),
-                span: Default::default(),
-            }
-            .into());
-        }
+        check_source_size(bytes.len())?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|e| error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
         self.load(text)
@@ -311,14 +316,7 @@ impl Host {
             return Err(Trap::StackLimit.into());
         }
         // Keep diagnostics in the user's original byte coordinates.
-        if source.len() > MAX_BYTES {
-            return Err(Diagnostic {
-                code: "E002",
-                message: "compiler limit exceeded".into(),
-                span: Default::default(),
-            }
-            .into());
-        }
+        check_source_size(source.len())?;
         let mut input = source.to_owned();
         if !self.types.text.is_empty() || !self.imports.is_empty() {
             input.push('\n');
@@ -341,9 +339,6 @@ impl Host {
         });
         for check in self.types.checks {
             check(module.registry())?;
-        }
-        if self.depth == 0 {
-            return Err(Trap::StackLimit.into());
         }
         if !(1..=vm::MAX_TASKS).contains(&self.tasks) {
             return Err(Trap::TaskLimit.into());
@@ -415,6 +410,16 @@ impl Script {
         Ok((buffer(self.slots)?, buffer(self.depth)?))
     }
 
+    fn vm<'a>(
+        &'a self,
+        slots: &'a mut [Slot],
+        frames: &'a mut [Frame],
+    ) -> Result<Vm<'a, 'static>, Failure> {
+        let mut vm = Vm::with_runtime(&self.module, slots, frames, self.runtime()?);
+        vm.set_task_limit(self.tasks).map_err(failure)?;
+        Ok(vm)
+    }
+
     /// Reserve stack storage once, then start independent sessions on it.
     pub fn workspace(&self) -> Result<Workspace, Failure> {
         let (slots, frames) = self.stack()?;
@@ -433,8 +438,7 @@ impl Script {
     ) -> Result<R, Failure> {
         let entry = self.module.function::<_, R>(name).map_err(failure)?;
         let (mut slots, mut frames) = self.stack()?;
-        let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
-        vm.set_task_limit(self.tasks).map_err(failure)?;
+        let mut vm = self.vm(&mut slots, &mut frames)?;
         self.invoke(&entry, &mut vm, args, fuel)
     }
 
@@ -473,8 +477,7 @@ impl Script {
     ) -> Result<R, Failure> {
         let entry = self.module.function::<_, R>(name).map_err(failure)?;
         let (mut slots, mut frames) = self.stack()?;
-        let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
-        vm.set_task_limit(self.tasks).map_err(failure)?;
+        let mut vm = self.vm(&mut slots, &mut frames)?;
         entry.call_async(&mut vm, args, fuel).await
     }
 }
@@ -516,14 +519,7 @@ impl Workspace {
 
     /// A new session resets heap and host closures without reallocating the stack.
     pub fn session(&mut self) -> Result<Session<'_>, Failure> {
-        let module = &self.script.module;
-        let mut vm = Vm::with_runtime(
-            module,
-            &mut self.slots,
-            &mut self.frames,
-            self.script.runtime()?,
-        );
-        vm.set_task_limit(self.script.tasks).map_err(failure)?;
+        let vm = self.script.vm(&mut self.slots, &mut self.frames)?;
         Ok(Session {
             script: &self.script,
             vm,

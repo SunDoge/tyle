@@ -1,11 +1,8 @@
+mod support;
 use tyle_compiler::compile;
 use tyle_vm::*;
 fn run(src: &str) -> i64 {
-    let m = compile(src.as_bytes()).unwrap();
-    let mut slots = vec![Slot::default(); m.slots_for_depth(32).unwrap()];
-    let mut frames = [Frame::default(); 32];
-    let mut vm = Vm::new(&m, &mut slots, &mut frames);
-    let Value::I64(n) = vm.call("main", &[], 10000).unwrap() else {
+    let Value::I64(n) = support::run_main::<32>(src, 10000).unwrap() else {
         panic!()
     };
     n

@@ -1,13 +1,10 @@
 //! Source-level release contract.
+mod support;
 use tyle_compiler::compile;
-use tyle_vm::{Frame, Slot, Value, Vm};
+use tyle_vm::Value;
 
 fn run(source: &str) -> Value {
-    let m = compile(source.as_bytes()).unwrap_or_else(|e| panic!("{e} in {source}"));
-    let mut slots = vec![Slot::default(); m.slots_for_depth(32).unwrap()];
-    Vm::new(&m, &mut slots, &mut [Frame::default(); 32])
-        .call("main", &[], 50000)
-        .unwrap()
+    support::run_main::<32>(source, 50000).unwrap()
 }
 
 #[test]

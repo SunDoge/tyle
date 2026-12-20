@@ -292,17 +292,7 @@ impl<'a> Builder<'a> {
             }));
             return Err(unresolved(span));
         };
-        if self.pure && !f.pure {
-            return Err(pure::violation(span));
-        }
-        if f.params.len() != inputs.len() {
-            return Err(arity(span));
-        }
-        for (i, (&r, (_, t))) in inputs.iter().zip(&f.params).enumerate() {
-            if r != usize::MAX {
-                self.require(r, *t, locations[i])?;
-            }
-        }
+        self.check_registers(f, &inputs, span, |i| locations[i])?;
         if count < inputs.len() {
             self.fill_defaults(
                 &mut inputs,
@@ -311,9 +301,6 @@ impl<'a> Builder<'a> {
                 span,
             )?;
         }
-        let r = self.reg(f.result.ty, span)?;
-        self.known[r] = f.result.exact;
-        self.emit(Op::Call(r, id, inputs.into()), span);
-        Ok(r)
+        self.emit_call(id, f.result, inputs.into(), span)
     }
 }

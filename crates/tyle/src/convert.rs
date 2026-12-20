@@ -113,19 +113,18 @@ impl<'a> Input<'a> {
             })
         }))
     }
-    pub fn tag(self) -> Result<usize, Trap> {
-        let Some(Value::I64(tag)) = self.slots()?.first() else {
+    fn tagged_slots(self) -> Result<(usize, &'a [Value]), Trap> {
+        let Some((&Value::I64(tag), fields)) = self.slots()?.split_first() else {
             return Err(Bad);
         };
-        usize::try_from(*tag).map_err(|_| Bad)
+        Ok((usize::try_from(tag).map_err(|_| Bad)?, fields))
+    }
+    pub fn tag(self) -> Result<usize, Trap> {
+        Ok(self.tagged_slots()?.0)
     }
     #[doc(hidden)]
     pub fn fields(self) -> Result<Fields<'a>, Trap> {
-        let slots = self.slots()?;
-        let Some(Value::I64(tag)) = slots.first() else {
-            return Err(Bad);
-        };
-        let tag = usize::try_from(*tag).map_err(|_| Bad)?;
+        let (tag, slots) = self.tagged_slots()?;
         let variant = self
             .module
             .registry()
@@ -135,23 +134,32 @@ impl<'a> Input<'a> {
             parent: self,
             tag,
             fields: variant.fields.iter(),
-            slots: &slots[1..],
+            slots,
         })
+    }
+    fn split_field(self, ty: Type, slots: &'a [Value]) -> Result<(Self, &'a [Value]), Trap> {
+        let types = self.module.registry();
+        if types.inline(ty) {
+            let (inline, tail) = slots.split_at_checked(types.width(ty)).ok_or(Bad)?;
+            Ok((
+                Self {
+                    ty,
+                    inline,
+                    value: None,
+                    ..self
+                },
+                tail,
+            ))
+        } else {
+            let (&value, tail) = slots.split_first().ok_or(Bad)?;
+            Ok((Self::new(self.module, self.heap, value), tail))
+        }
     }
     pub fn field<T: Read<'a>>(self, index: usize) -> Result<T, Trap> {
         let types = self.module.registry();
         let (offset, ty) = types.field(self.ty, self.tag()?, index).ok_or(Bad)?;
-        let slots = self.slots()?;
-        let child = if types.inline(ty) {
-            Self {
-                ty,
-                inline: slots.get(offset..offset + types.width(ty)).ok_or(Bad)?,
-                value: None,
-                ..self
-            }
-        } else {
-            Self::new(self.module, self.heap, *slots.get(offset).ok_or(Bad)?)
-        };
+        let slots = self.slots()?.get(offset..).ok_or(Bad)?;
+        let (child, _) = self.split_field(ty, slots)?;
         T::read(child)
     }
 }
@@ -171,31 +179,30 @@ impl<'a> Fields<'a> {
 
     pub fn read<T: Read<'a>>(&mut self) -> Result<T, Trap> {
         let &(_, ty) = self.fields.next().ok_or(Bad)?;
-        let registry = self.parent.module.registry();
-        let child = if registry.inline(ty) {
-            let (inline, tail) = self.slots.split_at_checked(registry.width(ty)).ok_or(Bad)?;
-            self.slots = tail;
-            Input {
-                ty,
-                inline,
-                value: None,
-                ..self.parent
-            }
-        } else {
-            let (&value, tail) = self.slots.split_first().ok_or(Bad)?;
-            self.slots = tail;
-            Input::new(self.parent.module, self.parent.heap, value)
-        };
+        let (child, tail) = self.parent.split_field(ty, self.slots)?;
+        self.slots = tail;
         T::read(child)
     }
+}
+
+macro_rules! builtin_type {
+    ($v:ident) => {
+        fn name() -> String {
+            Type::$v.name().into()
+        }
+        fn matches_name(name: &str) -> bool {
+            Type::$v.name() == name
+        }
+        fn ty(_: &Registry) -> Result<Type, Trap> {
+            Ok(Type::$v)
+        }
+    };
 }
 
 macro_rules! scalar{
     ($($t:ty:$v:ident),*)=>{$(
         impl Tyle for $t {
-            fn name()->String{Type::$v.name().into()}
-            fn matches_name(name:&str)->bool{Type::$v.name()==name}
-            fn ty(_: &Registry)->Result<Type,Trap>{Ok(Type::$v)}
+            builtin_type!($v);
             fn write(self,_:&Module,_:&mut Heap)->Result<Value,Trap>{Ok(Value::$v(self))}
         }
         impl Read<'_> for $t{
@@ -238,15 +245,7 @@ pointer_integer!(isize, i32);
 macro_rules! buffer {
     ($t:ty,$v:ident,$write:ident,$read:ident) => {
         impl Tyle for &$t {
-            fn name() -> String {
-                Type::$v.name().into()
-            }
-            fn matches_name(name: &str) -> bool {
-                Type::$v.name() == name
-            }
-            fn ty(_: &Registry) -> Result<Type, Trap> {
-                Ok(Type::$v)
-            }
+            builtin_type!($v);
             fn write(self, _: &Module, h: &mut Heap) -> Result<Value, Trap> {
                 h.$write(self)
             }
@@ -266,15 +265,7 @@ macro_rules! buffer {
 buffer!(str, Str, text, as_str);
 buffer!([u8], Bytes, bytes, as_bytes);
 impl Tyle for String {
-    fn name() -> String {
-        "str".into()
-    }
-    fn matches_name(name: &str) -> bool {
-        name == "str"
-    }
-    fn ty(_: &Registry) -> Result<Type, Trap> {
-        Ok(Type::Str)
-    }
+    builtin_type!(Str);
     fn write(self, _: &Module, h: &mut Heap) -> Result<Value, Trap> {
         h.text(&self)
     }
@@ -291,6 +282,17 @@ impl Read<'_> for String {
         Ok(out)
     }
 }
+macro_rules! generic_type {
+    ($name:literal, $t:ident) => {
+        fn dependencies(types: &mut Declarations) {
+            types.add::<$t>();
+        }
+        fn name() -> String {
+            format!(concat!($name, "<{}>"), $t::name())
+        }
+    };
+}
+
 impl<T: Tyle, const N: usize> Tyle for [T; N] {
     fn dependencies(types: &mut Declarations) {
         types.add::<T>();
@@ -329,12 +331,7 @@ impl<'a, T: Read<'a>, const N: usize> Read<'a> for [T; N] {
     }
 }
 impl<T: Tyle> Tyle for Vec<T> {
-    fn dependencies(types: &mut Declarations) {
-        types.add::<T>();
-    }
-    fn name() -> String {
-        format!("Vec<{}>", T::name())
-    }
+    generic_type!("Vec", T);
     fn matches_name(name: &str) -> bool {
         name.strip_prefix("Vec<")
             .and_then(|name| name.strip_suffix('>'))
@@ -375,12 +372,7 @@ impl<'a, T: Read<'a>> Read<'a> for Vec<T> {
     }
 }
 impl<T: Tyle> Tyle for Option<T> {
-    fn dependencies(types: &mut Declarations) {
-        types.add::<T>();
-    }
-    fn name() -> String {
-        format!("Option<{}>", T::name())
-    }
+    generic_type!("Option", T);
     fn ty(r: &Registry) -> Result<Type, Trap> {
         let t = r.lookup(&Self::name()).ok_or(Bad)?;
         if r.option_element(t) != Some(T::ty(r)?) {
@@ -453,12 +445,7 @@ impl<'a, T: Read<'a>, E: Read<'a>> Read<'a> for Result<T, E> {
     }
 }
 impl<T: Tyle + Send + Sync + 'static> Tyle for Arc<T> {
-    fn dependencies(types: &mut Declarations) {
-        types.add::<T>();
-    }
-    fn name() -> String {
-        format!("ptr<{}>", T::name())
-    }
+    generic_type!("ptr", T);
     fn ty(r: &Registry) -> Result<Type, Trap> {
         Ok(HostPtr::<T>::bind(r, &Self::name())?.ty())
     }
@@ -472,12 +459,7 @@ impl<T: Tyle + Send + Sync + 'static> Read<'_> for Arc<T> {
     }
 }
 impl<A: Arguments, R: Tyle> Tyle for Callback<A, R> {
-    fn name() -> String {
-        "str".into()
-    }
-    fn ty(_: &Registry) -> Result<Type, Trap> {
-        Ok(Type::Str)
-    }
+    builtin_type!(Str);
     fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
         if !Arc::ptr_eq(&self.module.0, &m.0) {
             return Err(Trap::InvalidHandle);

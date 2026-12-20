@@ -828,9 +828,7 @@ impl<'a> Builder<'a> {
                 }
                 let inputs =
                     self.call_arguments(args, f, s, matches!(e.kind, EscapingTrailing(..)))?;
-                let r = self.reg(f.result.ty, s)?;
-                self.known[r] = f.result.exact;
-                (r, Op::Call(r, id, inputs.into()))
+                return self.emit_call(id, f.result, inputs.into(), s);
             }
         };
         self.emit(op, s);
@@ -1050,15 +1048,9 @@ impl<'a> Builder<'a> {
                             s,
                         )
                     };
-                    let Expression::Call(name, args) = &expr.kind else {
-                        return Err(invalid());
-                    };
-                    let &(_, f) = self.signatures.get(name).ok_or_else(invalid)?;
-                    if !f.imported
-                        || f.suspend
+                    let (f, args) = self.direct_import(expr).ok_or_else(invalid)?;
+                    if f.suspend
                         || self.types.name(f.result.ty) != "void"
-                        || f.callback.is_some()
-                        || self.lookup(name).is_some()
                         || args.len() > MAX_DEFER_ARGS
                     {
                         return Err(invalid());

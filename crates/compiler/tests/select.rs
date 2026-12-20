@@ -13,15 +13,26 @@ fn with_vm(src: &str, run: impl FnOnce(&mut Vm)) {
     run(&mut vm);
 }
 
+fn ready_fetch(vm: &mut Vm) {
+    vm.runtime
+        .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, args, _| {
+            Ok(HostResult::Ready(args[0]))
+        });
+}
+
+fn pending_fetch(vm: &mut Vm) {
+    vm.runtime
+        .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, _, _| {
+            Ok(HostResult::Pending)
+        });
+}
+
 #[test]
 fn ready_fairness_and_branch_scope() {
     with_vm(
         "fn main()->i64{select {x=fetch(1)=>x, x=fetch(2)=>{let y=x; y*2},else=>1/0}}",
         |vm| {
-            vm.runtime
-                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, args, _| {
-                    Ok(HostResult::Ready(args[0]))
-                });
+            ready_fetch(vm);
             for n in [1, 4, 1, 4] {
                 assert_eq!(
                     vm.task("main", &[], 500).next(),
@@ -37,10 +48,7 @@ fn manual_winner_cancels_siblings() {
     with_vm(
         "fn main()->i64{select {x=fetch(1)=>x, y=fetch(2)=>y+1}}",
         |vm| {
-            vm.runtime
-                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, _, _| {
-                    Ok(HostResult::Pending)
-                });
+            pending_fetch(vm);
             let mut task = vm.task("main", &[], 500);
             assert!(matches!(task.next(), Some(Ok(Step::Pending(_)))));
             let ids = task.pending().collect::<Vec<_>>();
@@ -105,10 +113,7 @@ fn bound_request_survives_another_winner_and_scope_cancels_it() {
         return first+next;
     }",
         |vm| {
-            vm.runtime
-                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, _, _| {
-                    Ok(HostResult::Pending)
-                });
+            pending_fetch(vm);
             let mut task = vm.task("main", &[], 500);
             assert!(matches!(task.next(), Some(Ok(Step::Pending(_)))));
             let ids = task.pending().collect::<Vec<_>>();
@@ -252,10 +257,7 @@ fn invalid_and_consumed_handles() {
     with_vm(
         "fn main()->i64{let h=task fetch(0); let _=select{x=h=>x}; select{x=h=>x}}",
         |vm| {
-            vm.runtime
-                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, args, _| {
-                    Ok(HostResult::Ready(args[0]))
-                });
+            ready_fetch(vm);
             assert_eq!(
                 vm.task("main", &[], 500).next().unwrap().unwrap_err().trap,
                 Trap::InvalidHandle
@@ -273,10 +275,7 @@ fn wrong_completion_cancels_race_and_releases_vm() {
                 vm.task("main", &[], 500).next().unwrap().unwrap_err().trap,
                 Trap::PermissionDenied
             );
-            vm.runtime
-                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, _, _| {
-                    Ok(HostResult::Pending)
-                });
+            pending_fetch(vm);
             assert_eq!(
                 vm.call("main", &[], 500).unwrap_err().trap,
                 Trap::WouldBlock
@@ -317,10 +316,7 @@ fn nested_select_and_all_exits() {
     with_vm(
         "fn main()->i64{select{ x=fetch(42)=>{return select{y=fetch(x)=>y};},else=>{return 0;} }}",
         |vm| {
-            vm.runtime
-                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, args, _| {
-                    Ok(HostResult::Ready(args[0]))
-                });
+            ready_fetch(vm);
             assert_eq!(
                 vm.task("main", &[], 500).next(),
                 Some(Ok(Step::Returned(Value::I64(42))))
@@ -376,10 +372,7 @@ fn simultaneous_lanes_dont_cancel_each_other() {
         "fn child(){let n=select{a=fetch(1)=>a,b=fetch(2)=>b};yield n;}
         fn main()->i64{task child();select{x=fetch(3)=>x,y=fetch(4)=>y}}",
         |vm| {
-            vm.runtime
-                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, _, _| {
-                    Ok(HostResult::Pending)
-                });
+            pending_fetch(vm);
             let mut task = vm.task("main", &[], 1000);
             assert!(matches!(task.next(), Some(Ok(Step::Pending(_)))));
             assert!(matches!(task.next(), Some(Ok(Step::Pending(_)))));
@@ -495,10 +488,7 @@ fn sibling_requests_share_one_parked_stack_scan() {
         let mut frames = [Frame::default(); 32];
         let mut vm = Vm::new(&module, &mut slots, &mut frames);
         vm.set_profiling(true);
-        vm.runtime
-            .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, _, _| {
-                Ok(HostResult::Pending)
-            });
+        pending_fetch(&mut vm);
         let mut task = vm.task("main", &[], 1_000_000);
         let Step::Pending(id) = task.next().unwrap().unwrap() else {
             panic!()
@@ -528,10 +518,7 @@ fn select_targets_after_tail_call() {
             select {x=fetch(42)=>x,else=>0}
         }",
         |vm| {
-            vm.runtime
-                .grant_suspend("fetch", &[Type::I64], Type::I64, 1, |_, args, _| {
-                    Ok(HostResult::Ready(args[0]))
-                });
+            ready_fetch(vm);
             assert_eq!(
                 vm.task("run", &[Value::I64(500)], 20000).next(),
                 Some(Ok(Step::Returned(Value::I64(42))))

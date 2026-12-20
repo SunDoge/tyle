@@ -1,12 +1,8 @@
+mod support;
 use tyle_compiler::compile;
 use tyle_vm::*;
 fn run(src: &str) -> Value {
-    let m = compile(src.as_bytes()).unwrap_or_else(|e| panic!("{e} in {src}"));
-    let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
-    let mut frames = [Frame::default(); 8];
-    Vm::new(&m, &mut slots, &mut frames)
-        .call("main", &[], 1000)
-        .unwrap()
+    support::run_main::<8>(src, 1000).unwrap()
 }
 #[test]
 fn only_selected_branch_executes() {

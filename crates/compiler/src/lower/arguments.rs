@@ -100,6 +100,53 @@ pub(super) fn parameter<'e, 'a>(f: &'e Decl<'a>, i: usize) -> Formal<'e, 'a> {
 }
 
 impl<'a> Builder<'a> {
+    /// Only unshadowed imports with no trailing callback can be deferred or suspended.
+    pub(super) fn direct_import<'e>(
+        &self,
+        expr: &'e Expr<'a>,
+    ) -> Option<(&'a Decl<'a>, &'e [Expr<'a>])> {
+        let Expression::Call(name, args) = &expr.kind else {
+            return None;
+        };
+        let &(_, f) = self.signatures.get(name)?;
+        (f.imported && f.callback.is_none() && self.lookup(name).is_none()).then_some((f, args))
+    }
+
+    pub(super) fn check_registers(
+        &self,
+        f: &Decl<'a>,
+        inputs: &[Reg],
+        span: Span,
+        location: impl Fn(usize) -> Span,
+    ) -> Result<()> {
+        if self.pure && !f.pure {
+            return Err(pure::violation(span));
+        }
+        if inputs.len() != f.params.len() {
+            return Err(arity(span));
+        }
+        for (i, (&r, (_, t))) in inputs.iter().zip(&f.params).enumerate() {
+            // Missing arguments are checked when their defaults are filled.
+            if r != usize::MAX {
+                self.require(r, *t, location(i))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_call(
+        &mut self,
+        id: usize,
+        result: Annotation,
+        inputs: Box<[Reg]>,
+        span: Span,
+    ) -> Result<Reg> {
+        let out = self.reg(result.ty, span)?;
+        self.known[out] = result.exact;
+        self.emit(Op::Call(out, id, inputs), span);
+        Ok(out)
+    }
+
     pub(super) fn call_arguments(
         &mut self,
         args: &[Expr<'a>],

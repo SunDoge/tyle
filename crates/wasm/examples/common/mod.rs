@@ -199,7 +199,32 @@ impl Case {
         rt.link(&self.m).unwrap();
         rt
     }
-    pub fn report(&self, start: Instant, mut run: impl FnMut(usize) -> usize, code: usize) {
+    pub fn measure<'a, V>(
+        &self,
+        start: Instant,
+        instances: &mut [V],
+        code: usize,
+        runtime: impl Fn(&mut V) -> &mut Runtime<'a>,
+        call: impl Fn(&mut V, &[Value]) -> Result<Value, Failure>,
+    ) {
+        let inputs = instances
+            .iter_mut()
+            .map(|vm| self.inputs(runtime(vm)))
+            .collect::<Vec<_>>();
+        let mut run = |i: usize| {
+            let mut reserved = 0;
+            for (vm, roots) in instances.iter_mut().zip(&inputs) {
+                let args = roots
+                    .as_ref()
+                    .map_or(&[][..], |a| std::slice::from_ref(&a[i % 2]));
+                let v = call(vm, args).unwrap();
+                assert_eq!(v, self.expected(i));
+                let rt = runtime(vm);
+                reserved += rt.heap.reserved();
+                rt.collect_if_needed(roots.as_ref().map_or(&[][..], |a| a));
+            }
+            reserved
+        };
         let heap = run(0);
         let first = start.elapsed().as_nanos();
 
