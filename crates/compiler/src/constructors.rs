@@ -389,7 +389,7 @@ fn compact(f: &mut Function, keep: Vec<bool>, lifted: Vec<(usize, Instruction)>)
     f.regs = regs.into();
 }
 
-pub(super) fn optimize(module: VerifiedModule) -> VerifiedModule {
+pub(super) fn optimize(module: VerifiedIr) -> VerifiedIr {
     let mut work = MAX_CODE;
     let fs = module.functions();
     let patches: Vec<_> = fs

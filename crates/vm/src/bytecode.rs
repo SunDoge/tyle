@@ -107,7 +107,6 @@ const _: () =
     assert!(size_of::<Word>() == 8 && MAX_FRAME <= u16::MAX as usize && MAX_CODE <= 65536);
 #[derive(Debug)]
 pub(crate) struct Stream {
-    pub archive: Option<Box<archive::Archive>>,
     pub read_only_provider: bool,
     pub return_below: Option<i16>,
     pub reductions: Box<[reduction::Reduction]>,
@@ -603,7 +602,6 @@ impl Stream {
             _ => None,
         };
         Self {
-            archive: None,
             leaf,
             return_below,
             read_only_provider: provider::eligible(f),

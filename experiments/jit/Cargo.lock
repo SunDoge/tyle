@@ -500,7 +500,16 @@ dependencies = [
  "bumpalo",
  "serde_json",
  "snafu",
+ "tyle-ir",
  "tyle-vm",
+]
+
+[[package]]
+name = "tyle-ir"
+version = "0.2.0"
+dependencies = [
+ "arrayvec",
+ "snafu",
 ]
 
 [[package]]
@@ -511,7 +520,7 @@ dependencies = [
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-module",
- "tyle-vm",
+ "tyle-ir",
 ]
 
 [[package]]
@@ -530,6 +539,7 @@ dependencies = [
  "arrayvec",
  "snafu",
  "stack-allocator",
+ "tyle-ir",
 ]
 
 [[package]]

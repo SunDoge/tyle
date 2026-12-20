@@ -311,7 +311,7 @@ impl<'a> Parser<'_, 'a> {
             let Value::Ref(h) = values[i] else {
                 unreachable!()
             };
-            free.push(h.index);
+            free.push(h.index());
         }
         let work = &mut free[start..];
         work.sort_unstable_by(|&a, &b| key(a).cmp(key(b)));

@@ -31,14 +31,14 @@ impl Host {
 impl Entries {
     pub(crate) fn compile(
         plan: Option<Plan>,
-        module: &vm::VerifiedModule,
+        module: &ir::VerifiedModule,
     ) -> Result<Self, BindError> {
         let Some(plan) = plan else {
             return Ok(Self::default());
         };
         let mut entries = BTreeMap::new();
         for name in plan.names {
-            if !module.functions().iter().any(|f| *f.name == name) {
+            if module.function(&name).is_none() {
                 return Err(Trap::UnknownFunction.into());
             }
             if !module.registry().is_public(&name) {

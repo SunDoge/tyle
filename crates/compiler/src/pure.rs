@@ -11,10 +11,11 @@ pub(super) fn violation(span: Span) -> Diagnostic {
 
 // Constant facts never cross a branch target. A trap or an exhausted staging
 // budget leaves the original call intact, including its runtime failure span.
-pub(super) fn fold(decls: &[parse::Decl], m: VerifiedModule) -> Result<VerifiedModule> {
+pub(super) fn fold(decls: &[parse::Decl], m: VerifiedIr) -> Result<VerifiedIr> {
     if !decls.iter().any(|d| d.pure) {
         return Ok(m);
     }
+    let m = VerifiedModule::from_ir(m);
     let mut patches = vec![];
     let mut attempts = 32;
     'functions: for (id, f) in m.functions().iter().enumerate() {
@@ -77,7 +78,7 @@ pub(super) fn fold(decls: &[parse::Decl], m: VerifiedModule) -> Result<VerifiedM
         }
     }
     if patches.is_empty() {
-        return Ok(m);
+        return Ok(m.into_verified_ir());
     }
     let (types, mut ir) = m.into_ir();
     for (id, pc, d, v) in patches {

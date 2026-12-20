@@ -3,7 +3,7 @@ mod emit;
 #[allow(unsafe_code)]
 mod native;
 
-use tyle_vm::{Failure, Function, Op, Trap, Type, Value, VerifiedModule};
+use tyle_ir::{Failure, Function, Op, Trap, Type, Value, VerifiedModule};
 const MAX_ARGS: usize = 16;
 const FUEL: i64 = 1;
 const OVERFLOW: i64 = 2;
@@ -27,7 +27,7 @@ impl super::Engine for Cranelift {
 pub struct Program {
     params: Box<[Type]>,
     result: Type,
-    spans: Box<[tyle_vm::Span]>,
+    spans: Box<[tyle_ir::Span]>,
     code: native::Code,
 }
 

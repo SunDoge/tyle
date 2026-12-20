@@ -13,6 +13,7 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 snafu = "0.9.2"
+tyle-ir = { path = "crates/ir", version = "=0.2.0" }
 tyle-vm = { path = "crates/vm", version = "=0.2.0" }
 tyle-compiler = { path = "crates/compiler", version = "=0.2.0" }
 tyle-macros = { path = "crates/macros", version = "=0.2.0" }

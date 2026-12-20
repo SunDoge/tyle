@@ -37,7 +37,7 @@ fn concat(a: &Fact, b: &Fact, work: &mut usize) -> Option<Fact> {
 }
 fn candidate(f: &Function, work: &mut usize) -> Option<Box<[Instruction]>> {
     use Fact::*;
-    use tyle_vm::Value as V;
+    use tyle_ir::Value as V;
     if f.code.len() > 128 || f.params > 1 || !(f.result.is_numeric() || f.result == Type::Bool) {
         return None;
     }
@@ -162,7 +162,7 @@ fn candidate(f: &Function, work: &mut usize) -> Option<Box<[Instruction]>> {
     Some(Box::new([Instruction { op, span }, last.clone()]))
 }
 
-pub(super) fn fold(module: VerifiedModule) -> Result<VerifiedModule> {
+pub(super) fn fold(module: VerifiedIr) -> Result<VerifiedIr> {
     let mut work = 1 << 20;
     let patches: Vec<_> = module
         .functions()

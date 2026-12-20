@@ -1,7 +1,7 @@
 //! Turn direct self calls into back edges after effects and cleanup lowering.
 use super::*;
 
-pub(super) fn optimize(module: VerifiedModule) -> VerifiedModule {
+pub(super) fn optimize(module: VerifiedIr) -> VerifiedIr {
     let void = module.registry().lookup("void");
     let patches = module
         .functions()

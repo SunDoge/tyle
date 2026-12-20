@@ -5,7 +5,7 @@ use tyle_compiler::{
     Diagnostic,
     extension::{Extension, FunctionView},
 };
-use tyle_vm::{Bin, Op, Span, Type, Value};
+use tyle_ir::{Bin, Op, Span, Type, Value};
 
 /// Register with a Tyle compiler to specialize marked functions for one batch size.
 pub struct Xla {
@@ -23,12 +23,12 @@ pub struct Kernel {
 
 impl Kernel {
     /// Validate every host input and precharge scalar-equivalent work before PJRT.
-    pub fn check(&self, inputs: &[&[f32]], fuel: u64) -> Result<(), tyle_vm::Trap> {
+    pub fn check(&self, inputs: &[&[f32]], fuel: u64) -> Result<(), tyle_ir::Trap> {
         if inputs.len() != self.params || inputs.iter().any(|v| v.len() != self.lanes) {
-            return Err(tyle_vm::Trap::SignatureMismatch);
+            return Err(tyle_ir::Trap::SignatureMismatch);
         }
         if fuel < self.cost {
-            return Err(tyle_vm::Trap::OutOfFuel);
+            return Err(tyle_ir::Trap::OutOfFuel);
         }
         Ok(())
     }

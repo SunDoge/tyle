@@ -8,7 +8,7 @@ use cranelift_codegen::{
     isa::TargetFrontendConfig,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use tyle_vm::Bin;
+use tyle_ir::Bin;
 
 fn fail_if(b: &mut FunctionBuilder, cond: ir::Value, status: ir::Value) {
     let bad = b.create_block();

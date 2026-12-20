@@ -12,7 +12,8 @@ pub use parse::project::{Loader, PackagePlan, PackageUnit, Project, ProjectIndex
 pub use parse::source_spans;
 mod pure;
 pub mod reload;
-use tyle_vm::*;
+use tyle_ir::{VerifiedModule as VerifiedIr, *};
+use tyle_vm::{Heap, VerifiedModule, evaluate_closed, evaluate_constant};
 pub const MAX_BYTES: usize = 1 << 20;
 #[derive(Debug, snafu::Snafu)]
 #[snafu(display("{code} {message} at bytes {}..{}", span.start, span.end))]
@@ -40,6 +41,14 @@ fn limit(span: Span) -> Diagnostic {
 /// Check a library, including modules without an entry point.
 pub fn compile(bytes: &[u8]) -> Result<VerifiedModule> {
     compile_module(bytes, false, Registry::default()).map(|(module, _)| module)
+}
+
+/// Compile to verified register IR without lowering the final module for the VM.
+/// Compile-time evaluation, when required, still uses a bounded interpreter.
+pub fn compile_ir(bytes: &[u8]) -> Result<VerifiedIr> {
+    let arena = bumpalo::Bump::new();
+    let checked = parse_file(bytes, &arena, Registry::default(), Target::HOST)?;
+    finish_with(checked, false, |_, _| Ok(())).map(|(ir, _)| ir)
 }
 
 /// Resolve pointer-sized integer aliases before specialization and verification.
@@ -100,12 +109,13 @@ fn source_text(bytes: &[u8]) -> Result<&str> {
 }
 fn finish(checked: parse::Checked, require_main: bool) -> Result<(VerifiedModule, Option<Type>)> {
     finish_with(checked, require_main, |_, _| Ok(()))
+        .map(|(ir, state)| (VerifiedModule::from_ir(ir), state))
 }
 fn finish_with(
     checked: parse::Checked,
     require_main: bool,
-    inspect: impl FnOnce(&[parse::Decl], &VerifiedModule) -> Result<()>,
-) -> Result<(VerifiedModule, Option<Type>)> {
+    inspect: impl FnOnce(&[parse::Decl], &VerifiedIr) -> Result<()>,
+) -> Result<(VerifiedIr, Option<Type>)> {
     let parse::Checked {
         state,
         functions,
@@ -155,7 +165,7 @@ fn finish_with(
 }
 
 /// Share the unchanged module when no site matches or verification exceeds a limit.
-fn apply_patches(module: VerifiedModule, patches: Vec<Option<Function>>) -> VerifiedModule {
+fn apply_patches(module: VerifiedIr, patches: Vec<Option<Function>>) -> VerifiedIr {
     let fs = module.functions();
     if patches.iter().all(Option::is_none) {
         return module;

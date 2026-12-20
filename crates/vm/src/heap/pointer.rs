@@ -72,7 +72,7 @@ impl<T: Send + Sync + 'static> HostPtr<T> {
         let Value::Ref(handle) = value else {
             return Err(Trap::InvalidHandle);
         };
-        heap.cells[handle.index as usize].data = Some(Stored::Pointer(None));
+        heap.cells[handle.index() as usize].data = Some(Stored::Pointer(None));
         Ok(())
     }
 

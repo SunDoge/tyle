@@ -3,8 +3,11 @@ use Value::{Bool as B, F64 as F, I64 as I};
 use tyle_jit::{Executable, cranelift::Program};
 use tyle_vm::{Frame, Slot, Trap, Value, Vm};
 fn compare(src: &str, cases: &[&[Value]]) {
-    let module = tyle_compiler::compile(src.as_bytes()).unwrap().compact_ir();
-    let native = Program::compile(&module, "run").unwrap().unwrap();
+    let ir = tyle_compiler::compile_ir(src.as_bytes())
+        .unwrap()
+        .compact_ir();
+    let native = Program::compile(&ir, "run").unwrap().unwrap();
+    let module = tyle_vm::VerifiedModule::from_ir(ir);
     let mut slots = vec![Slot::default(); module.slots_for_depth(1).unwrap()];
     let mut frames = [Frame::default()];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
@@ -122,4 +125,46 @@ fn limit_checks_and_dispatch_for_mixed_modules() {
         .join(",");
     let m = tyle_compiler::compile(format!("fn big({params})->i64{{x16}}").as_bytes()).unwrap();
     assert!(Program::compile(&m, "big").unwrap().is_none());
+}
+
+#[test]
+fn one_register_program_drives_both_backends_without_frontend() {
+    use tyle_ir::{Bin, Function, Instruction, Op, Span, Type};
+    let code = [
+        Op::Const(1, I(3)),
+        Op::Binary(0, Bin::Mul, 0, 1),
+        Op::Binary(0, Bin::Add, 0, 1),
+        Op::Return(0),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(start, op)| Instruction {
+        op,
+        span: Span {
+            start,
+            end: start + 1,
+        },
+    })
+    .collect();
+    let ir = tyle_ir::verify(Box::new([Function {
+        name: "run".into(),
+        params: 1,
+        result: Type::I64,
+        regs: Box::new([Type::I64; 2]),
+        code,
+    }]))
+    .unwrap();
+    let jit = Program::compile(&ir, "run").unwrap().unwrap();
+    let module = tyle_vm::VerifiedModule::from_ir(ir).compact_ir();
+    let mut slots = vec![Slot::default(); module.frame_size(0).unwrap()];
+    let mut frames = [Frame::default()];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    for arg in [0, 42, i64::MAX, i64::MAX / 3] {
+        for fuel in 0..=4 {
+            assert_eq!(vm.call("run", &[I(arg)], fuel), jit.call(&[I(arg)], fuel));
+        }
+    }
+    assert_eq!(jit.call(&[I(42)], 4), Ok(I(129)));
+    let restored = module.into_verified_ir();
+    assert_eq!(restored.function("run").unwrap().code.len(), 4);
 }

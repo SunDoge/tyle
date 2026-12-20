@@ -1,6 +1,7 @@
 //! Optional native backends for explicitly selected synchronous Tyle entries.
 
-use tyle_vm::{Failure, Value, VerifiedModule};
+pub use tyle_ir::VerifiedModule;
+use tyle_ir::{Failure, Value};
 
 #[cfg(feature = "cranelift")]
 pub mod cranelift;

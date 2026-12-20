@@ -145,14 +145,19 @@ fn edges(data: &Stored<'_>) -> Range<usize> {
 
 // Saturation pins a cell until the next full collection. Never wrap an edge count.
 #[inline]
-pub(super) fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
+pub(super) fn adjust(
+    cells: &mut [Cell<'_>],
+    owner: HandleOwner,
+    fields: &[Value],
+    add: bool,
+) -> bool {
     let mut saturated = false;
     for &field in fields {
         if let Value::Ref(h) = field
-            && h.owner == owner
-            && h.generation != 0
-            && let Some(c) = cells.get_mut(h.index as usize)
-            && c.generation == h.generation
+            && h.owner() == owner.id()
+            && h.generation() != 0
+            && let Some(c) = cells.get_mut(h.index() as usize)
+            && c.generation == h.generation()
             && c.data.is_some()
         {
             if add {
@@ -314,9 +319,9 @@ impl<'a> Heap<'a> {
         let window = &mut self.cells[start..end];
         let mut protect = |v: Value| {
             if let Value::Ref(h) = v
-                && h.owner == self.owner
-                && let Some(c) = window.get_mut((h.index as usize).wrapping_sub(start))
-                && c.generation == h.generation
+                && h.owner() == self.owner.id()
+                && let Some(c) = window.get_mut((h.index() as usize).wrapping_sub(start))
+                && c.generation == h.generation()
             {
                 c.marked = true;
             }

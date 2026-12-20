@@ -13,8 +13,10 @@ fn compiler(lanes: usize) -> Compiler {
 fn attribute_is_local_and_batch_matches_scalar_cost() {
     assert!(Host::new().compile(SGD).is_err());
     let (script, artifacts) = Host::new().compile_with(&compiler(4), SGD).unwrap();
+    let (_, direct) = compiler(4).compile_ir(SGD).unwrap();
     let k = artifacts.get::<Xla>("update").unwrap();
     let ir = k.stablehlo();
+    assert_eq!(direct.get::<Xla>("update").unwrap().stablehlo(), ir);
     assert!(
         ir.contains("tensor<4xf32>")
             && ir.contains("stablehlo.multiply")

@@ -63,7 +63,7 @@ impl Heap<'_> {
             let Value::Ref(h) = v else {
                 return Err(Trap::InvalidHandle);
             };
-            let data = self.cells[h.index as usize]
+            let data = self.cells[h.index() as usize]
                 .data
                 .as_ref()
                 .ok_or(Trap::InvalidHandle)?;

@@ -81,7 +81,7 @@ impl Heap<'_> {
         let v = self.cell_value(cell)?;
         // Capture-free closures have no heap entry.
         if let Value::Ref(h) = v
-            && h.generation != 0
+            && h.generation() != 0
             && let Stored::Buffer(r, len, _) = self.stored(v)?
         {
             let len = *len;
@@ -242,7 +242,7 @@ impl Heap<'_> {
             let buffer = self.publish(array.ty(), storage);
             self.write_cell(cell, buffer)?;
         } else {
-            self.cells[handle.index as usize].data = Some(storage);
+            self.cells[handle.index() as usize].data = Some(storage);
         }
         Ok(true)
     }

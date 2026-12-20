@@ -6,7 +6,7 @@ mod incremental;
 use incremental::Incremental;
 mod json;
 mod library;
-pub use library::{Format, Library, Math};
+
 mod log;
 mod pointer;
 mod roots;
@@ -18,20 +18,6 @@ pub use stack_allocator::StackAllocator as FixedBuffer;
 use std::alloc::{Allocator, Global};
 pub type HostAllocator<'a> = &'a (dyn Allocator + Sync);
 type Pool<'a, T> = Vec<T, HostAllocator<'a>>;
-use std::sync::atomic::{AtomicU32, Ordering};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Handle {
-    owner: u32,
-    index: u32,
-    generation: u32,
-    ty: Type,
-}
-impl Handle {
-    pub fn ty(self) -> Type {
-        self.ty
-    }
-}
 #[derive(Debug, Clone, Copy)]
 pub enum Storage {
     Fixed,
@@ -211,7 +197,7 @@ pub struct Heap<'a> {
     roots: Vec<(u32, std::sync::Weak<Value>)>,
     collections: usize,
     pub(crate) profile: Option<Profile>,
-    owner: u32,
+    owner: HandleOwner,
     limits: Limits,
     actions: Log<'a, Action>,
     records: Log<'a, String>,
@@ -246,10 +232,7 @@ impl<'a> Heap<'a> {
     }
     /// The allocator is borrowed until all six arenas have been dropped.
     pub fn new_in(limits: Limits, alloc: HostAllocator<'a>) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(1);
-        let owner = NEXT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
-            .unwrap_or(0);
+        let owner = HandleOwner::fresh();
         Self {
             owner,
             undo: None,
@@ -450,7 +433,7 @@ impl<'a> Heap<'a> {
     // Share the growth and generation checks across all builders.
     #[inline(never)]
     fn prepare_cell(&mut self) -> Result<(), Trap> {
-        if self.owner == 0 {
+        if self.owner.id() == 0 {
             return Err(Trap::HeapLimit);
         }
         if self.free.is_empty() {
@@ -540,7 +523,7 @@ impl<'a> Heap<'a> {
         );
         let value = self.publish_cell(t, Stored::Values(r), 0);
         let Value::Ref(h) = value else { unreachable!() };
-        self.cells[h.index as usize].scalar_array = true;
+        self.cells[h.index() as usize].scalar_array = true;
         value
     }
     // Homogeneous scalar arguments have already been verified. Write them
@@ -628,7 +611,7 @@ impl<'a> Heap<'a> {
     // Pool sources are addressed by index even after a reallocation.
     fn write_bytes(&mut self, v: Value, range: Option<Range<usize>>, at: usize) -> usize {
         let Value::Ref(h) = v else { unreachable!() };
-        match self.cells[h.index as usize].data.as_ref().unwrap() {
+        match self.cells[h.index() as usize].data.as_ref().unwrap() {
             Stored::Bytes(src) => {
                 let r =
                     range.map_or_else(|| src.clone(), |r| src.start + r.start..src.start + r.end);
@@ -798,12 +781,11 @@ impl<'a> Heap<'a> {
         cell.scalar_array = false;
         assert!(cell.data.is_none(), "free cell is occupied");
         cell.data = Some(data);
-        Value::Ref(Handle {
-            owner: self.owner,
-            index: index as u32,
-            generation,
-            ty,
-        })
+        Value::Ref(
+            self.owner
+                .handle(index as u32, generation, ty)
+                .expect("heap object type"),
+        )
     }
     #[inline]
     fn stored(&self, v: Value) -> Result<&Stored<'a>, Trap> {
@@ -811,8 +793,8 @@ impl<'a> Heap<'a> {
             return Err(Trap::InvalidHandle);
         };
         self.cells
-            .get(h.index as usize)
-            .filter(|c| h.owner == self.owner && c.generation == h.generation)
+            .get(h.index() as usize)
+            .filter(|c| h.owner() == self.owner.id() && c.generation == h.generation())
             .and_then(|c| c.data.as_ref())
             .ok_or(Trap::InvalidHandle)
     }
@@ -820,11 +802,11 @@ impl<'a> Heap<'a> {
         // Published cells always have a positive generation. A generation of
         // zero and a nonzero index encodes a capture-free site, never a cell.
         if let Value::Ref(h) = v
-            && h.generation == 0
-            && h.owner == self.owner
-            && h.index != 0
+            && h.generation() == 0
+            && h.owner() == self.owner.id()
+            && h.index() != 0
         {
-            return Ok(View::EmptyClosure(h.index as usize - 1));
+            return Ok(View::EmptyClosure(h.index() as usize - 1));
         }
         Ok(match self.stored(v)? {
             b @ (Stored::Bytes(_) | Stored::Borrowed(_) | Stored::Owned(_)) => {
@@ -945,7 +927,7 @@ impl<'a> Heap<'a> {
         let Value::Ref(mut handle) = value else {
             return Err(Trap::InvalidHandle);
         };
-        match (handle.ty, ty) {
+        match (handle.ty(), ty) {
             (Type::Str, Type::Bytes) => {
                 self.stored(value)?;
             }
@@ -954,7 +936,7 @@ impl<'a> Heap<'a> {
             }
             _ => return Err(Trap::SignatureMismatch),
         }
-        handle.ty = ty;
+        handle = Handle::from_bits(handle.bits(), self.owner, ty).ok_or(Trap::InvalidHandle)?;
         Ok(Value::Ref(handle))
     }
     pub(crate) fn byte_at(&self, v: Value, index: usize) -> Result<Value, Trap> {
@@ -1053,7 +1035,7 @@ impl<'a> Heap<'a> {
         if !types.valid(v.ty()) || matches!(v,Value::Type(t) if !types.valid(t)) {
             return Err(Trap::SignatureMismatch);
         }
-        if matches!(v, Value::Ref(h) if h.generation != 0) {
+        if matches!(v, Value::Ref(h) if h.generation() != 0) {
             return match self.stored(v)? {
                 Stored::Pointer(None) | Stored::Buffer(..) => Err(Trap::InvalidHandle),
                 // A collector travels in an array register. Only CollectFinish
@@ -1136,7 +1118,7 @@ impl<'a> Heap<'a> {
             .saturating_add(saved)
     }
     pub(crate) fn revision(&self) -> (u32, usize) {
-        (self.owner, self.collections)
+        (self.owner.id(), self.collections)
     }
     pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>, scheduled: bool) {
         let started = self.profile.as_ref().map(|_| Instant::now());
@@ -1166,14 +1148,14 @@ impl<'a> Heap<'a> {
         let owner = self.owner;
         let mark = |v: Value, cells: &mut [Cell<'a>], work: &mut Pool<'_, u32>| {
             if let Value::Ref(h) = v
-                && h.owner == owner
-                && let Some(c) = cells.get_mut(h.index as usize)
-                && c.generation == h.generation
+                && h.owner() == owner.id()
+                && let Some(c) = cells.get_mut(h.index() as usize)
+                && c.generation == h.generation()
                 && c.data.is_some()
                 && !c.marked
             {
                 c.marked = true;
-                work.push(h.index);
+                work.push(h.index());
             }
         };
         // The host root iterator can unwind. Never let a queued live
@@ -1258,25 +1240,12 @@ impl<'a> Heap<'a> {
     }
 }
 
-impl Handle {
-    pub(crate) fn from_bits(bits: u64, owner: u32, ty: Type) -> Self {
-        Self {
-            owner,
-            index: bits as u32,
-            generation: (bits >> 32) as u32,
-            ty,
-        }
-    }
-    pub(crate) fn bits(self) -> u64 {
-        (u64::from(self.generation) << 32) | u64::from(self.index)
-    }
-}
 impl<'a> Heap<'a> {
-    pub(crate) fn identity(&self) -> u32 {
+    pub(crate) fn identity(&self) -> HandleOwner {
         self.owner
     }
     pub(crate) fn resolve(&self, bits: u64, ty: Type) -> Result<Value, Trap> {
-        let v = Value::Ref(Handle::from_bits(bits, self.owner, ty));
+        let v = Value::Ref(Handle::from_bits(bits, self.owner, ty).ok_or(Trap::InvalidHandle)?);
         self.get(v)?;
         Ok(v)
     }
@@ -1303,15 +1272,14 @@ impl Heap<'_> {
     }
     pub(crate) fn close(&mut self, ty: Type, site: usize, args: &[Value]) -> Result<Value, Trap> {
         if args.is_empty() {
-            if self.owner == 0 || site >= MAX_FUNCTIONS {
+            if self.owner.id() == 0 || site >= MAX_FUNCTIONS {
                 return Err(Trap::HeapLimit);
             }
-            return Ok(Value::Ref(Handle {
-                owner: self.owner,
-                generation: 0,
-                index: site as u32 + 1,
-                ty,
-            }));
+            return Ok(Value::Ref(
+                self.owner
+                    .handle(site as u32 + 1, 0, ty)
+                    .ok_or(Trap::InvalidHandle)?,
+            ));
         }
         // Small capture lists can claim a recycled range directly, avoiding
         // growing the tail and moving the environment after publication.
@@ -1356,9 +1324,9 @@ impl Heap<'_> {
         if self.incremental.is_some() {
             for &v in values {
                 if let Value::Ref(h) = v
-                    && h.generation != 0
+                    && h.generation() != 0
                 {
-                    let c = &mut self.cells[h.index as usize];
+                    let c = &mut self.cells[h.index() as usize];
                     c.incoming = c.incoming.saturating_add(1);
                 }
             }

@@ -968,6 +968,7 @@ dependencies = [
  "serde_json",
  "snafu",
  "stats_alloc",
+ "tyle-ir",
  "tyle-vm",
 ]
 
@@ -980,6 +981,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyle-ir"
+version = "0.2.0"
+dependencies = [
+ "arrayvec",
+ "snafu",
+]
+
+[[package]]
 name = "tyle-jit"
 version = "0.2.0"
 dependencies = [
@@ -988,6 +997,7 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "tyle-compiler",
+ "tyle-ir",
  "tyle-vm",
 ]
 
@@ -1009,6 +1019,7 @@ dependencies = [
  "snafu",
  "stack-allocator",
  "stats_alloc",
+ "tyle-ir",
 ]
 
 [[package]]

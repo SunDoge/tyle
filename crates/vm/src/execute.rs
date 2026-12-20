@@ -16,12 +16,12 @@ impl Slot {
             n => n.number_bits().unwrap(),
         })
     }
-    fn decode(self, ty: Type, types: &Registry, owner: u32) -> Result<Value, Trap> {
+    fn decode(self, ty: Type, types: &Registry, owner: HandleOwner) -> Result<Value, Trap> {
         Ok(match ty {
             t if t.is_numeric() => t.number_from_bits(self.0).unwrap(),
             Type::Bool => Value::Bool(self.0 != 0),
             Type::Type => Value::Type(types.decode_type(self.0).ok_or(Trap::SignatureMismatch)?),
-            _ => Value::Ref(Handle::from_bits(self.0, owner, ty)),
+            _ => Value::Ref(Handle::from_bits(self.0, owner, ty).ok_or(Trap::InvalidHandle)?),
         })
     }
 }
@@ -72,62 +72,6 @@ impl<'a> CallPath<'a> {
     pub fn current(self) -> CallSite {
         self.current
     }
-}
-
-#[derive(Debug, PartialEq, Eq, Clone, Copy, snafu::Snafu)]
-pub enum Trap {
-    UnknownFunction,
-    SignatureMismatch,
-    OutOfFuel,
-    SlotLimit,
-    StackLimit,
-    TaskLimit,
-    DeferLimit,
-    WouldBlock,
-    DivisionByZero,
-    Overflow,
-    InvalidVariant,
-    InvalidHandle,
-    HeapLimit,
-    AtomLimit,
-    PermissionDenied,
-    Bounds,
-    Decode,
-    HostError,
-    OutOfMemory,
-}
-impl Trap {
-    /// Stable diagnostic identifier shared by the CLI and language bindings.
-    pub fn code(self) -> &'static str {
-        match self {
-            Trap::OutOfFuel => "T001",
-            Trap::StackLimit => "T002",
-            Trap::SlotLimit => "T003",
-            Trap::SignatureMismatch => "T004",
-            Trap::UnknownFunction => "T005",
-            Trap::DivisionByZero => "T006",
-            Trap::InvalidVariant => "T008",
-            Trap::HeapLimit => "T009",
-            Trap::AtomLimit => "T010",
-            Trap::InvalidHandle => "T011",
-            Trap::Bounds => "T012",
-            Trap::PermissionDenied => "T013",
-            Trap::Decode => "T014",
-            Trap::WouldBlock => "T018",
-            Trap::TaskLimit => "T017",
-            Trap::DeferLimit => "T019",
-            Trap::OutOfMemory => "T016",
-            Trap::HostError => "T015",
-            Trap::Overflow => "T007",
-        }
-    }
-}
-#[derive(Debug, PartialEq, Eq, Clone, Copy, snafu::Snafu)]
-#[snafu(display("{trap} at bytes {}..{}", span.start, span.end))]
-pub struct Failure {
-    #[snafu(source)]
-    pub trap: Trap,
-    pub span: Span,
 }
 
 /// One frame in a trap backtrace. Resolve the function index on the
@@ -199,7 +143,9 @@ impl<'mem> Task<'_, '_, 'mem> {
         t: Type,
         read: impl FnMut(usize, Type) -> Result<Value, Trap>,
     ) -> Result<Value, Trap> {
-        self.vm.runtime.import_inline(&self.vm.module.1, t, read)
+        self.vm
+            .runtime
+            .import_inline(self.vm.module.registry(), t, read)
     }
     /// A stale ID cannot affect a live task. An error from a known request
     /// terminates the entire group at the original import location.
@@ -210,7 +156,10 @@ impl<'mem> Task<'_, '_, 'mem> {
                 if value.ty() != h.ty {
                     return Err(Trap::SignatureMismatch);
                 }
-                self.vm.runtime.heap.validate(&self.vm.module.1, value)?;
+                self.vm
+                    .runtime
+                    .heap
+                    .validate(self.vm.module.registry(), value)?;
                 Ok(value)
             });
             match checked {
@@ -234,7 +183,7 @@ impl<'mem> Task<'_, '_, 'mem> {
             });
         };
         let p = g.parked.remove(i);
-        let types = &self.vm.module.1;
+        let types = self.vm.module.registry();
         let heap = &self.vm.runtime.heap;
         let stored = result.and_then(|v| {
             if v.ty() != p.ty {
@@ -522,7 +471,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
             let span = if i == 0 {
                 span
             } else {
-                self.module.4[f.id].span(&self.module.0[f.id], f.pc - 1)
+                self.module
+                    .source(f.id)
+                    .span(&self.module.stored_functions()[f.id], f.pc - 1)
             };
             *dst = TraceFrame {
                 function: f.id,
@@ -581,10 +532,10 @@ impl<'a, 'mem> Vm<'a, 'mem> {
         // workspace, capability and budget failures on the normal path.
         if fuel >= 2
             && !self.frames.is_empty()
-            && let Some(entry) = self.module.0.first()
+            && let Some(entry) = self.module.stored_functions().first()
             && entry.params == args.len()
             && entry.name.as_ref() == name
-            && self.slots.len() >= self.module.2[0].size
+            && self.slots.len() >= self.module.layouts[0].size
             && let [
                 first,
                 Instruction {
@@ -595,7 +546,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
             match (&first.op, args) {
                 (Op::Const(d, v), []) if d == r => return Ok(*v),
                 (Op::Native(d, crate::Native::TextCases(table), _), [x])
-                    if d == r && x.ty() == table.key =>
+                    if d == r && x.ty() == table.key_type() =>
                 {
                     let data = self.runtime.heap.as_bytes(*x).map_err(|trap| Failure {
                         trap,
@@ -707,9 +658,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
     ) -> Result<Step, Failure> {
         use Trap::*;
         let initial_fuel = fuel;
-        let functions = &self.module.0;
-        let types = &self.module.1;
-        let layouts = &self.module.2;
+        let functions = self.module.stored_functions();
+        let types = self.module.registry();
+        let layouts = &self.module.layouts;
         let mut top;
         if let Some((saved, remaining)) = used.paused.take() {
             top = saved;
@@ -727,7 +678,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     .ok_or(host(UnknownFunction))?,
             };
             let entry = functions.get(id).ok_or(host(UnknownFunction))?;
-            if !self.module.3.is_empty() {
+            if !self.module.imports.is_empty() {
                 self.forward = forward::Forward::bind(
                     self.module,
                     &self.runtime,
@@ -776,7 +727,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                 mut dest,
             } = self.frames[top];
             let f = &functions[id];
-            let stream = &self.module.4[id];
+            let stream = &self.module.streams[id];
+            let source_map = self.module.source(id);
             let layout = &layouts[id];
             let width = |r: Reg| types.width(f.regs[r]);
             loop {
@@ -786,7 +738,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                 let here = pc;
                 let fail = |trap| Failure {
                     trap,
-                    span: stream.span(f, here),
+                    span: source_map.span(f, here),
                 };
                 if fuel == 0 {
                     return Err(fail(OutOfFuel));
@@ -1004,7 +956,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         )
                     }
                     Convert => {
-                        let Op::Convert(dst, src) = *stream.payload(f, here) else {
+                        let Op::Convert(dst, src) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         let input = f.regs[src].number_from_bits(slots[l].0).unwrap();
@@ -1054,7 +1006,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = v;
                     }
                     TextEq | TextNe => {
-                        let Op::Binary(_, _, reg, _) = *stream.payload(f, here) else {
+                        let Op::Binary(_, _, reg, _) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         let h = &self.runtime.heap;
@@ -1074,7 +1026,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     }
                     Literal => {
                         let Op::Native(_, crate::Native::Literal(t, ref bytes), _) =
-                            *stream.payload(f, here)
+                            *source_map.payload(f, here)
                         else {
                             unreachable!()
                         };
@@ -1086,7 +1038,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                 .heap
                                 .bytecode_literal(
                                     heap::LiteralSite {
-                                        module: types.owner,
+                                        module: types.identity(),
                                         function: id,
                                         instruction: here,
                                     },
@@ -1097,12 +1049,17 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         );
                     }
                     Concat | Indexed => {
-                        let Op::Native(_, _, ref regs) = *stream.payload(f, here) else {
+                        let Op::Native(_, _, ref regs) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         let t = f.regs[regs[0]];
                         let h = &mut self.runtime.heap;
-                        let from_bits = |bits| Value::Ref(Handle::from_bits(bits, h.identity(), t));
+                        let from_bits = |bits| {
+                            Value::Ref(
+                                Handle::from_bits(bits, h.identity(), t)
+                                    .expect("verified string operation"),
+                            )
+                        };
                         let left = from_bits(slots[l].0);
                         let result = if matches!(op, Concat) {
                             let right = from_bits(slots[r].0);
@@ -1120,7 +1077,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = Slot::encode(result);
                     }
                     FixedGet => {
-                        let Op::Native(target, _, ref regs) = *stream.payload(f, here) else {
+                        let Op::Native(target, _, ref regs) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         let len = types.variant(f.regs[regs[0]], 0).unwrap().fields.len();
@@ -1155,7 +1112,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots[d] = Slot::encode(v);
                     }
                     IntegerSlice => {
-                        let Op::Native(_, crate::Native::Array(ty), _) = *stream.payload(f, here)
+                        let Op::Native(_, crate::Native::Array(ty), _) =
+                            *source_map.payload(f, here)
                         else {
                             unreachable!()
                         };
@@ -1176,7 +1134,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     }
                     ScalarArray => {
                         let Op::Native(_, crate::Native::Array(ty), ref regs) =
-                            *stream.payload(f, here)
+                            *source_map.payload(f, here)
                         else {
                             unreachable!()
                         };
@@ -1195,7 +1153,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     }
                     SmallArray => {
                         let Op::Native(_, crate::Native::Array(ty), ref regs) =
-                            *stream.payload(f, here)
+                            *source_map.payload(f, here)
                         else {
                             unreachable!()
                         };
@@ -1226,7 +1184,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     // Verification fixes these signatures. Preserve the native
                     // payload charges, GC safe points and one PC per operation.
                     CellGet | CellSet | ClosureIs | Capture => {
-                        let Op::Native(target, ref n, ref regs) = *stream.payload(f, here) else {
+                        let Op::Native(target, ref n, ref regs) = *source_map.payload(f, here)
+                        else {
                             unreachable!()
                         };
                         let v = slots[l]
@@ -1299,7 +1258,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         store_value(&self.runtime.heap, types, slots, d, value).map_err(fail)?;
                     }
                     Select => {
-                        let Op::Select(ref cases, fallback) = *stream.payload(f, here) else {
+                        let Op::Select(ref cases, fallback) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         if !used.observe {
@@ -1331,19 +1290,13 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                     base,
                                     dest,
                                 };
-                                let g = &mut used.group;
-                                if g.ready.is_empty() {
-                                    g.waiting = true;
-                                } else {
-                                    top = g.next();
-                                }
-                                used.paused = Some((top, fuel));
-                                return Ok(Step::Pending(request));
+                                return Ok(used.pending(request, top, fuel));
                             }
                         }
                     }
                     Native => {
-                        let Op::Native(target, ref n, ref regs) = *stream.payload(f, here) else {
+                        let Op::Native(target, ref n, ref regs) = *source_map.payload(f, here)
+                        else {
                             unreachable!()
                         };
                         for &s in regs {
@@ -1379,7 +1332,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                     ty: *ty,
                                     state,
                                     lane: g.current,
-                                    span: stream.span(f, here),
+                                    span: source_map.span(f, here),
                                 });
                                 return Ok(Ok(Value::Bool(true)));
                             }
@@ -1423,21 +1376,15 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                         top,
                                         dest: d,
                                         ty: f.regs[target],
-                                        span: stream.span(f, here),
+                                        span: source_map.span(f, here),
                                     })
                                     .map_err(|_| fail(TaskLimit))?;
-                                if g.ready.is_empty() {
-                                    g.waiting = true;
-                                } else {
-                                    top = g.next();
-                                }
-                                used.paused = Some((top, fuel));
-                                return Ok(Step::Pending(request));
+                                return Ok(used.pending(request, top, fuel));
                             }
                         }
                     }
                     Pack => {
-                        let Op::Pack(_, _, ref regs) = *stream.payload(f, here) else {
+                        let Op::Pack(_, _, ref regs) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         charge(&mut fuel, c as usize)?;
@@ -1454,7 +1401,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         if slots[l].0 != c as u64 {
                             return Err(fail(InvalidVariant));
                         }
-                        let Op::Read(target, s, tag, k) = *stream.payload(f, here) else {
+                        let Op::Read(target, s, tag, k) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         let start = l + types.field(f.regs[s], tag, k).unwrap().0;
@@ -1462,48 +1409,67 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         slots.copy_within(start..start + width(target), d);
                     }
                     Invalid => return Err(fail(InvalidVariant)),
-                    CallOne => {
-                        let callee = b as usize;
+                    CallOne | Call => {
+                        let (callee, args) = if op == CallOne {
+                            (b as usize, None)
+                        } else {
+                            let Op::Call(_, callee, ref regs) = *source_map.payload(f, here) else {
+                                unreachable!()
+                            };
+                            (callee, Some(regs))
+                        };
                         if top + 1 >= frame_end {
                             return Err(fail(StackLimit));
                         }
                         let next = base + layout.size;
-                        let end = next + layouts[callee].size;
-                        if end > slot_end {
-                            return Err(fail(SlotLimit));
-                        }
-                        // Parameters are pinned in declaration order, so the
-                        // single one-slot parameter always starts at offset 0.
-                        if fuel.min(*budget) >= 4
-                            && self.module.4[callee]
-                                .return_below
-                                .is_some_and(|n| (slots[r].0 as i64) < i64::from(n))
-                        {
-                            slots[d] = slots[r];
-                            debit(&mut fuel, budget, 4);
-                            continue;
-                        }
-                        // Keep frame/slot checks, instruction budgets and GC safe points.
-                        // Overflow takes the original path for the exact source span.
-                        if let Some(leaf) = self.module.4[callee].leaf
-                            && !(self.auto_gc && self.runtime.heap.should_collect())
-                        {
-                            use bytecode::Leaf;
-                            let x = slots[r].0 as i64;
-                            let (cost, value) = match leaf {
-                                Leaf::Identity => (1, Some(x)),
-                                Leaf::Square => (2, x.checked_mul(x)),
-                                Leaf::Offset(k) => (3, x.checked_add(k)),
-                            };
-                            if let Some(v) = value
-                                && fuel.min(*budget) >= cost
+                        let end = next
+                            .checked_add(layouts[callee].size)
+                            .filter(|&n| n <= slot_end)
+                            .ok_or_else(|| fail(SlotLimit))?;
+                        if let Some(regs) = args {
+                            for &s in regs {
+                                charge(&mut fuel, width(s))?
+                            }
+                            for (i, &s) in regs.iter().enumerate() {
+                                slots.copy_within(
+                                    at(s)..at(s) + width(s),
+                                    next + layouts[callee].offsets[i],
+                                );
+                            }
+                        } else {
+                            // Parameters are pinned in declaration order, so the
+                            // single one-slot parameter always starts at offset 0.
+                            if fuel.min(*budget) >= 4
+                                && self.module.streams[callee]
+                                    .return_below
+                                    .is_some_and(|n| (slots[r].0 as i64) < i64::from(n))
                             {
-                                slots[d] = Slot(v as u64);
-                                debit(&mut fuel, budget, cost);
+                                slots[d] = slots[r];
+                                debit(&mut fuel, budget, 4);
                                 continue;
                             }
+                            // Keep frame/slot checks, instruction budgets and GC safe points.
+                            // Overflow takes the original path for the exact source span.
+                            if let Some(leaf) = self.module.streams[callee].leaf
+                                && !(self.auto_gc && self.runtime.heap.should_collect())
+                            {
+                                use bytecode::Leaf;
+                                let x = slots[r].0 as i64;
+                                let (cost, value) = match leaf {
+                                    Leaf::Identity => (1, Some(x)),
+                                    Leaf::Square => (2, x.checked_mul(x)),
+                                    Leaf::Offset(k) => (3, x.checked_add(k)),
+                                };
+                                if let Some(v) = value
+                                    && fuel.min(*budget) >= cost
+                                {
+                                    slots[d] = Slot(v as u64);
+                                    debit(&mut fuel, budget, cost);
+                                    continue;
+                                }
+                            }
+                            slots[next] = slots[r];
                         }
-                        slots[next] = slots[r];
                         self.frames[top].pc = pc;
                         top += 1;
                         self.frames[top] = Frame {
@@ -1521,41 +1487,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         dest = d;
                         pc = 0;
                     }
-                    Call => {
-                        let Op::Call(_, callee, ref regs) = *stream.payload(f, here) else {
-                            unreachable!()
-                        };
-                        if top + 1 >= frame_end {
-                            return Err(fail(StackLimit));
-                        }
-                        let next = base + layout.size;
-                        let end = next
-                            .checked_add(layouts[callee].size)
-                            .filter(|&n| n <= slot_end)
-                            .ok_or_else(|| fail(SlotLimit))?;
-                        for &s in regs {
-                            charge(&mut fuel, width(s))?
-                        }
-                        for (i, &s) in regs.iter().enumerate() {
-                            slots.copy_within(
-                                at(s)..at(s) + width(s),
-                                next + layouts[callee].offsets[i],
-                            );
-                        }
-                        self.frames[top].pc = pc;
-                        top += 1;
-                        self.frames[top] = Frame {
-                            id: callee,
-                            pc: 0,
-                            base: next,
-                            dest: d,
-                        };
-                        used.frames = used.frames.max(top + 1);
-                        used.slots = used.slots.max(end);
-                        continue 'frame;
-                    }
                     Spawn => {
-                        let Op::Spawn(child, ref args) = *stream.payload(f, here) else {
+                        let Op::Spawn(child, ref args) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         let group = &mut used.group;
@@ -1605,7 +1538,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         continue 'frame;
                     }
                     Yield => {
-                        let Op::Yield(source) = *stream.payload(f, here) else {
+                        let Op::Yield(source) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
                         if let Some(r) = source {
@@ -1722,8 +1655,6 @@ fn wide_call<T>(
     invoke(&mut spill)
 }
 
-/// Hard bound for the inline FIFO. No heap allocation on spawn or switch.
-pub const MAX_TASKS: usize = 32;
 struct Parked {
     choice: Option<select::Choice>,
     future: Option<HostFuture>,
@@ -1802,19 +1733,21 @@ impl StackRoots<'_> {
     pub(crate) fn cost(&self) -> usize {
         self.active().fold(
             self.group.parked.len() + self.group.handles.len(),
-            |cost, frame| cost.saturating_add(1 + self.module.2[frame.id].roots.at(frame.pc).1),
+            |cost, frame| {
+                cost.saturating_add(1 + self.module.layouts[frame.id].roots.at(frame.pc).1)
+            },
         )
     }
 
     pub(crate) fn values<'b>(
         &'b self,
-        owner: u32,
+        owner: HandleOwner,
         pending: &'b mut arrayvec::ArrayVec<(usize, Type), MAX_WIDTH>,
     ) -> impl Iterator<Item = Value> + 'b {
-        let types = &self.module.1;
+        let types = self.module.registry();
         let mut roots = self.active().flat_map(|frame| {
-            let f = &self.module.0[frame.id];
-            let layout = &self.module.2[frame.id];
+            let f = &self.module.stored_functions()[frame.id];
+            let layout = &self.module.layouts[frame.id];
             layout.roots.at(frame.pc).0.iter().map(move |&r| {
                 let r = usize::from(r);
                 (frame.base + layout.offsets[r], f.regs[r])
@@ -1828,7 +1761,7 @@ impl StackRoots<'_> {
                 let bits = self.slots[at].0;
                 if !types.inline(ty) {
                     if bits >> 32 != 0 {
-                        return Some(Value::Ref(Handle::from_bits(bits, owner, ty)));
+                        return Handle::from_bits(bits, owner, ty).map(Value::Ref);
                     }
                     continue;
                 }
@@ -1859,6 +1792,20 @@ struct Usage {
     paused: Option<(usize, u64)>,
     frames: usize,
     slots: usize,
+}
+
+impl Usage {
+    // Both select and a suspended import leave the current lane parked.
+    fn pending(&mut self, request: RequestId, top: usize, fuel: u64) -> Step {
+        let resume = if self.group.ready.is_empty() {
+            self.group.waiting = true;
+            top
+        } else {
+            self.group.next()
+        };
+        self.paused = Some((resume, fuel));
+        Step::Pending(request)
+    }
 }
 
 fn load_value(

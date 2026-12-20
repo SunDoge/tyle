@@ -95,7 +95,7 @@ pub struct JsonField {
 pub struct Registry {
     validators: std::collections::BTreeMap<Type, (String, Span)>,
     json: std::collections::BTreeMap<(Type, usize), JsonField>,
-    pub(crate) owner: u32,
+    owner: u32,
     types: Vec<Descriptor>,
     exports: std::collections::BTreeSet<String>,
     module: String,
@@ -107,6 +107,9 @@ impl Default for Registry {
     }
 }
 impl Registry {
+    pub fn identity(&self) -> u32 {
+        self.owner
+    }
     pub fn new(module: &str, version: u32) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let owner = NEXT
@@ -188,7 +191,7 @@ impl Registry {
     pub fn name(&self, t: Type) -> &str {
         self.descriptor(t).map_or_else(|| t.name(), |d| &d.name)
     }
-    pub(crate) fn record_name(&self, t: Type) -> Result<arrayvec::ArrayString<832>, Trap> {
+    pub fn record_name(&self, t: Type) -> Result<arrayvec::ArrayString<832>, Trap> {
         use std::fmt::Write;
         let mut name = arrayvec::ArrayString::new();
         if let Some(d) = self.descriptor(t) {
@@ -253,7 +256,7 @@ impl Registry {
     pub fn inline(&self, ty: Type) -> bool {
         self.descriptor(ty).is_some_and(Descriptor::inline)
     }
-    pub(crate) fn references(&self, ty: Type) -> bool {
+    pub fn references(&self, ty: Type) -> bool {
         match ty {
             Type::Str | Type::Bytes | Type::Atom => true,
             Type::Named(_) => self.descriptor(ty).is_some_and(|d| d.references),
@@ -482,12 +485,6 @@ impl Registry {
         }
     }
 }
-#[derive(Debug)]
-pub(crate) struct Layout {
-    pub roots: crate::liveness::RootMap,
-    pub offsets: Box<[usize]>,
-    pub size: usize,
-}
 impl Registry {
     /// Reflect declarations in registry order. The IDs retain their module identity.
     pub fn declarations(&self) -> impl Iterator<Item = Type> + '_ {
@@ -515,13 +512,13 @@ impl Registry {
         Type::U64,
         Type::F32,
     ];
-    pub(crate) fn encode_type(t: Type) -> u16 {
+    pub fn encode_type(t: Type) -> u16 {
         match t {
             Type::Named(id) => Self::BUILTINS.len() as u16 + id.index as u16,
             _ => Self::BUILTINS.iter().position(|x| *x == t).unwrap() as u16,
         }
     }
-    pub(crate) fn decode_type(&self, raw: u64) -> Option<Type> {
+    pub fn decode_type(&self, raw: u64) -> Option<Type> {
         let n = usize::try_from(raw).ok()?;
         if let Some(&t) = Self::BUILTINS.get(n) {
             return Some(t);

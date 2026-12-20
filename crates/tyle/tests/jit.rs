@@ -5,8 +5,8 @@ use std::sync::{
 };
 use tyle::{
     BindError, Failure, Host, Trap, Value,
+    jit::VerifiedModule,
     jit::{Engine, Executable},
-    vm::VerifiedModule,
 };
 
 const SCRIPT: &str = "
