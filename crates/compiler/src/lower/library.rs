@@ -114,11 +114,56 @@ impl<'a> Builder<'a> {
                 _ => Ok(None),
             };
         }
+        if name.text == "content_eq" && matches!(kind, Some(Kind::Array(_) | Kind::Map(..))) {
+            let [other] = args else {
+                return Err(arity(s));
+            };
+            let map = matches!(kind, Some(Kind::Map(..)));
+            let right = self.check(other, t)?;
+            return self.collection_eq(r, right, map, s).map(Some);
+        }
+        if name.text == "get"
+            && let [index] = args
+        {
+            let sequence = match kind {
+                Some(Kind::Array(element)) => Some((*element, None)),
+                _ if t == Type::Bytes => Some((Type::U8, None)),
+                _ => self
+                    .types
+                    .fixed_array(t)
+                    .map(|(element, n)| (element, Some(n))),
+            };
+            if let Some((element, size)) = sequence {
+                let k = self.check(index, Type::I64)?;
+                let result = self.specialization("Option", &[element], s)?;
+                let out = self.reg(result, s)?;
+                let zero = self.literal(Value::I64(0), s)?;
+                let test = self.reg(Type::Bool, s)?;
+                self.emit(Op::Binary(test, Bin::Lt, k, zero), s);
+                let nonnegative = self.emit(Op::JumpIfFalse(test, 0), s);
+                let negative = self.emit(Op::Jump(0), s);
+                self.patch(nonnegative);
+                let len = match size {
+                    Some(n) => self.literal(Value::I64(n as i64), s)?,
+                    None => self.native(Native::Length, vec![r], s)?,
+                };
+                self.emit(Op::Binary(test, Bin::Lt, k, len), s);
+                let past_end = self.emit(Op::JumpIfFalse(test, 0), s);
+                let item = self.native(Native::Get, vec![r, k], s)?;
+                self.emit(Op::Pack(out, 0, Box::new([item])), s);
+                let done = self.emit(Op::Jump(0), s);
+                self.patch(negative);
+                self.patch(past_end);
+                self.emit(Op::Pack(out, 1, Box::new([])), s);
+                self.patch(done);
+                return Ok(Some(out));
+            }
+        }
         if let Some((element, n)) = self.types.fixed_array(t) {
             match (name.text, args) {
                 ("len", []) => return self.literal(Value::I64(n as i64), s).map(Some),
                 ("is_empty", []) => return self.literal(Value::Bool(false), s).map(Some),
-                ("get", [index]) => {
+                ("[]", [index]) => {
                     if let Expression::Number(num) = index.kind
                         && let Value::I64(i) = num.value(None, index.span)?
                     {
@@ -151,7 +196,7 @@ impl<'a> Builder<'a> {
         let op = match name.text {
             "intern" if t == Type::Str => Native::Intern,
             "bytes" if t == Type::Str => Native::Utf8,
-            "get" => Native::Get,
+            "[]" => Native::Get,
             "len" => Native::Length,
             "push" => Native::Push,
             "put" => Native::Put,
@@ -188,7 +233,7 @@ impl<'a> Builder<'a> {
                 "insert" => Insert,
                 "remove" => Remove,
                 "contains_key" => ContainsKey,
-                "values" | "entry" => {
+                "values" | "entry" | "get" => {
                     let Some(Kind::Map(_, v)) = kind else {
                         return Err(mismatch(s));
                     };

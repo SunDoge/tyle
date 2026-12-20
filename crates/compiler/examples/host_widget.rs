@@ -21,13 +21,13 @@ fn main() {
     let widgets: [Box<dyn Draw>; 2] = [Box::new(Button), Box::new(Label)];
     let module =
         tyle_compiler::compile(include_bytes!("../../../examples/host_widget.tyl")).unwrap();
-    let widget = HostPtr::<Box<dyn Draw>>::bind(module.registry(), "ptr<RustWidget>").unwrap();
+    let widget = HostPtr::<Box<dyn Draw>>::bind(module.registry(), "RustWidget").unwrap();
     let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
     widget.grant(
         &mut vm.runtime,
-        "host_draw",
+        "RustWidget.draw",
         &[Type::I64],
         Type::I64,
         10,

@@ -2,6 +2,7 @@ mod attribute;
 mod interpolation;
 mod number;
 pub(crate) mod project;
+mod template;
 use attribute::Attribute;
 mod expand;
 mod stage;
@@ -231,7 +232,6 @@ pub(super) fn intrinsic(s: &str) -> bool {
             | "type_info"
             | "type_of"
             | "Type"
-            | "ptr"
             | "Tuple"
             | "Array"
             | "Vec"
@@ -280,7 +280,7 @@ pub fn source_spans(src: &str) -> Result<Vec<Span>> {
     }
     let arena = bumpalo::Bump::new();
     let mut tokens = vec![];
-    scan(src, 0, Some(&arena), 0, &mut tokens, true)?;
+    scan(src, 0, Some(&arena), 0, &mut tokens, true, None)?;
     Ok(tokens.into_iter().map(|t| t.span).collect())
 }
 fn lex(src: &str) -> Result<Vec<Token<'_>>> {
@@ -294,7 +294,11 @@ fn source_tokens<'a>(
     target: Target,
 ) -> Result<Vec<Token<'a>>> {
     let mut tokens = tokenize(src, Some(arena))?;
-    for t in &mut tokens {
+    normalize_widths(&mut tokens, arena, target);
+    Ok(tokens)
+}
+fn normalize_widths<'a>(tokens: &mut [Token<'a>], arena: &'a bumpalo::Bump, target: Target) {
+    for t in tokens {
         let name = t.text;
         let numeric = name.as_bytes().first().is_some_and(u8::is_ascii_digit);
         let suffix = if numeric {
@@ -317,11 +321,10 @@ fn source_tokens<'a>(
             ty.name()
         };
     }
-    Ok(tokens)
 }
 fn tokenize<'a>(src: &'a str, arena: Option<&'a bumpalo::Bump>) -> Result<Vec<Token<'a>>> {
     let mut tokens = Vec::new();
-    let pos = scan(src, 0, arena, 0, &mut tokens, false)?;
+    let pos = scan(src, 0, arena, 0, &mut tokens, false, None)?;
     tokens.push(Token::new(
         "",
         Span {
@@ -338,6 +341,7 @@ fn scan<'a>(
     depth: usize,
     tokens: &mut Vec<Token<'a>>,
     raw: bool,
+    mut checkpoints: Option<&mut Vec<(usize, usize)>>,
 ) -> Result<usize> {
     let b = src.as_bytes();
     let mut braces = 0usize;
@@ -455,6 +459,13 @@ fn scan<'a>(
             return Err(limit(span));
         }
         tokens.push(Token::new(&src[start..pos], span));
+        // Only the outer scanner may checkpoint. A semicolon inside an
+        // interpolation cannot be resumed without its enclosing string.
+        if matches!(c, b';' | b'}')
+            && let Some(points) = &mut checkpoints
+        {
+            points.push((pos, tokens.len()));
+        }
     }
     Ok(pos)
 }
@@ -470,11 +481,13 @@ struct Parser<'a> {
     in_pattern: bool,
     types: Registry,
 }
+pub(crate) type Locals = std::collections::BTreeMap<usize, Option<(Span, Type)>>;
 pub struct Checked<'a> {
     pub state: Option<Type>,
     pub functions: Vec<Decl<'a>>,
     pub types: Registry,
     pub ir: Box<[Function]>,
+    pub locals: Option<Locals>,
 }
 pub fn module<'a>(
     src: &'a str,
@@ -483,7 +496,68 @@ pub fn module<'a>(
     target: Target,
     extensions: Option<&extension::Compiler>,
 ) -> Result<Checked<'a>> {
-    expand::expand(source_tokens(src, arena, target)?, types, arena, extensions)
+    expand::expand(
+        source_tokens(src, arena, target)?,
+        types,
+        arena,
+        extensions,
+        false,
+    )
+}
+// Omit spans, whitespace and named-field order from interface identity.
+// Keep nested decimals exact until the enclosing record layout is known.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum DefaultIdentity<'a> {
+    Scalar(String),
+    Decimal(number::Number<'a>),
+    Data(Type, Box<[u8]>),
+    Unit(Option<Type>, &'a str),
+    Empty,
+    Record(Vec<(&'a str, DefaultIdentity<'a>)>),
+}
+fn default_identity<'a>(e: &Expr<'a>, ty: Option<Type>) -> Result<DefaultIdentity<'a>> {
+    use DefaultIdentity as Key;
+    Ok(match &e.kind {
+        Expression::Literal(v) => Key::Scalar(format!("{v:?}")),
+        Expression::Number(n) if ty.is_some_and(Type::is_numeric) => {
+            Key::Scalar(format!("{:?}", n.value(ty, e.span)?))
+        }
+        Expression::Number(n) => Key::Decimal(*n),
+        Expression::Data(t, data) => Key::Data(*t, data.clone()),
+        Expression::Construct(owner, v, Shape::Unit, _, false) => Key::Unit(owner.or(ty), v.text),
+        Expression::Array(items, None) if items.is_empty() => Key::Empty,
+        Expression::Record(fields, None) => {
+            let mut parts = Vec::with_capacity(fields.len());
+            for (name, value) in fields {
+                let name = name.ok_or_else(|| syntax(value.span))?;
+                parts.push((name.text, default_identity(value, None)?));
+            }
+            parts.sort_unstable_by_key(|p| p.0);
+            Key::Record(parts)
+        }
+        _ => return Err(syntax(e.span)),
+    })
+}
+
+// Render the normalized tokens (including defaults and specialized type names)
+// once. Reflection never parses or reconstructs a declaration at runtime.
+fn method_signature(tokens: &[Token]) -> Result<String> {
+    let mut result = String::new();
+    let mut prev = "";
+    for token in tokens {
+        let word = token.text;
+        if !matches!(prev, "" | "(" | "[" | "." | "::")
+            && !matches!(word, "," | ":" | "(" | ")" | "]" | "::" | "}")
+        {
+            result.push(' ');
+        }
+        result.push_str(word);
+        if result.len() > MAX_CODE {
+            return Err(limit(token.span));
+        }
+        prev = word;
+    }
+    Ok(result)
 }
 fn parse_tokens<'a>(
     tokens: Vec<Token<'a>>,
@@ -507,6 +581,10 @@ fn parse_tokens<'a>(
     };
     let mut out = Vec::new();
     let mut owner = None;
+    // Equal defaults in independently declared parent interfaces must have
+    // the same identity, regardless of source spans or declaration order.
+    let mut default_ids = std::collections::BTreeMap::new();
+    let mut imported_receivers = Vec::new();
     while !p.peek().text.is_empty() {
         if owner.is_some() && p.eat("}") {
             owner = None;
@@ -535,7 +613,7 @@ fn parse_tokens<'a>(
             owner = Some((ty, abstract_method));
             continue;
         }
-        if owner.is_some() && p.peek().text != "fn" {
+        if owner.is_some() && !matches!(p.peek().text, "fn" | "import") {
             return Err(syntax(p.peek().span));
         }
         if matches!(p.peek().text, "enum" | "struct") {
@@ -563,6 +641,7 @@ fn parse_tokens<'a>(
             });
             continue;
         }
+        let method_start = p.pos;
         let marker = p.peek().attribute;
         let imported = p.eat("import");
         p.expect("fn")?;
@@ -571,6 +650,7 @@ fn parse_tokens<'a>(
         let mut name = p.name()?;
         p.expect("(")?;
         let mut defaults = std::collections::BTreeMap::new();
+        let mut default_key = vec![];
         let mut callback = None;
         let mut params = Vec::new();
         let mutable_receiver = owner.is_some() && p.eat("mut");
@@ -614,7 +694,14 @@ fn parse_tokens<'a>(
                 }
                 params.push((param, p.annotation()?));
                 if p.eat("=") {
-                    defaults.insert(params.len() - 1, p.default_value()?);
+                    let value = p.default_value()?;
+                    let index = params.len() - 1;
+                    if owner.is_some() {
+                        let annotation = params[index].1;
+                        let key = default_identity(&value, Some(annotation.ty))?;
+                        default_key.push((index, annotation.ty, annotation.exact, key));
+                    }
+                    defaults.insert(index, value);
                 }
                 if params.len() > MAX_REGS {
                     return Err(limit(param.span));
@@ -647,6 +734,31 @@ fn parse_tokens<'a>(
             return Err(diag("E256", "#[test] expects fn() -> bool", name.span));
         }
         if let Some((ty, requirement)) = owner {
+            let signature = method_signature(&p.tokens[method_start..p.pos])?;
+            p.types
+                .add_method(
+                    ty,
+                    MethodInfo {
+                        name: name.text.into(),
+                        signature,
+                        span: name.span,
+                        imported,
+                        no_suspend: imported || marker == Some(Attribute::NoSuspend),
+                        public: requirement
+                            || p.tokens[method_start + usize::from(imported)].public,
+                    },
+                )
+                .map_err(|m| diag("E235", m, name.span))?;
+            if imported {
+                if requirement || mutable_receiver || callback.is_some() {
+                    return Err(diag(
+                        "E235",
+                        "imported methods require an immutable opaque receiver",
+                        name.span,
+                    ));
+                }
+                imported_receivers.push((ty, name.span));
+            }
             if callback.is_some() {
                 if requirement || mutable_receiver {
                     return Err(diag(
@@ -659,14 +771,17 @@ fn parse_tokens<'a>(
                 let default_id = if defaults.is_empty() {
                     None
                 } else {
-                    let id = generics.method_defaults.len();
-                    generics.method_defaults.push(
-                        std::mem::take(&mut defaults)
-                            .into_iter()
-                            .map(|(i, value)| (i - 1, (params[i].1, value)))
-                            .collect(),
-                    );
-                    Some(id)
+                    let values = std::mem::take(&mut defaults);
+                    Some(*default_ids.entry(default_key).or_insert_with(|| {
+                        let id = generics.method_defaults.len();
+                        generics.method_defaults.push(
+                            values
+                                .into_iter()
+                                .map(|(i, value)| (i - 1, (params[i].1, value)))
+                                .collect(),
+                        );
+                        id
+                    }))
                 };
                 interfaces.method(
                     ty,
@@ -675,7 +790,7 @@ fn parse_tokens<'a>(
                     &params,
                     result,
                     (
-                        marker == Some(Attribute::NoSuspend),
+                        imported || marker == Some(Attribute::NoSuspend),
                         mutable_receiver,
                         default_id,
                     ),
@@ -718,6 +833,16 @@ fn parse_tokens<'a>(
     }
     if owner.is_some() {
         return Err(syntax(p.peek().span));
+    }
+    // Forward declarations initially have placeholder descriptors.
+    for (ty, span) in imported_receivers {
+        if !matches!(p.types.descriptor(ty).map(|d| &d.kind), Some(Kind::Opaque)) {
+            return Err(diag(
+                "E235",
+                "imported methods require an opaque receiver",
+                span,
+            ));
+        }
     }
     interfaces.resolve(&mut p.types)?;
     p.types
@@ -881,12 +1006,19 @@ impl<'a> Parser<'a> {
                 if a.exact.is_some() {
                     return Err(syntax(v.span));
                 }
+                let default = if shape == Shape::Named && self.eat("=") {
+                    Some(self.default_value()?)
+                } else {
+                    None
+                };
                 if let (Some(t), Some(attr)) = (owner, rule) {
-                    self.types
-                        .set_json_rule(t, fields.len(), attr.resolve(a.ty)?);
+                    self.types.set_json_rule(
+                        t,
+                        fields.len(),
+                        attr.resolve(a.ty, default.as_ref())?,
+                    );
                 }
-                if shape == Shape::Named && self.eat("=") {
-                    let value = self.default_value()?;
+                if let Some(value) = default {
                     self.fields
                         .insert((ty, tag.unwrap_or(0), fields.len()), value);
                 }
@@ -1870,7 +2002,7 @@ impl<'a> Parser<'a> {
                         return Err(limit(index.span));
                     }
                     self.expect("]")?;
-                    let get = Token::new("get", index.span);
+                    let get = Token::new("[]", index.span);
                     Expression::Method(Box::new(left), get, vec![index])
                 } else if self.eat("(") {
                     let args = self.arguments(depth, &mut height)?;

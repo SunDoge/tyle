@@ -1,7 +1,9 @@
 //! Specialize side-effect-free counted reductions after verification. Bounds,
 //! stride and accumulator may all be runtime inputs. Other loops use normal IR.
 use super::*;
+mod recurrence;
 use bytecode::Word;
+pub(crate) use recurrence::Recurrence;
 
 #[derive(Debug)]
 enum Operand {

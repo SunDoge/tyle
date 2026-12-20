@@ -16,6 +16,27 @@ Rust 嵌入可直接使用 [tyle 强类型绑定](../BINDINGS.md)，支持 `pub 
 
 用 [Signal](../SIGNALS.md) 追踪状态依赖。[异步更新面板](../experiments/plico/UPDATES.md)演示脚本样式、Rust 函数和异步 HTTP 请求。[窗口测量](../experiments/plico/PANEL_WINDOW.md)记录 1000 行组件的挂载和更新开销。
 
+## 使用独立寄存器 IR
+
+`tyle-ir` 定义类型注册表、寄存器指令、源码区间、内建操作签名、错误和验证器。它不依赖编译器、VM 或 Cranelift。函数的前 `params` 个寄存器存放实参，寄存器允许重复写入，跳转目标是函数内的指令索引。验证通过的模块只读。
+
+从源码生成 IR 时可调用 `tyle_compiler::compile_ir`。注册过属性扩展的宿主可用 `extension::Compiler::compile_ir` 同时取得 IR 和扩展产物。两个入口都跳过最终的 VM 字节码生成。编译器仍依赖 VM 来执行常量、类型表达式和纯函数折叠。
+
+```rust
+use tyle_ir::Value;
+use tyle_jit::{Cranelift, Engine};
+
+let ir = tyle_compiler::compile_ir(b"pub fn inc(x:i64)->i64{x+1}").unwrap();
+let native = Cranelift.compile(&ir, "inc").unwrap().unwrap();
+assert_eq!(native.call(&[Value::I64(41)], 100), Ok(Value::I64(42)));
+let module = tyle_vm::VerifiedModule::from_ir(ir);
+assert!(module.frame_size(0).is_some());
+```
+
+该例需要启用 `tyle-jit` 的 `cranelift` 功能。自定义后端可以只依赖 `tyle-ir`，借用 `&tyle_ir::VerifiedModule`，通过 `functions()`、`signature(id)` 和 `registry()` 读取指令与类型。手写指令用 `tyle_ir::verify` 或 `verify_with` 验证。修改指令前调用 `into_ir()` 消耗验证结果，修改后重新验证。见[同一份手写 IR 在两个后端上的测试](../crates/jit/tests/equivalence.rs)。
+
+`tyle_vm::VerifiedModule::from_ir` 消费已验证的 IR 并分配槽位、生成分发字节码。`into_verified_ir()` 可丢弃 VM 元数据并取回已验证的 IR。原有的 `tyle_compiler::compile` 和 `tyle_vm::verify` 仍直接返回 VM 模块。`tyle::ir` 与 `tyle_vm::ir` 都重导出共享接口。自定义 JIT 的 `Engine::compile` 和扩展的 `FunctionView::module` 现在接收共享 IR，旧代码中显式使用的 VM 模块类型需要相应调整。
+
 ## 直接调用寄存器 VM
 
 依赖 `tyle-compiler` 和 `tyle-vm`。`compile` 接受库，`compile_script` 检查入口，`compile_named` 接受宿主的模块名和版本。预构造指令的宿主只需依赖 VM，见[最小宿主](../crates/vm/examples/minimal.rs)。

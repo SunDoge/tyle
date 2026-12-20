@@ -1,8 +1,8 @@
-fn rxNew_NAME(x:_TYPE)->ptr<RxNode> {
+fn rxNew_NAME(x:_TYPE)->RxNode {
     rxSweep();
     poolBind(rxRecord(true,._VARIANT(x)))
 }
-fn rxGet_NAME(key:ptr<RxNode>)->_TYPE {
+fn rxGet_NAME(key:RxNode)->_TYPE {
     let id=poolId(key);
     let node=poolAt(id).get();
     if node.writable {rxTrack(id);}
@@ -12,7 +12,7 @@ fn rxBad_NAME()->_TYPE {
     let _=poolFail(4);
     _DEFAULT
 }
-fn rxSet_NAME(key:ptr<RxNode>,x:_TYPE)->bool {
+fn rxSet_NAME(key:RxNode,x:_TYPE)->bool {
     let ctx=poolLocal();
     if ctx.active.get()!=0 {let _=poolFail(1);}
     let id=poolId(key);
@@ -25,7 +25,7 @@ fn rxSet_NAME(key:ptr<RxNode>,x:_TYPE)->bool {
     rxInvalidate(rxSubscribers(node.users),ctx.pending);
     ctx.depth.get()==0
 }
-fn rxFinish_NAME(key:ptr<RxNode>,x:_TYPE)->_TYPE {
+fn rxFinish_NAME(key:RxNode,x:_TYPE)->_TYPE {
     let id=poolId(key);
     rxStop(poolLocal(),id);
     rxWrite(id,._VARIANT(x));

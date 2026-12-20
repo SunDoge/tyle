@@ -217,6 +217,7 @@ impl<'a> PackagePlan<'a> {
             Token::new("", Span::default()),
             false,
             reserved,
+            false,
         )?;
         self.access.check(self.project, &checked)?;
         crate::finish(checked, false).map(|(m, _)| m)

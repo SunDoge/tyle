@@ -50,11 +50,12 @@ fn byte_bin(bins: &mut [Bin; BINS], width: usize) -> &mut Bin {
 
 impl Incremental {
     // Cover new allocations plus headroom for retained cells. Poor yield
-    // increases the next scan, while productive passes pay down the debt.
+    // increases the next scan by at most one burst. A previously retained
+    // graph must not force a maximal scan on every small allocation burst.
     fn window(&self, growth: usize) -> usize {
         growth
             .saturating_mul(3)
-            .saturating_add(self.pressure)
+            .saturating_add(self.pressure.min(growth))
             .clamp(MIN_WINDOW, MAX_WINDOW)
     }
 
@@ -145,14 +146,19 @@ fn edges(data: &Stored<'_>) -> Range<usize> {
 
 // Saturation pins a cell until the next full collection. Never wrap an edge count.
 #[inline]
-pub(super) fn adjust(cells: &mut [Cell<'_>], owner: u32, fields: &[Value], add: bool) -> bool {
+pub(super) fn adjust(
+    cells: &mut [Cell<'_>],
+    owner: HandleOwner,
+    fields: &[Value],
+    add: bool,
+) -> bool {
     let mut saturated = false;
     for &field in fields {
         if let Value::Ref(h) = field
-            && h.owner == owner
-            && h.generation != 0
-            && let Some(c) = cells.get_mut(h.index as usize)
-            && c.generation == h.generation
+            && h.owner() == owner.id()
+            && h.generation() != 0
+            && let Some(c) = cells.get_mut(h.index() as usize)
+            && c.generation == h.generation()
             && c.data.is_some()
         {
             if add {
@@ -314,9 +320,9 @@ impl<'a> Heap<'a> {
         let window = &mut self.cells[start..end];
         let mut protect = |v: Value| {
             if let Value::Ref(h) = v
-                && h.owner == self.owner
-                && let Some(c) = window.get_mut((h.index as usize).wrapping_sub(start))
-                && c.generation == h.generation
+                && h.owner() == self.owner.id()
+                && let Some(c) = window.get_mut((h.index() as usize).wrapping_sub(start))
+                && c.generation == h.generation()
             {
                 c.marked = true;
             }
@@ -375,6 +381,7 @@ impl<'a> Heap<'a> {
             }
             remaining -= fields.len();
             let data = c.data.take().unwrap();
+            pointer::forget(&mut self.host_index, &data, i as u32);
             match data {
                 Stored::Values(r) | Stored::Collect(r, _) | Stored::Buffer(r, _, _) => {
                     gc.force_full |=
@@ -440,6 +447,30 @@ impl Heap<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_identity_index_does_not_root_or_revive_swept_objects() {
+        use std::sync::Arc;
+        let mut registry = Registry::new("host", 1);
+        let ty = registry.declare("Window").unwrap();
+        registry.define(ty, Kind::Opaque).unwrap();
+        let ptr = HostPtr::<i64>::bind(&registry, "Window").unwrap();
+        let mut heap = Heap::default();
+        let objects = [Arc::new(1), Arc::new(2), Arc::new(3)];
+        let [a, b, c] = objects
+            .each_ref()
+            .map(|o| ptr.share(&mut heap, o.clone()).unwrap());
+        heap.step([b].into_iter());
+        assert_eq!(heap.live(), 1);
+        assert_eq!(ptr.share(&mut heap, objects[1].clone()), Ok(b));
+        for (old, object) in [(a, &objects[0]), (c, &objects[2])] {
+            assert_eq!(Arc::strong_count(object), 1);
+            let fresh = ptr.share(&mut heap, object.clone()).unwrap();
+            assert_ne!(old, fresh);
+            assert_eq!(ptr.get(&heap, old), Err(Trap::InvalidHandle));
+            assert_eq!(ptr.share(&mut heap, object.clone()), Ok(fresh));
+        }
+    }
 
     #[test]
     fn bounded_window_tracks_allocation_rate_and_reclamation() {

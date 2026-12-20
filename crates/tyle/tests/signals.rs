@@ -264,11 +264,11 @@ fn script_storage_rolls_back_partial_propagation_on_fuel_exhaustion() {
 fn disposed_and_collected_handles_do_not_alias_new_nodes() {
     probe(
         r#"
-        fn make()->ptr<RxEffect>{
+        fn make()->RxEffect{
             let s=signal(7);
             effect([s] || {let _=emit(s.get());})
         }
-        fn remove(e:ptr<RxEffect>)->bool{dispose(e)}
+        fn remove(e:RxEffect)->bool{dispose(e)}
     "#,
         2,
         |vm, log| {

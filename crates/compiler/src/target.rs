@@ -1,5 +1,5 @@
 //! Scalar layout of the compilation target, independent of the build machine.
-use tyle_vm::Type;
+use tyle_ir::Type;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {

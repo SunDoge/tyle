@@ -216,6 +216,7 @@ impl<'a> Builder<'a> {
             locals.insert(
                 t.text,
                 Binding {
+                    declaration: t.span,
                     handle: None,
                     reg: copy,
                     mutable: false,

@@ -1,11 +1,8 @@
+mod support;
 use tyle_compiler::compile;
 use tyle_vm::*;
 fn run(src: &str) -> i64 {
-    let m = compile(src.as_bytes()).unwrap();
-    let mut slots = vec![Slot::default(); m.slots_for_depth(32).unwrap()];
-    let mut frames = [Frame::default(); 32];
-    let mut vm = Vm::new(&m, &mut slots, &mut frames);
-    let Value::I64(n) = vm.call("main", &[], 10000).unwrap() else {
+    let Value::I64(n) = support::run_main::<32>(src, 10000).unwrap() else {
         panic!()
     };
     n
@@ -162,17 +159,17 @@ fn nested_environment_and_revoked_pointer() {
     let m = compile(
         br#"
         opaque Obj;
-        struct Item{p:ptr<Obj>,x:str}
-        fn make(p:ptr<Obj>)->fn()->ptr<Obj> {
+        struct Item{p:Obj,x:str}
+        fn make(p:Obj)->fn()->Obj {
             let item=Item{p:p,x:"ok"};
             let inner=[item] || item.p;
             return [inner] || inner();
         }
-        fn run(f:fn()->ptr<Obj>)->ptr<Obj>{return f();}
+        fn run(f:fn()->Obj)->Obj{return f();}
     "#,
     )
     .unwrap();
-    let binding = HostPtr::<i64>::bind(m.registry(), "ptr<Obj>").unwrap();
+    let binding = HostPtr::<i64>::bind(m.registry(), "Obj").unwrap();
     let mut slots = vec![Slot::default(); m.slots_for_depth(12).unwrap()];
     let mut frames = [Frame::default(); 12];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);

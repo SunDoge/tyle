@@ -26,6 +26,7 @@ find Cargo.toml Cargo.lock .gitignore ./*.md docs crates gui web scripts example
     -type f \( -name '*.rs' -o -name '*.tyl' -o -name '*.toml' -o -name '*.lock' -o -name '*.md' \
     -o -name '*.png' -o -name '*.sh' -o -name '*.py' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' \
     -o -path 'web/playground/*' -o -path 'web/sdk/*' -o -path 'web/tests/*' \
+    -o -path 'experiments/jit/workloads/*.luau' -o -path 'experiments/jit/results*.txt' \
     -o -path 'experiments/plico/*.csv' -o -path 'experiments/plico/memo-events.patch' \
     -o -path 'experiments/plico/feed/latest.json' -o -name .gitignore -o -path 'fuzz/seeds/*' \) -print0 | xargs -0 cp --parents -t "$stage/$src"
 archive "$src"

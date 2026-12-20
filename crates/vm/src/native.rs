@@ -2,186 +2,8 @@ use super::*;
 use crate::heap::View;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone)]
-pub enum Native {
-    Library(Library),
-    Literal(Type, Box<[u8]>),
-    TextCases(Box<crate::TextCases>),
-    Narrow(Type),
-    Concat,
-    Length,
-    Intern,
-    Utf8,
-    FromUtf8(Type),
-    ScalarAt { reverse: bool },
-    ScalarWidth,
-    Close(Type, usize),
-    ClosureIs(usize),
-    Capture(usize, usize),
-    CellNew(Type),
-    CellGet,
-    CellSet,
-    CellPush,
-    CellInsertUnique,
-    CellRemoveValue,
-    Array(Type),
-    Map(Type),
-    Push,
-    CollectPush,
-    CollectFinish,
-    Put,
-    Get,
-    Keys(Type),
-    KeyAt,
-    ValueAt,
-    Fields,
-    Variants,
-    Name,
-    Decode(Type, Type),
-    Encode(Type),
-    Provider(Type, Type),
-    Action,
-    Suspend(String, Box<[Type]>, Type),
-    Start(String, Box<[Type]>, Type),
-    Wait(Type),
-    Cancel,
-    Host(String, Box<[Type]>, Type),
-    Defer(String, Box<[Type]>, Type),
-    Drain(usize),
-}
 fn container(types: &Registry, t: Type) -> Option<&Kind> {
     Some(&types.descriptor(t)?.kind)
-}
-impl Native {
-    pub fn signature(&self, types: &Registry, args: &[Type]) -> Option<Type> {
-        use Native::*;
-        use Type::{Atom, Bool, Bytes, I64, Str};
-        match (self, args) {
-            (Library(op), args) => op.signature(types, args),
-            (TextCases(c), [k]) if *k == c.key => Some(c.out),
-            (Literal(t, b), [])
-                if b.len() <= 1 << 20
-                    && (*t == Bytes || *t == Str && std::str::from_utf8(b).is_ok()) =>
-            {
-                Some(*t)
-            }
-            (Narrow(t), [Type::Type]) if types.valid(*t) => Some(Type::Type),
-            (Concat, [a, b]) if a == b && matches!(a, Str | Bytes) => Some(*a),
-            (Length, [t])
-                if matches!(t, Str | Bytes | Atom)
-                    || matches!(container(types, *t), Some(Kind::Array(_) | Kind::Map(..))) =>
-            {
-                Some(I64)
-            }
-            (Intern, [Str]) => Some(Atom),
-            (Utf8, [Str]) => Some(Bytes),
-            (FromUtf8(t), [Bytes]) if is_result(types, *t, Str) => Some(*t),
-            (ScalarAt { .. }, [Str, I64]) => Some(Type::U32),
-            (ScalarWidth, [Type::U32]) => Some(I64),
-            (Close(t, site), args) => match container(types, *t)? {
-                Kind::Closure { captures, .. } if captures.get(*site)?.as_slice() == args => {
-                    Some(*t)
-                }
-                _ => None,
-            },
-            (ClosureIs(site), [t]) => match container(types, *t)? {
-                Kind::Closure { captures, .. } if *site < captures.len() => Some(Bool),
-                _ => None,
-            },
-            (Capture(site, index), [t]) => match container(types, *t)? {
-                Kind::Closure { captures, .. } => captures.get(*site)?.get(*index).copied(),
-                _ => None,
-            },
-            (CellNew(t), [v]) if matches!(container(types,*t),Some(Kind::Cell(e)) if e==v) => {
-                Some(*t)
-            }
-            (CellGet, [t]) => match container(types, *t)? {
-                Kind::Cell(v) => Some(*v),
-                _ => None,
-            },
-            (CellSet, [t, v]) if matches!(container(types,*t),Some(Kind::Cell(e)) if e==v) => {
-                Some(Bool)
-            }
-            (CellPush | CellInsertUnique | CellRemoveValue, [t, v]) => {
-                let Kind::Cell(array) = container(types, *t)? else {
-                    return None;
-                };
-                let Kind::Array(element) = container(types, *array)? else {
-                    return None;
-                };
-                (element == v && (matches!(self, CellPush) || *v == I64)).then_some(Bool)
-            }
-            (Array(t), _) if matches!(container(types,*t),Some(Kind::Array(e)) if args.iter().all(|a|a==e)) => {
-                Some(*t)
-            }
-            (Map(t), []) if matches!(container(types,*t),Some(Kind::Map(k,_)) if k.is_integer() || matches!(k,Bool|Str|Atom|Bytes)) => {
-                Some(*t)
-            }
-            (Push | CollectPush, [t, e]) if matches!(container(types,*t),Some(Kind::Array(a)) if e==a) => {
-                Some(*t)
-            }
-            (CollectFinish, [t]) if matches!(container(types, *t), Some(Kind::Array(_))) => {
-                Some(*t)
-            }
-            (Put, [t, k, v]) if matches!(container(types,*t),Some(Kind::Map(a,b)) if k==a&&v==b) => {
-                Some(*t)
-            }
-            (KeyAt | ValueAt, [t, I64]) => match container(types, *t) {
-                Some(Kind::Map(k, v)) => Some(if matches!(self, KeyAt) { *k } else { *v }),
-                _ => None,
-            },
-            (Get, [t, k]) => match container(types, *t) {
-                Some(Kind::Array(e)) if *k == I64 => Some(*e),
-                Some(Kind::Struct(_)) if *k == I64 => types.fixed_array(*t).map(|(e, _)| e),
-                Some(Kind::Map(key, v)) if key == k => Some(*v),
-                _ if *t == Bytes && *k == I64 => Some(Type::U8),
-                _ => None,
-            },
-            (Keys(out), [t]) if matches!((container(types,*t),container(types,*out)),(Some(Kind::Map(k,_)),Some(Kind::Array(e)))if e==k) => {
-                Some(*out)
-            }
-            (Fields | Variants | Name, [Type::Type]) => Some(Str),
-            (Encode(out), [arg]) if types.valid(*arg) && is_result(types, *out, Str) => Some(*out),
-            (Decode(t, out), [Type::Type, Str]) | (Provider(t, out), [Type::Type])
-                if types.valid(*t) && is_result(types, *out, *t) =>
-            {
-                Some(*out)
-            }
-            (Defer(name, params, out), _)
-                if !name.is_empty()
-                    && name.len() <= 256
-                    && params.as_ref() == args
-                    && args.len() <= MAX_DEFER_ARGS
-                    && types.lookup("void") == Some(*out) =>
-            {
-                Some(Bool)
-            }
-            (Start(n, params, out), _)
-                if !n.is_empty()
-                    && n.len() <= 256
-                    && params.as_ref() == args
-                    && types.valid(*out) =>
-            {
-                Some(Bool)
-            }
-            (Wait(out), [Bool]) if types.valid(*out) => Some(*out),
-            (Cancel, [Bool]) => Some(Bool),
-            (Drain(1..=MAX_DEFERRED), []) => Some(Bool),
-            (Action, [Str, Str]) => Some(Bool),
-            (Host(n, params, out) | Suspend(n, params, out), _)
-                if !n.is_empty()
-                    && n.len() <= 256
-                    && params.as_ref() == args
-                    && types.valid(*out) =>
-            {
-                Some(*out)
-            }
-            _ => None,
-        }
-    }
-}
-fn is_result(types: &Registry, out: Type, ok: Type) -> bool {
-    matches!(types.descriptor(out).map(|d|d.variants()),Some([a,b]) if a.name=="Ok"&&b.name=="Err"&&a.fields.len()==1&&a.fields[0].1==ok&&b.fields.len()==1&&b.fields[0].1==Type::Str)
 }
 /// Opaque, process-unique identity. Late completions cannot resume another task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -303,7 +125,7 @@ impl<'a> Runtime<'a> {
         if !self.heap.should_collect() {
             return false;
         }
-        self.collect_scheduled(roots.iter().copied());
+        self.collect_with_roots(roots.iter().copied(), true);
         true
     }
     pub(crate) fn collect_stack(
@@ -338,12 +160,13 @@ impl<'a> Runtime<'a> {
         let owner = self.heap.identity();
         let mut pending = arrayvec::ArrayVec::new();
         let candidates = stack.values(owner, &mut pending);
-        self.collect_scheduled(
+        self.collect_with_roots(
             args.iter()
                 .copied()
                 .chain(result)
                 .chain(candidates)
                 .chain(cleanups.entries.iter().flat_map(|c| c.args.iter().copied())),
+            true,
         );
         Ok(())
     }
@@ -352,18 +175,9 @@ impl<'a> Runtime<'a> {
     }
     /// Include long-lived state and transient host roots without a temporary list.
     pub fn collect_roots(&mut self, roots: impl Iterator<Item = Value>) {
-        self.heap.collect(
-            roots
-                .chain(self.providers.values().flatten().copied())
-                .chain(
-                    self.batch
-                        .iter()
-                        .flat_map(|batch| batch.values.iter().copied()),
-                ),
-            false,
-        )
+        self.collect_with_roots(roots, false)
     }
-    fn collect_scheduled(&mut self, roots: impl Iterator<Item = Value>) {
+    fn collect_with_roots(&mut self, roots: impl Iterator<Item = Value>, scheduled: bool) {
         self.heap.collect(
             roots
                 .chain(self.providers.values().flatten().copied())
@@ -372,7 +186,7 @@ impl<'a> Runtime<'a> {
                         .iter()
                         .flat_map(|batch| batch.values.iter().copied()),
                 ),
-            true,
+            scheduled,
         )
     }
     // Handles must also invalidate when an embedder replaces the entire
@@ -609,11 +423,11 @@ impl<'a> Runtime<'a> {
     /// same grants be reused by another module with identical scalar imports.
     pub fn bind_registry(&mut self, types: &Registry) -> Result<(), Trap> {
         self.check_registry(types)?;
-        if types.owner == 0 {
+        if types.identity() == 0 {
             return Err(Trap::InvalidHandle);
         }
         if self.bound_registry.is_none() {
-            self.bound_registry = Some(types.owner);
+            self.bound_registry = Some(types.identity());
             self.changed();
         }
         Ok(())
@@ -621,7 +435,7 @@ impl<'a> Runtime<'a> {
     fn check_registry(&self, types: &Registry) -> Result<(), Trap> {
         if self
             .bound_registry
-            .is_some_and(|owner| owner != types.owner)
+            .is_some_and(|owner| owner != types.identity())
         {
             return Err(Trap::InvalidHandle);
         }
@@ -636,9 +450,9 @@ impl<'a> Runtime<'a> {
                 trap,
                 span: Span::default(),
             })?;
-        for &(id, pc) in &module.3 {
-            let f = &module.0[id];
-            let op = module.4[id].payload(f, pc);
+        for &(id, pc) in &module.imports {
+            let f = &module.stored_functions()[id];
+            let op = module.source(id).payload(f, pc);
             if let Op::Select(ref cases, _) = *op {
                 for c in cases {
                     self.authorize(&c.import)
@@ -648,7 +462,7 @@ impl<'a> Runtime<'a> {
             if let Op::Native(_, ref n, _) = *op {
                 self.authorize(n).map_err(|trap| Failure {
                     trap,
-                    span: module.4[id].span(f, pc),
+                    span: module.source(id).span(f, pc),
                 })?;
             }
         }
@@ -865,6 +679,13 @@ impl<'a> Runtime<'a> {
             Literal(_, b) => b.len() as u64,
             Host(name, ..) | Defer(name, ..) => self.grants[self.imports[name]].cost,
             Intern => self.heap.intern_cost(),
+            Methods => match args.first() {
+                Some(Value::Type(t)) => types
+                    .methods(*t)
+                    .map(|m| (m.signature.len() + m.name.len() + 64) as u64)
+                    .sum(),
+                _ => 1,
+            },
             Fields | Variants => match args.first() {
                 Some(Value::Type(t)) => types.descriptor(*t).map_or(1, |d| {
                     d.variants().iter().map(|v| v.fields.len() as u64 + 1).sum()
@@ -1047,6 +868,12 @@ impl<'a> Runtime<'a> {
                     }
                 }
             }
+            Methods => {
+                let Value::Type(t) = args[0] else {
+                    return Err(Trap::SignatureMismatch);
+                };
+                h.reflect_methods(types, t)?
+            }
             Name | Fields | Variants => {
                 let Value::Type(t) = args[0] else {
                     return Err(Trap::SignatureMismatch);
@@ -1200,8 +1027,6 @@ pub(crate) fn scalar_at(bytes: &[u8], offset: usize, reverse: bool) -> Result<ch
         .ok_or(Trap::Bounds)
 }
 
-pub const MAX_DEFERRED: usize = 16;
-pub const MAX_DEFER_ARGS: usize = 4;
 #[derive(Default)]
 pub struct Cleanups {
     entries: arrayvec::ArrayVec<Cleanup, MAX_DEFERRED>,

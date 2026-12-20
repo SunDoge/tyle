@@ -51,7 +51,20 @@ pub(super) fn plan<'e, 'a, 'n>(
                 Diagnostic {
                     code,
                     span: label.span,
-                    message: format!("unknown or repeated {kind} `{}`", label.text).into(),
+                    message: {
+                        let mut message = format!("unknown or repeated {kind} `{}`", label.text);
+                        let candidates = remaining
+                            .keys()
+                            .copied()
+                            .filter(|n| !n.is_empty())
+                            .take(8)
+                            .collect::<Vec<_>>();
+                        if !candidates.is_empty() {
+                            message
+                                .push_str(&format!(". Available names: {}", candidates.join(", ")));
+                        }
+                        message.into()
+                    },
                 }
             })?
         } else {
@@ -87,6 +100,53 @@ pub(super) fn parameter<'e, 'a>(f: &'e Decl<'a>, i: usize) -> Formal<'e, 'a> {
 }
 
 impl<'a> Builder<'a> {
+    /// Only unshadowed imports with no trailing callback can be deferred or suspended.
+    pub(super) fn direct_import<'e>(
+        &self,
+        expr: &'e Expr<'a>,
+    ) -> Option<(&'a Decl<'a>, &'e [Expr<'a>])> {
+        let Expression::Call(name, args) = &expr.kind else {
+            return None;
+        };
+        let &(_, f) = self.signatures.get(name)?;
+        (f.imported && f.callback.is_none() && self.lookup(name).is_none()).then_some((f, args))
+    }
+
+    pub(super) fn check_registers(
+        &self,
+        f: &Decl<'a>,
+        inputs: &[Reg],
+        span: Span,
+        location: impl Fn(usize) -> Span,
+    ) -> Result<()> {
+        if self.pure && !f.pure {
+            return Err(pure::violation(span));
+        }
+        if inputs.len() != f.params.len() {
+            return Err(arity(span));
+        }
+        for (i, (&r, (_, t))) in inputs.iter().zip(&f.params).enumerate() {
+            // Missing arguments are checked when their defaults are filled.
+            if r != usize::MAX {
+                self.require(r, *t, location(i))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_call(
+        &mut self,
+        id: usize,
+        result: Annotation,
+        inputs: Box<[Reg]>,
+        span: Span,
+    ) -> Result<Reg> {
+        let out = self.reg(result.ty, span)?;
+        self.known[out] = result.exact;
+        self.emit(Op::Call(out, id, inputs), span);
+        Ok(out)
+    }
+
     pub(super) fn call_arguments(
         &mut self,
         args: &[Expr<'a>],
@@ -121,7 +181,17 @@ impl<'a> Builder<'a> {
         let count = order.len();
         let mut inputs = vec![usize::MAX; len];
         for (i, value) in order {
-            inputs[i] = self.annotated(value, formal(i).annotation)?;
+            let param = formal(i);
+            inputs[i] = self.annotated(value, param.annotation).map_err(|mut e| {
+                if e.code == "E202" && !param.name.is_empty() && e.span == value.span {
+                    let kind = match site {
+                        Site::Fields => "field",
+                        Site::Call { .. } => "argument",
+                    };
+                    e.message = format!("{kind} `{}`: {}", param.name, e.message).into();
+                }
+                e
+            })?;
         }
         // An update evaluates its base exactly once, even with no missing fields.
         if let Some((ty, expr)) = base {

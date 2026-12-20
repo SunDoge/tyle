@@ -4151,6 +4151,7 @@ dependencies = [
  "bumpalo",
  "serde_json",
  "snafu",
+ "tyle-ir",
  "tyle-vm",
 ]
 
@@ -4162,6 +4163,14 @@ dependencies = [
  "plico-desktop",
  "plico-tree",
  "tyle",
+]
+
+[[package]]
+name = "tyle-ir"
+version = "0.2.1"
+dependencies = [
+ "arrayvec",
+ "snafu",
 ]
 
 [[package]]
@@ -4181,6 +4190,7 @@ dependencies = [
  "arrayvec",
  "snafu",
  "stack-allocator",
+ "tyle-ir",
 ]
 
 [[package]]

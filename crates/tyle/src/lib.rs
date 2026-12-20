@@ -4,12 +4,24 @@ pub use tyle_compiler::extension;
 pub use tyle_compiler::{Diagnostic, Loader, MAX_BYTES, Project, Sources, Target, Width};
 pub use tyle_macros::{Tyle, export};
 pub use tyle_vm::{
-    self as vm, Failure, Heap, HostPtr, Kind, Persistent, Profile, Registry, Runtime, Trap, Type,
-    Value, Vm, WeakValue,
+    self as vm, Failure, Heap, Kind, Persistent, Profile, Registry, Runtime, Trap, Type, Value, Vm,
+    WeakValue, ir,
 };
+/// Build a group of `#[tyle::export]` bindings with explicit fuel costs.
+/// Pass the resulting array to [Host::exports].
+#[macro_export]
+macro_rules! exports {
+    ($($($name:ident)::+ => $cost:expr),+ $(,)?) => {
+        [$($($name)::+::binding($cost)),+]
+    };
+}
 mod convert;
 mod host;
+#[cfg(feature = "jit")]
+mod host_jit;
 pub use host::*;
+#[cfg(feature = "jit")]
+pub use tyle_jit as jit;
 #[cfg(feature = "signals")]
 pub mod signals;
 pub use convert::*;

@@ -10,13 +10,13 @@
 | 函数 | `fn inc(n: i64) -> i64 { n + 1 }`。无结果时省略 `-> void`。提前返回写 `return value;` |
 | 调用 | `adjust(40, bonus: 2)`。位置在前，命名在后，按书写顺序求值。参数名属于命名调用的源码契约 |
 | 路径与类型实参 | `pkg::f(x)`、`obj.field`、`obj.method()`、`id::<i64>(x)`。推导唯一时优先 `id(x)` |
-| 数据 | `struct` 和封闭 `enum`。构造写全字段。预期枚举已知时，构造和匹配都可写 `.Some(x)`。无隐式 null |
+| 数据 | `struct` 和封闭 `enum`。构造时写全没有默认值的字段。预期枚举已知时，构造和匹配都可写 `.Some(x)`。无隐式 null |
 | 组合 | `interface` 以方法集匹配，`impl` 提供方法。无需声明继承关系或选择分发方式 |
 | 错误 | 缺失用 `Option<T>`，可恢复错误用 `Result<T,E>`。用 `?` 传播、`try` 建立局部 Result 边界、`match` 消费。Trap 交给宿主 |
 | 迭代 | `for x in source`、`while`、`loop`。标签和 `break value;` 用于明确退出路径 |
 | 回调 | 类型写 `fn(i64) -> i64`，保存闭包写 `[base] |x| base + x`。只有标记 `#[trailing]` 的调用可接尾随块 |
 | 并发和清理 | 普通调用可以挂起，`task` 启动任务，`select` 等待多个宿主操作，`yield` 让出执行权，宿主驱动。块内 `defer` 只登记同步 void 导入 |
-| 模块与权限 | 项目使用 `tyle.toml`、`use` 和 `pub`。`import fn` 需宿主授权，公开可见性不授予能力 |
+| 模块与权限 | 项目使用 `tyle.toml`、`import` 和 `pub`。`import fn` 需宿主授权，公开可见性不授予能力 |
 
 ## 类型值和求值时机
 
@@ -131,23 +131,25 @@ pub fn run(x: i64) -> i64 { return adjust(x); }
 
 定长数组和重复初始化的 N 可以是十进制字面量或模块级 `i64` 常量，范围为 1 到 256。每个编译单元最多使用 32 个不同的命名长度。嵌套值还受 VM 内联布局限制，定长数组最多 256 个载荷槽，另用一槽保存内部标签。普通结构体及枚举连同标签最多 256 槽。
 
-`xs[i]` 等价于 `xs.get(i)`。两种数组使用从零开始的 `i64` 索引，支持 `len()` 和迭代。定长数组的字面量索引越界在编译时报 E262，其余越界读取触发 Bounds。定长数组不支持增删及下标赋值。完整程序见[示例](examples/arrays.tyl)。
+`xs[i]` 直接读取元素，`xs.get(i)` 返回 `Option<T>`。两种数组使用从零开始的 `i64` 索引，支持 `len()` 和迭代。定长数组的字面量索引越界在编译时报 E262，其余越界读取触发 Bounds。定长数组不支持增删及下标赋值。完整程序见[示例](examples/arrays.tyl)。
 
 ```tyl
 fn main() -> i64 {
     let scores = Map<str, i64>().put("Ada", 40);
     let names = scores.keys();
-    let values = Vec<i64>().push(scores.get(names.get(0))).push(2);
+    let values = Vec<i64>().push(scores[names[0]]).push(2);
     values.iter().sum()
 }
 ```
 
-`xs.len()` 返回元素数。`xs.push(value)` 和 `m.put(key, value)` 返回新容器，原值保持不变。`m.keys()` 按首次插入顺序返回键。覆盖同一键不会改变顺序。`xs.get(i)` 和 `m.get(key)` 分别按下标和键读取，失败触发 Trap。需要处理缺失键时使用 `m.entry(key)`。
+`xs.len()` 返回元素数。`xs.push(value)` 和 `m.put(key, value)` 返回新容器，原值保持不变。`m.keys()` 按首次插入顺序返回键。覆盖同一键不会改变顺序。`Vec`、`Array`、`bytes` 和 `Map` 的 `get` 都返回 Option，负下标、越界及缺键得到 None。`m.entry(key)` 与 `m.get(key)` 等价。`m[key]` 缺键会触发 Bounds。
+
+`xs.content_eq(other)` 按顺序比较两个同型 Vec。`m.content_eq(other)` 按键和值比较同型 Map，忽略插入顺序。元素或值须可比较。比较按实际执行的循环和查找扣 fuel，遇到首个差异即停止。
 
 ## 名称与路径
 
 - 模块目前只有一级。模块、类型（含透明别名）、函数、常量和导入在同一声明空间内检查重名。声明顺序不决定优先级。普通局部绑定可以在内层词法块中遮蔽外层局部绑定，同一作用域不能重复绑定。参数、循环、模式和 Lambda 的绑定也受名称检查。
-- `E::name` 唯一指向枚举变体，`value.name` 属于值上的字段访问，`type_info(E).name` 请求类型名称。`type_info(t).fields` 和 `type_info(t).variants` 返回只读 JSON 描述。这里的 `type_info` 只支持这三种查询，不能把中间描述对象保存到变量中。
+- `E::name` 唯一指向枚举变体，`value.name` 属于值上的字段访问，`type_info(E).name` 请求类型名称。`type_info(t).fields`、`type_info(t).variants` 和 `type_info(t).methods` 返回只读 JSON 描述。方法按名称排序，每项包含 name、signature、imported 和 no_suspend。描述包含声明和继承的方法，不含内建容器操作。描述可能包含私有名称，不授予调用权限。这里的 `type_info` 只支持这四种查询，不能把中间描述对象保存到变量中。
 - 类型值仍可通过 `type_of(expr)` 获得，实参求值一次。运行时类型值不能成为静态标注。`type Name = ...;` 在编译期确定类型。普通 `#[pure]` 调用允许在预算内提前执行，类型计算要求成功。
 
 ## 常量
@@ -174,16 +176,16 @@ fn offset(index: Scalar) -> Scalar {
 
 1. 根据签名和调用位置的预期结果收集初始约束。实参共享同一初始上下文。对无后缀的直接数值字面量及其单次取负，先保留可选的表示，再合并其余实参给出的类型证据。
 2. 若约束要求 f32 或 f64，整数必须能精确表示。没有其他约束时整数默认为 i64。设 `same<T>(a: T, b: T)`，则 `same(1, 2.0)` 和 `same(2.0, 1)` 均选 f64。若 `let n = 1;`，则 `same(n, 2.0)` 与反序均失败。允许显式写 `f64(n)` 接受舍入。
-3. 类型检查只做局部求解。推导不会回看后面的语句，也不跨任意嵌套调用反向搜索。例如内层 `empty()` 若无法独立推导，使用 `empty::<i64>()`。未实例化的泛型模板不保证已完整检查函数体。
+3. 类型检查只做局部求解。推导不会回看后面的语句，也不跨任意嵌套调用反向搜索。例如内层 `empty()` 若无法独立推导，使用 `empty::<i64>()`。泛型模板定义时检查形参和简单局部重名、可确定的未知调用及部分字面量类型错误。依赖类型实参的检查和完整函数体检查发生在实例化时。库测试可用具体调用覆盖每种预期组合，例如 `#[test] fn identity_i64() -> bool { identity::<i64>(42) == 42 }`。
 4. 实参的执行顺序始终是源码顺序。类型选择不会把后一个实参移到前面。二元运算保持同型，`1.0 + 1` 仍被拒绝。字段构造按书写顺序求值，按声明顺序布局。
 5. 所有能退出函数的路径都要返回，保守视 `while` 和 `for` 为可能零次执行。`?` 在兼容的 Option / Result 上传播失败。`let _ = expr;` 不绑定变量，也不会吞掉陷阱。当前没有通用表达式语句。
 
 ## 结构化接口
 
-- `interface Draw { fn draw(self, scale: i64) -> i64; }` 声明一组方法。为具名结构体或枚举写 `impl Button { fn draw(self, scale: i64) -> i64 { return self.width * scale; } }`。首参必须是 `self`，按值传入。方法名、参数顺序、参数类型和返回类型必须精确匹配，参数名可不同。普通字段和自由函数不计入方法集。
-- `interface Widget: Draw + Visible {}` 合并方法集。同名同签名方法去重，冲突、继承环和最终方法集为空都报错。接口可以暂时没有具体实现。一个类型可自动满足多个接口。在结构体或枚举上可写单个 `#[implements(Widget)]`，即使没有使用点也检查。
+- `interface Draw { fn draw(self, scale: i64) -> i64; }` 声明一组方法。具名结构体、枚举和 opaque 类型都可实现方法。例如 `impl Button { fn draw(self, scale: i64) -> i64 { return self.width * scale; } }`。首参必须是 `self`，按值传入。方法名、参数顺序、参数类型和返回类型必须精确匹配，参数名可不同。普通字段和自由函数不计入方法集。
+- `interface Widget: Draw + Visible {}` 合并方法集。同名要求合并时检查接收者、类型、挂起约束、公开参数名及默认值。匹配的方法去重，冲突、继承环和最终方法集为空都报错。接口可以暂时没有具体实现。一个类型可自动满足多个接口。在结构体或枚举上可写单个 `#[implements(Widget)]`，即使没有使用点也检查。
 - 接口支持类型参数、组合和依赖于其他类型参数的约束，例如 `interface Source<T>: Reader<T> { fn ready(self) -> bool; }` 和 `fn read<T, S: Source<T>>(source: S) -> T { source.read() }`。实现断言也可写为 `#[implements(Source<i64>)]`。
-- `fn next(mut self)` 允许在方法内重新赋值给 self。直接调用要求接收者是可变绑定，返回时将更新后的值写回该绑定。接口声明和实现的接收者可变性必须一致。
+- `fn next(mut self)` 允许在方法内重新赋值给 self。直接调用要求接收者是可变绑定，返回时将更新后的值写回该绑定。接口声明和实现的接收者可变性必须一致。求值实参时可以读取该绑定，不能再次写入或调用其可变方法，包括内联块中的写入。遇到 E265 时先把内层调用的结果绑定到局部变量。
 - 内置接口 `Iterator<T>` 声明 `fn next(mut self) -> Option<T>;`。[Counter 示例](examples/iterator.tyl) 展示了等价的显式声明。`for` 和迭代链复制初始游标，在副本上逐次取值，遇到 None 停止。只读的 `next(self) -> Option<T>` 也可作为遍历入口。自定义游标不支持 `.rev()`。
 - `widget: Draw` 接受满足 Draw 的具体值或方法集包含 Draw 的接口值。接收者和各实参按源码顺序求值一次。支持 `Vec<Draw>`，不做数组类型之间的隐式转换。接口值没有 null 状态。
 - `fn show<T: Draw + Visible>(x: T) -> T` 保留 T，约束在显式或推导出的类型实参实例化时检查。沿用既有泛型的按需检查规则。无须标注分发方式。
@@ -302,7 +304,7 @@ fn draw_width(n: i64) -> i64 { return n * 2; }
 
 - 普通 import 必须同步返回。只有标注 `#[suspend]` 的导入可以请求宿主稍后提供结果，必须单独授权。宿主可以立即返回，也可让出当前协程，见[宿主协议](RUNTIME.md#可挂起的宿主调用)。
 - `#[no_suspend]` 禁止直接或间接 yield、调用可挂起导入和创建 task。编译器根据调用图传播效果，覆盖递归、已实例化泛型和接口分发。纯函数、使用 `#[noescape]` 参数的临时回调模板与其内联块自动遵守这项限制。调用前的普通实参在外层上下文求值。
-- 接口方法若要求不挂起，接口和具体实现都写 `#[no_suspend]`。未标注的接口方法按可能挂起处理。这个检查不保证宿主回调耗时有界，宿主仍需避免阻塞。
+- 接口方法若要求不挂起，接口和脚本实现都写 `#[no_suspend]`。同步导入方法自动满足这一要求，也可以显式标注。未标注的接口方法按可能挂起处理。这个检查不保证宿主回调耗时有界，宿主仍需避免阻塞。
 - `#[no_suspend] fn bad() -> i64 { return load(); }` 会报 E234，即使 lookup 在一次具体执行中立即返回。
 
 ## defer 资源清理
@@ -324,7 +326,7 @@ fn main() -> i64 {
 }
 ```
 
-- `defer f(args);` 在执行到该语句时从左到右求值，按值保存参数。目标限定为同步、返回 void 的具名宿主导入，最多四个参数。不允许在纯函数中使用。开启输入录制时拒绝链接含 defer 的模块。
+- `defer f(args);` 在执行到该语句时从左到右求值，按值保存参数。也可写 `defer w.close();`，先保存接收者，再求值实参。目标限定为同步、返回 void 的宿主导入函数或导入方法，含接收者最多四个参数。不允许在纯函数中使用。开启输入录制时拒绝链接含 defer 的模块。
 - 每个词法块在退出时逆序执行本块登记的清理。先求返回值或尾表达式，再执行清理。return、break、continue、带标签退出和 `?` 都只清理实际退出的作用域。循环按每次迭代登记和释放。yield 和挂起保留登记。
 - 登记时预扣导入费用和参数计费。超出 fuel 的登记不会生效，先前登记的清理仍会尝试执行。正常退出的清理指令也消耗 fuel。清理回调报错时终止脚本，继续尝试剩余清理，保留首个错误。
 - 同一任务组所有帧共享 16 个登记位置，递归或并发超限触发 DeferLimit。正常执行时各帧独立清理。发生 Trap 或宿主丢弃未完成任务时，在回滚堆之前按全组登记的逆序尝试剩余回调。取消时无法返回清理错误。回调执行的外部操作不会回滚。
@@ -402,27 +404,32 @@ fn sum(a: str, b: str) -> Result<i64, str> {
 - try 只处理 Result。在返回 Option 的函数中仍可用 `value?` 传播 None，None 不会在 try 内隐式变成 Err。问号只作表达式后缀，类型位置仍写 `Option<T>`。同名变体的用户枚举不能替代这两个内建泛型。
 - 没有异常机制。除零、越界、溢出、资源耗尽等 Trap 直接终止调用。try 不捕获 Trap，也不引入运行时栈展开。
 
-## 宿主指针
+## 宿主对象句柄
 
-`ptr<T>` 是单槽、非空的宿主对象句柄。T 是静态类型标记，可使用 `opaque` 声明领域类型。透明别名保持身份，不同目标类型之间没有隐式转换。缺失值用 `Option<ptr<T>>`。
+`opaque Window;` 声明一个非空、单槽的宿主句柄类型。参数和返回值直接写 `Window`，缺失值用 `Option<Window>`。透明别名保持身份。不同的 opaque 类型之间不能隐式转换。
 
 ```tyl
 opaque RustWidget;
-import fn host_draw(widget: ptr<RustWidget>, scale: i64) -> i64;
+impl RustWidget {
+    import fn draw(self, scale: i64) -> i64;
+    fn preview(self) -> i64 { self.draw(2) }
+}
 
-fn paint(widget: ptr<RustWidget>) -> i64 {
-    return host_draw(widget, 2);
+fn paint(widget: RustWidget) -> i64 {
+    widget.preview()
 }
 ```
 
-脚本可传参、返回、保存、获取类型和比较同型句柄。相等比较按注册身份，同一个 Rust 对象注册两次得到两个不同句柄。脚本不能构造句柄、解引用、访问地址或虚表、执行指针运算或与整数互转。宿主决定开放哪些操作。可以用普通结构体包装句柄并实现 Tyle interface，见[完整例子](examples/host_widget.tyl)。
+opaque 的 impl 内可同时声明宿主导入和普通脚本方法。导入方法以 `self` 开头，以分号结束，不接受 `mut self`。导入和脚本方法共享同一个方法集，可以满足 interface。声明导入不会授予权限，链接时宿主必须按完整名称（如 `RustWidget.draw`）和签名授权。
+
+脚本可传参、返回、保存、获取类型和比较同型句柄。相等比较按注册身份。同一堆、同一类型内，重复传入同一份 Arc 分配或同一宿主数字键会复用存活的句柄。独立借用有各自的身份。撤销或回收后重新登记得到新身份。脚本不能构造句柄、解引用、访问地址或虚表、执行指针运算或与整数互转。宿主决定开放哪些操作。可以直接把句柄传给匹配的 Tyle interface，见[完整例子](examples/host_widget.tyl)。
 
 ## UTF-8 文本与二进制
 
 `str` 是合法 UTF-8，`bytes` 可包含任意字节，两者不可变，允许内嵌零字节。两种类型都与 `Vec<u8>` 静态区分。文本相等按字节比较，不做 Unicode 规范化。
 
 - `s.len()` 对 str 和 bytes 都返回 i64 字节数。str 不支持下标或 `s.get(0)`。
-- `s.bytes()` 返回共享载荷的 bytes。遍历 bytes 和 `data.get(i)` 得到 u8，下标为 i64。按字节求和会检查 u8 溢出。需要更宽的累加器时写 `data.iter().map(|x| i64(x)).sum()`。
+- `s.bytes()` 返回共享载荷的 bytes。遍历 bytes 和 `data[i]` 得到 u8，`data.get(i)` 得到 Option<u8>，下标为 i64。按字节求和会检查 u8 溢出。需要更宽的累加器时写 `data.iter().map(|x| i64(x)).sum()`。
 - `str.from_utf8(data)` 接收 bytes，返回 `Result<str, str>`。成功时共享载荷，非法输入返回 `.Err("invalid UTF-8")`。可以用 `?` 传播。验证按输入字节数预扣 fuel，资源耗尽仍为 Trap。
 - `s.chars()` 是迭代器源，在 for、sum 或 fold 中消费。每项为 u32 Unicode 标量，支持 rev、filter、map 和 enumerate。枚举下标按迭代顺序从零计数。组合字符可能包含多个标量。正反向遍历均为线性时间，无中间数组。
 
@@ -468,6 +475,7 @@ fn main() -> i64 {
 ```
 
 - `fn(A, B) -> R` 接收 A 和 B，返回 R。零参数写 `fn() -> R`。闭包用 `f(x)` 调用，可以传参、返回、放入聚合值，也可以直接写 `make(2)(40)`。
+- 当目标闭包签名已知时，可传入签名匹配的非泛型具名函数，例如 `let f: fn(i64) -> i64 = twice;`。生成的闭包没有捕获，调用仍遵守挂起与授权约束。
 - 方括号声明完整捕获列表，`[]` 表示无捕获。简写 `[x]` 等价于 `[x = x]`。所有初始化式从左至右在外层作用域各求值一次，新绑定只对闭包体可见。捕获名和参数不得重复。未列出的外层局部变量不可见，顶层函数仍可用。
 - 捕获和参数均不可重新赋值。捕获可变绑定时只保存创建时的值。不可变容器共享原有数据，ptr 复制句柄并继续受撤销检查约束。禁止 `[&x]`、`[=]` 和 `[&]`。需要共享可变数据时由宿主提供受控操作。
 - 形参类型可由目标闭包类型或已知迭代元素类型推导。缺少上下文时写 `[offset] |x:i64| x + offset`。闭包体接受表达式或语句块，允许末尾表达式、显式 return 和 void。参数为空时保留 `||`。在 map、filter、fold 中直接传入显式闭包，捕获列表在进入循环前求值一次，即使输入为空。
@@ -523,7 +531,7 @@ LoopExpr     = [ Label, ":" ], "loop", Block ;
 LoopStmt     = LoopExpr, [ ";" ] | [ Label, ":" ], ( "while", Expression |
                "for", ( Identifier | "(", Identifier, ",", Identifier, ")" ), "in", Expression ), Block ;
 LoopJump     = "break", [ Label ], [ Expression ], ";" | "continue", [ Label ], ";" ;
-DeferStmt    = "defer", FnName, Arguments, ";" ;
+DeferStmt    = "defer", ( FnName | Receiver, ".", Identifier ), Arguments, ";" ;
 TaskStmt     = "task", FnName, Arguments, ";" ;
 TaskBinding  = "let", Identifier, "=", "task", FnName, Arguments, ";" ;
 SelectExpr   = "select", "{", SelectArm, { ",", SelectArm }, [ ",", "else", "=>", SelectBody ], [ "," ], "}" ;
@@ -550,7 +558,7 @@ Reflection   = "type_info", "(", Expression, ")", ".",
 Postfix      = Arguments | "?" | ".", Identifier, [ Arguments ] | ".", TupleIndex ;
 ```
 
-`Path` 的第一段可为模块名。`Variant` 的前缀必须是枚举类型。头部的顶层表达式禁用 Trailing 和 Fields。表达式优先级从高到低为调用和后缀、一元负号、乘除、加减、小于、相等与不等、范围。二元算术和比较左结合。范围仅用于迭代。
+`Path` 的第一段可为模块名。`Variant` 的前缀必须是枚举类型。头部的顶层表达式禁用 Trailing 和 Fields。参见[运算符优先级](#运算符优先级)。范围仅用于迭代。
 
 ## 诊断与验证
 
@@ -563,6 +571,7 @@ Postfix      = Arguments | "?" | ".", Identifier, [ Arguments ] | ".", TupleInde
 | E222 / E233 | 传播目标或错误类型不匹配，或 try 缺少结果或类型信息 |
 | E239 / E240 | 需要闭包参数类型或闭包体引用了未绑定的名字 |
 | E237 | 状态结构体或初始化签名不合法 |
+| E265 | 可变方法的实参再次写入接收者 |
 | E255 / T019 | defer 目标不合法或任务组登记数超限 |
 | E259 | select 分支、候选操作或任务句柄用法不合法 |
 | E236 | task 所在函数、调用形式或目标返回类型不符合要求 |
@@ -601,6 +610,8 @@ cargo run -q -p tyle-cli -- run examples/clarity.tyl
 整数字面量的绝对值最多为 2⁶⁴−1。用于浮点位置时必须能精确表示，`16777217f32` 报 E229。写 `f32(16777217)` 允许舍入。小数和带指数的字面量直接按目标精度解析，结果须有限。
 
 ### 运算和显式转换
+
+### 运算符优先级
 
 从高到低依次为调用与成员访问及 `?`、前缀 `!` `~` `-`、乘除和整数余数 `* / %`、加减、移位 `<< >>`、按位与 `&`、按位异或 `^`、按位或 `|`、数值比较 `< <= > >=`、相等比较 `== !=`、逻辑与 `&&`、逻辑或 `||`、范围。二元运算左结合，实参和操作数按源码顺序求值。
 
@@ -656,8 +667,8 @@ fn main() -> bool {
 
 - 在具名字段或形参的类型后写 `= 默认值`。可以用数值、布尔、文本、字节串、空向量 `[]`、无载荷枚举变体（如 `.None`）和由这些值递归组成的 `.{ ... }`。结构体默认值允许省略有默认值的字段，禁止字段简写和 `..base`，默认值展开最多嵌套 32 层。默认值按声明类型检查，禁止引用调用者变量、其他参数或执行函数。泛型在具体化时检查，省略的参数不提供推断依据。
 - 显式实参按源码顺序求值，然后按声明顺序补缺。要跳过中间参数，后续使用命名实参。尾随块始终对应最后一个回调。方法的默认值来自接收者的静态类型，接口和实现可以各自声明。闭包调用和宿主直接调用 VM 仍需传齐参数。
-- 具名构造可以省略有默认值的字段。写了 `..base` 时所有省略字段都取自基值。字段默认值不影响模式匹配，JSON 缺失字段仍由 `#[json(default = ...)]` 单独控制。
-- `#[derive(Eq)]` 为结构体和枚举生成同型的 `==` 与 `!=`。枚举先比较标签，再比较当前载荷。字段比较在首个差异处停止，浮点沿用数值比较规则。嵌套自定义类型也要声明 Eq。Option、Result、元组和定长数组字段递归检查内部类型。Vec、Map、Cell、指针、闭包和接口字段不能派生。跨包比较仍遵守字段可见性。
+- 具名构造可以省略有默认值的字段。写了 `..base` 时所有省略字段都取自基值。字段默认值不影响模式匹配，JSON 解码默认仍要求必填字段。用 `#[json(default)] size: i64 = 16` 明确复用数字、bool 或 str 字面量默认值。用 `#[json(default = 16)] size: i64` 单独指定 JSON 默认值。同时写两份值报 E242。
+- `#[derive(Eq)]` 为结构体和枚举生成同型的 `==` 与 `!=`。枚举先比较标签，再比较当前载荷。字段比较在首个差异处停止，浮点沿用数值比较规则。嵌套自定义类型也要声明 Eq。Option、Result、元组和定长数组可直接比较，和派生字段一样递归检查内部类型。opaque 按宿主身份比较。Vec、Map、Cell、闭包和接口均不支持隐式相等，也不能作为派生比较的字段。跨包比较仍遵守字段可见性。
 
 ## 数据校验
 

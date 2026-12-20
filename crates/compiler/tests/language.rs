@@ -1,12 +1,9 @@
+mod support;
 use tyle_compiler::{MAX_BYTES, compile};
 use tyle_vm::*;
 
 fn run(src: &str) -> Result<Value, Trap> {
-    let module = compile(src.as_bytes()).unwrap();
-    let mut slots = vec![Slot::default(); module.slots_for_depth(32).unwrap()];
-    Vm::new(&module, &mut slots, &mut [Frame::default(); 32])
-        .call("main", &[], 5000)
-        .map_err(|e| e.trap)
+    support::run_main::<32>(src, 5000)
 }
 #[test]
 fn recursion_scope_and_precedence() {
@@ -171,8 +168,8 @@ fn combined_depth_and_node_budget() {
 fn sum_fuel_boundary() {
     let m = compile(include_bytes!("../../../examples/sum.tyl")).unwrap();
     assert_eq!(m.function("main").unwrap().regs.len(), 9);
-    assert_eq!(m.frame_size(0), Some(4));
-    let mut slots = [Slot::default(); 4];
+    assert_eq!(m.frame_size(0), Some(3));
+    let mut slots = [Slot::default(); 3];
     let mut frames = [Frame::default(); 1];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
     assert_eq!(vm.call("main", &[], 97).unwrap_err().trap, Trap::OutOfFuel);

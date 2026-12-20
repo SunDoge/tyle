@@ -26,7 +26,7 @@ impl<'a> Forward<'a> {
         if epoch == 0 || frames < 2 {
             return None;
         }
-        let f = &m.0[id];
+        let f = &m.stored_functions()[id];
         let [
             prefix @ ..,
             Instruction {
@@ -43,11 +43,11 @@ impl<'a> Forward<'a> {
         };
         if dest != output
             || prefix.len() > 4
-            || slots < m.2[id].size.checked_add(m.2[*target].size)?
+            || slots < m.layouts[id].size.checked_add(m.layouts[*target].size)?
         {
             return None;
         }
-        let g = &m.0[*target];
+        let g = &m.stored_functions()[*target];
         let [
             Instruction {
                 op: Op::Native(result, Native::Host(key, params, out), args),

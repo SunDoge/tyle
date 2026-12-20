@@ -321,7 +321,7 @@ pub(super) fn extract(f: FunctionView<'_>, source: &str, state: &str) -> Check<L
 pub fn {factory}({arg}:{state},plicoBase:i64)->fn(i64,{state})->{state} {{
     {setup}
     let plicoData=Cell<{state}>({arg});
-    let mut plicoEffects=Vec<ptr<RxEffect>>();
+    let mut plicoEffects=Vec<RxEffect>();
     let mut plicoWatches=Vec<Signal<i64>>();
     {effects}
     [plicoData,plicoEffects,plicoWatches{captures}] |plicoEventId,{arg}| {{

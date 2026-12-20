@@ -1,12 +1,9 @@
+mod support;
 use tyle_compiler::compile;
 use tyle_vm::*;
 const BUILD: &str = include_str!("../../../examples/build.tyl");
 fn run(s: &str) -> Result<Value, Trap> {
-    let m = compile(s.as_bytes()).unwrap();
-    let mut slots = vec![Slot::default(); m.slots_for_depth(10).unwrap()];
-    Vm::new(&m, &mut slots, &mut [Frame::default(); 10])
-        .call("main", &[], 500)
-        .map_err(|e| e.trap)
+    support::run_main::<10>(s, 500)
 }
 #[test]
 fn variants() {

@@ -32,10 +32,10 @@ struct RxContext {
 import fn poolReady()->bool;
 import fn poolInit(rxState:RxContext)->bool;
 import fn poolLocal()->RxContext;
-import fn poolBind(record:Cell<RxRecord>)->ptr<RxNode>;
-import fn poolPin(record:Cell<RxRecord>)->ptr<RxEffect>;
-import fn poolId(handle:ptr<RxNode>)->i64;
-import fn poolPinnedId(handle:ptr<RxEffect>)->i64;
+import fn poolBind(record:Cell<RxRecord>)->RxNode;
+import fn poolPin(record:Cell<RxRecord>)->RxEffect;
+import fn poolId(handle:RxNode)->i64;
+import fn poolPinnedId(handle:RxEffect)->i64;
 import fn poolAt(id:i64)->Cell<RxRecord>;
 import fn poolRelease(id:i64)->bool;
 import fn poolDead()->i64;
@@ -97,7 +97,7 @@ fn rxUnlink(id:i64,user:i64) {
 
 fn rxWithout(xs:Vec<i64>,value:i64)->Vec<i64> {
     for i in 0..xs.len() {
-        if xs.get(i)==value {return xs.remove(i);}
+        if xs[i]==value {return xs.remove(i);}
     }
     xs
 }
@@ -149,7 +149,7 @@ fn rxSweep() {
         id=poolDead();
     }
 }
-fn rxDerived()->ptr<RxNode> {
+fn rxDerived()->RxNode {
     rxSweep();
     poolBind(rxRecord(false,.Empty))
 }
@@ -157,7 +157,7 @@ fn rxStart(ctx:RxContext,id:i64,node:RxRecord) {
     // Retain a single edge until the first read confirms or replaces it.
     // Multi-input observers continue to rebuild their dependency list.
     if node.inputs.len()==1 {
-        ctx.previous.set(node.inputs.get(0));
+        ctx.previous.set(node.inputs[0]);
     } else {
         if !node.inputs.is_empty() {rxDetach(id);}
     }
@@ -174,10 +174,10 @@ fn rxStop(ctx:RxContext,id:i64) {
     let xs=ctx.parents.get();
     if xs.is_empty() {ctx.active.set(0);return;}
     let last=xs.len()-1;
-    ctx.active.set(xs.get(last));
+    ctx.active.set(xs[last]);
     ctx.parents.set(xs.remove(last));
 }
-fn rxEnter(key:ptr<RxNode>)->bool {
+fn rxEnter(key:RxNode)->bool {
     let id=poolId(key);
     let node=poolAt(id).get();
     if node.writable {let _=poolFail(2);}
@@ -220,7 +220,7 @@ fn rxAppend(queue:Cell<Vec<i64>>,children:Vec<i64>)->RxQueue {
     for user in children {let _=queue.push(user);}
     .Next(queue)
 }
-fn effect(callback:fn())->ptr<RxEffect> {
+fn effect(callback:fn())->RxEffect {
     rxSweep();
     let ctx=poolLocal();
     let key=poolPin(rxRecord(false,.Watch(callback)));
@@ -235,7 +235,7 @@ fn effect(callback:fn())->ptr<RxEffect> {
     }
     key
 }
-fn dispose(handle:ptr<RxEffect>)->bool {
+fn dispose(handle:RxEffect)->bool {
     rxIdle();
     let id=poolPinnedId(handle);
     if id==0 {return false;}

@@ -3,13 +3,10 @@ use super::*;
 impl<'a> Builder<'a> {
     pub(super) fn request(&mut self, expr: &Expr<'a>) -> Result<(Native, Vec<Reg>, Annotation)> {
         let invalid = || diag("E259", "expected a direct #[suspend] import", expr.span);
-        let Expression::Call(name, args) = &expr.kind else {
-            return Err(invalid());
-        };
-        let &(_, f) = self.signatures.get(name).ok_or_else(invalid)?;
-        if !f.imported || !f.suspend || f.callback.is_some() || self.lookup(name).is_some() {
-            return Err(invalid());
-        }
+        let (f, args) = self
+            .direct_import(expr)
+            .filter(|(f, _)| f.suspend)
+            .ok_or_else(invalid)?;
         let args = self.call_arguments(args, f, expr.span, false)?;
         let import = Native::Suspend(
             f.name.text.into(),

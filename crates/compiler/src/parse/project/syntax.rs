@@ -9,6 +9,7 @@ pub(super) const MAX_FILE_TOKENS: usize = 2048;
 
 #[derive(Default)]
 pub(super) struct Cache {
+    pub(super) prefix: Prefix,
     files: VecDeque<Entry>,
     bytes: usize,
     pub(super) hits: usize,
@@ -166,5 +167,76 @@ impl Cache {
             bytes,
         });
         self.bytes += bytes;
+    }
+}
+
+// Cache lexical data only. A changed declaration can invalidate types even
+// before the edit, so expansion and checking always run over the full input.
+#[derive(Default)]
+pub(super) struct Prefix {
+    source: String,
+    text: String,
+    tokens: Vec<(Span, Range<usize>)>,
+    checkpoints: Vec<(usize, usize)>,
+    pub(super) reused: usize,
+}
+
+impl Prefix {
+    pub(super) fn lex<'a>(
+        &mut self,
+        src: &'a str,
+        arena: &'a Bump,
+        target: Target,
+    ) -> Result<Vec<Token<'a>>> {
+        let common = self
+            .source
+            .bytes()
+            .zip(src.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let keep = self.checkpoints.partition_point(|&(pos, _)| pos <= common);
+        self.checkpoints.truncate(keep);
+        let (pos, count) = self.checkpoints.last().copied().unwrap_or_default();
+        self.tokens.truncate(count);
+        self.text
+            .truncate(self.tokens.last().map_or(0, |(_, r)| r.end));
+        self.source.truncate(pos);
+        let text = arena.alloc_str(&self.text);
+        let mut tokens: Vec<_> = self
+            .tokens
+            .iter()
+            .map(|(span, r)| Token::new(&text[r.clone()], *span))
+            .collect();
+        self.reused = count;
+        if let Err(error) = scan(
+            src,
+            pos,
+            Some(arena),
+            0,
+            &mut tokens,
+            false,
+            Some(&mut self.checkpoints),
+        ) {
+            self.checkpoints.truncate(keep);
+            return Err(error);
+        }
+        normalize_widths(&mut tokens[count..], arena, target);
+        // Keep only complete restart points and cap the extra token storage.
+        self.checkpoints.retain(|&(_, n)| n <= 16384);
+        let (end, total) = self.checkpoints.last().copied().unwrap_or_default();
+        self.source.push_str(&src[pos..end]);
+        for t in &tokens[count..total] {
+            let offset = self.text.len();
+            self.text.push_str(t.text);
+            self.tokens.push((t.span, offset..self.text.len()));
+        }
+        tokens.push(Token::new(
+            "",
+            Span {
+                start: src.len(),
+                end: src.len(),
+            },
+        ));
+        Ok(tokens)
     }
 }

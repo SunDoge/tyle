@@ -195,11 +195,12 @@ dependencies = [
 
 [[package]]
 name = "tyle-compiler"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "bumpalo",
  "serde_json",
  "snafu",
+ "tyle-ir",
  "tyle-vm",
 ]
 
@@ -214,12 +215,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyle-ir"
+version = "0.2.1"
+dependencies = [
+ "arrayvec",
+ "snafu",
+]
+
+[[package]]
 name = "tyle-vm"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "arrayvec",
  "snafu",
  "stack-allocator",
+ "tyle-ir",
 ]
 
 [[package]]

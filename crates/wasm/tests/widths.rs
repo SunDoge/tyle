@@ -31,7 +31,7 @@ fn widths_and_layout() {
         Ok(Value::U64(u64::MAX)),
     );
     check(
-        "fn main()->u8{return Map<u32,u8>().put(7,255).get(7);}",
+        "fn main()->u8{return Map<u32,u8>().put(7,255)[7];}",
         Ok(Value::U8(255)),
     );
     check(
@@ -326,19 +326,19 @@ fn optimized_loops_preserve_every_fuel_boundary() {
 #[test]
 fn arrays_escape_bounds_and_snapshot() {
     check(
-        "fn main()->u8{let mut x=3u8;let a=Vec<u8>(x,9);x=8;return a.get(0);}",
+        "fn main()->u8{let mut x=3u8;let a=Vec<u8>(x,9);x=8;return a[0];}",
         Ok(Value::U8(3)),
     );
     check(
-        "fn main()->i64{return Vec<i64>(1,2).get(2);}",
+        "fn main()->i64{return Vec<i64>(1,2)[2];}",
         Err(Trap::Bounds),
     );
     check(
-        "fn main()->i64{let a=Vec<i64>(1/0,3);return a.get(1);}",
+        "fn main()->i64{let a=Vec<i64>(1/0,3);return a[1];}",
         Err(Trap::DivisionByZero),
     );
     check(
-        "fn main()->i64{let a=Vec<i64>(1,2,3);return a.len()+a.get(1);}",
+        "fn main()->i64{let a=Vec<i64>(1,2,3);return a.len()+a[1];}",
         Ok(Value::I64(5)),
     );
     check(
@@ -356,7 +356,7 @@ fn fused_calls_and_dynamic_indices_replay_traps() {
         }
         fn array(i:i64)->i64{
             let a=Vec<i64>(i,20,30,40,50,60);
-            return a.get(i);
+            return a[i];
         }
         fn shift(i:i64)->i64{return i-1;}
     "#;
@@ -396,21 +396,21 @@ fn fused_calls_and_dynamic_indices_replay_traps() {
 
 #[test]
 fn byte_elements_are_unsigned_octets() {
-    check(r#"fn main()->u8{"🦀".bytes().get(0)}"#, Ok(Value::U8(240)));
-    check(r#"fn main()->u8{b"ab".get(-1)}"#, Err(Trap::Bounds));
-    check(r#"fn main()->u8{b"ab".get(2)}"#, Err(Trap::Bounds));
+    check(r#"fn main()->u8{"🦀".bytes()[0]}"#, Ok(Value::U8(240)));
+    check(r#"fn main()->u8{b"ab"[-1]}"#, Err(Trap::Bounds));
+    check(r#"fn main()->u8{b"ab"[2]}"#, Err(Trap::Bounds));
     check(r#"fn main()->u8{b"abc".iter().sum()}"#, Err(Trap::Overflow));
     check(
         r#"fn main()->i64{b"abc".iter().map(|x|i64(x)).sum()}"#,
         Ok(Value::I64(294)),
     );
     check(
-        r#"fn main()->u8{const FIRST=b"A".get(0); FIRST}"#,
+        r#"fn main()->u8{const FIRST=b"A"[0]; FIRST}"#,
         Ok(Value::U8(65)),
     );
     for source in [
-        r#"fn f(b:bytes)->i64{b.get(0)}"#,
-        r#"fn f(b:bytes)->u8{b.get(0u8)}"#,
+        r#"fn f(b:bytes)->i64{b[0]}"#,
+        r#"fn f(b:bytes)->u8{b[0u8]}"#,
     ] {
         assert!(compile(source.as_bytes()).is_err(), "{source}");
     }

@@ -52,12 +52,30 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     let mut marker = "";
     for attr in item.attrs.iter().filter(|a| a.path().is_ident("tyle")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("opaque") && marker.is_empty() {
+                marker = "opaque";
+                return Ok(());
+            }
             if !meta.path.is_ident("eq") || !marker.is_empty() {
-                return Err(meta.error("expected a single #[tyle(eq)]"));
+                return Err(meta.error("expected one of #[tyle(eq)] or #[tyle(opaque)]"));
             }
             marker = "#[derive(Eq)] ";
             Ok(())
         })?;
+    }
+    if marker == "opaque" {
+        if !item.generics.params.is_empty() || !matches!(item.data, Data::Struct(_) | Data::Enum(_))
+        {
+            return Err(syn::Error::new_spanned(
+                name,
+                "opaque requires a concrete struct or enum",
+            ));
+        }
+        return Ok(quote! {
+            impl ::tyle::Opaque for #name {
+                const NAME: &'static str = stringify!(#name);
+            }
+        });
     }
     let lifetime = match item.generics.params.iter().collect::<Vec<_>>().as_slice() {
         [] => None,
@@ -237,7 +255,11 @@ pub fn export(attr: TokenStream, input: TokenStream) -> TokenStream {
     let generated = match &item {
         Item::Fn(f) if !trailing || f.sig.asyncness.is_none() => function(&f.sig, &f.vis, trailing),
         Item::Trait(t) if !trailing => interface(t),
-        _ => Err(syn::Error::new_spanned(&item, "expected function or trait")),
+        Item::Impl(i) if !trailing => opaque_methods(i),
+        _ => Err(syn::Error::new_spanned(
+            &item,
+            "expected function, trait or inherent impl",
+        )),
     }
     .unwrap_or_else(syn::Error::into_compile_error);
     let strip = |sig: &mut Signature| {
@@ -249,6 +271,16 @@ pub fn export(attr: TokenStream, input: TokenStream) -> TokenStream {
     };
     match &mut item {
         Item::Fn(f) => strip(&mut f.sig),
+        Item::Impl(i) => {
+            for member in &mut i.items {
+                if let syn::ImplItem::Fn(f) = member
+                    && matches!(f.vis, syn::Visibility::Public(_))
+                {
+                    f.attrs.retain(|a| !a.path().is_ident("tyle"));
+                    strip(&mut f.sig);
+                }
+            }
+        }
         Item::Trait(t) => {
             for member in &mut t.items {
                 if let TraitItem::Fn(f) = member {
@@ -399,7 +431,6 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
     let binding = format_ident!("{}Binding", name);
     let marker = format!("Rust{name}");
     let adapter = format!("{name}Adapter");
-    let ptr = format!("ptr<{marker}>");
     let mut methods = vec![];
     let mut grants = vec![];
     let mut dependencies = vec![];
@@ -425,7 +456,7 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
             let (params,inputs)=::tyle::export_params(&[#((#names,<#args as ::tyle::Tyle>::name(),#defaults)),*],true);
             let ret=<#ret as ::tyle::Tyle>::name();
             api.push_str(&format!("fn {}(self{})->{};", stringify!(#method),params,ret));
-            imports.push_str(&format!("import fn {}(host_receiver:{}{})->{};",#import,#ptr,params,ret));
+            imports.push_str(&format!("import fn {}(host_receiver:{}{})->{};",#import,#marker,params,ret));
             body.push_str(&format!("fn {}(self{})->{} {{ return {}(self.handle{}); }}",stringify!(#method),params,ret,#import,inputs));
         });
         grants.push(quote!{{
@@ -455,10 +486,10 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
                 let mut imports=String::new();
                 let mut body=String::new();
                 #(#methods)*
-                format!("opaque {}; {} interface {} {{ {} }} struct {} {{handle:{}}} impl {} {{ {} }}",#marker,imports,stringify!(#name),api,#adapter,#ptr,#adapter,body)
+                format!("opaque {}; {} interface {} {{ {} }} struct {} {{handle:{}}} impl {} {{ {} }}",#marker,imports,stringify!(#name),api,#adapter,#marker,#adapter,body)
             }
-            pub fn grant(module:&::tyle::Module,runtime:&mut ::tyle::Runtime,cost:u64)->::std::result::Result<::tyle::HostPtr<Box<dyn #name+Send+Sync>>,::tyle::Trap>{
-                let binding=::tyle::HostPtr::<Box<dyn #name+Send+Sync>>::bind(module.registry(),#ptr)?;
+            pub fn grant(module:&::tyle::Module,runtime:&mut ::tyle::Runtime,cost:u64)->::std::result::Result<::tyle::vm::HostPtr<Box<dyn #name+Send+Sync>>,::tyle::Trap>{
+                let binding=::tyle::vm::HostPtr::<Box<dyn #name+Send+Sync>>::bind(module.registry(),#marker)?;
                 runtime.bind_registry(module.registry())?;
                 #(#grants)*
                 Ok(binding)
@@ -470,7 +501,7 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
                 let bad=::tyle::Trap::SignatureMismatch;
                 let ty=types.lookup(#adapter).ok_or(bad)?;
                 let ::tyle::Kind::Struct(record)=&types.descriptor(ty).ok_or(bad)?.kind else{return Err(bad)};
-                let pointer=::tyle::HostPtr::<Box<dyn #name+Send+Sync>>::bind(types,#ptr)?;
+                let pointer=::tyle::vm::HostPtr::<Box<dyn #name+Send+Sync>>::bind(types,#marker)?;
                 if !matches!(record.fields.as_slice(),[(name,t)] if name=="handle" && *t==pointer.ty()){
                     return Err(bad);
                 }
@@ -479,8 +510,132 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
             fn write(self,module:&::tyle::Module,heap:&mut ::tyle::Heap)->::std::result::Result<::tyle::Value,::tyle::Trap>{
                 let types=module.registry();
                 let ty=<Self as ::tyle::Tyle>::ty(types)?;
-                let handle=::tyle::HostPtr::bind(types,#ptr)?.share(heap,self.0)?;
+                let handle=::tyle::vm::HostPtr::bind(types,#marker)?.share(heap,self.0)?;
                 heap.pack(types,ty,0,&[handle])
+            }
+        }
+    })
+}
+
+fn opaque_methods(item: &syn::ItemImpl) -> syn::Result<Tokens> {
+    if item.trait_.is_some()
+        || !item.generics.params.is_empty()
+        || item.generics.where_clause.is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            item,
+            "expected a concrete inherent impl",
+        ));
+    }
+    let ty = &item.self_ty;
+    let mut declarations = vec![];
+    let mut dependencies = vec![];
+    let mut grants = vec![];
+    let mut policies = vec![];
+    for member in &item.items {
+        let syn::ImplItem::Fn(f) = member else {
+            continue;
+        };
+        if !matches!(f.vis, syn::Visibility::Public(_)) {
+            continue;
+        }
+        let Params {
+            args,
+            ret,
+            names,
+            defaults,
+        } = params(&f.sig, true)?;
+        let method = &f.sig.ident;
+        let name = method.to_string().trim_start_matches("r#").to_owned();
+        let cfg: Vec<_> = f
+            .attrs
+            .iter()
+            .filter(|a| a.path().is_ident("cfg"))
+            .collect();
+        let mut docs = String::new();
+        for attr in &f.attrs {
+            if attr.path().is_ident("doc")
+                && let syn::Meta::NameValue(v) = &attr.meta
+                && let syn::Expr::Lit(lit) = &v.value
+                && let syn::Lit::Str(s) = &lit.lit
+            {
+                for line in s.value().lines() {
+                    docs.push_str("    // ");
+                    docs.push_str(line.trim());
+                    docs.push('\n');
+                }
+            }
+        }
+        let mut cost = None;
+        for attr in f.attrs.iter().filter(|a| a.path().is_ident("tyle")) {
+            attr.parse_nested_meta(|m| {
+                if !m.path.is_ident("cost") || cost.is_some() {
+                    return Err(m.error("expected one cost = integer"));
+                }
+                cost = Some(m.value()?.parse::<syn::LitInt>()?.base10_parse::<u64>()?);
+                Ok(())
+            })?;
+        }
+        let fallback = cost.map_or_else(|| quote!(default_cost), |n| quote!(#n));
+        let enabled = format_ident!("__tyle_method_{}", policies.len());
+        policies.push(quote!(#(#cfg)* let #enabled=policy(#name,#fallback);));
+        let indices = 1..=args.len();
+        let write = write_output(&ret);
+        declarations.push(quote! {
+            #(#cfg)* if #enabled.is_some() {
+                let (params,_) = ::tyle::export_params(&[#((#names,<#args as ::tyle::Tyle>::name(),#defaults)),*],true);
+                text.push_str(#docs);
+                text.push_str(&format!("    import fn {}(self{}) -> {};\n",#name,params,<#ret as ::tyle::Tyle>::name()));
+            }
+        });
+        dependencies.push(quote! {
+            #(#cfg)* if #enabled.is_some() {
+                #(types.add::<#args>();)*
+                types.add::<#ret>();
+            }
+        });
+        grants.push(quote! {
+            #(#cfg)* if let Some(cost)=#enabled {
+                let module = module.clone();
+                let params = [binding.ty(), #(<#args as ::tyle::Tyle>::ty(module.registry())?),*];
+                let out = <#ret as ::tyle::Tyle>::ty(module.registry())?;
+                let key = format!("{}.{}",<Self as ::tyle::Opaque>::NAME,#name);
+                runtime.grant(&key,&params,out,cost,move |heap,args| {
+                    let receiver = binding.shared_ref(heap,args[0])?;
+                    let result = Self::#method(receiver, #(<#args as ::tyle::Read>::read(::tyle::Input::new(&module,heap,args[#indices]))?),*);
+                    #write
+                });
+            }
+        });
+    }
+    if grants.is_empty() {
+        return Err(syn::Error::new_spanned(
+            item,
+            "expected at least one pub fn method with &self",
+        ));
+    }
+    Ok(quote! {
+        impl #ty {
+            pub fn tyle_methods() -> String {
+                Self::binding(0).declaration().to_owned()
+            }
+            pub fn binding(cost:u64) -> ::tyle::Binding {
+                Self::binding_with(cost,|_,c|Some(c))
+            }
+            pub fn binding_with(default_cost:u64,mut policy:impl FnMut(&str,u64)->Option<u64>) -> ::tyle::Binding {
+                #(#policies)*
+                let mut text = format!("impl {} {{\n",<Self as ::tyle::Opaque>::NAME);
+                #(#declarations)*
+                text.push('}');
+                ::tyle::Binding::new(text, move |types| {
+                    types.add::<::std::sync::Arc<Self>>();
+                    #(#dependencies)*
+                }, move |module,runtime| {
+                    runtime.bind_registry(module.registry())?;
+                    let binding = ::tyle::vm::HostPtr::<Self>::bind(module.registry(),<Self as ::tyle::Opaque>::NAME)?;
+                    #(#grants)*
+                    Ok(())
+                })
             }
         }
     })

@@ -97,7 +97,7 @@ fn nullable_fields_maps_and_variants() {
     fn main()->i64{
       let result=try{
         let users=json::decode(Map<str,Vec<U>>,"{\"a\":[{\"name\":\"Ada\"},{\"n\":null,\"name\":\"Tom\"},{\"n\":42,\"name\":\"Li\"}]}")?;
-        let a=users.get("a");
+        let a=users["a"];
         let mut sum=0;
         for u in a {sum=sum+match u.n{ Option<u8>::Some(n)=>i64(n),Option<u8>::None=>1 };}
         sum
@@ -203,7 +203,7 @@ fn propagation_boundaries_and_scopes() {
     );
     check(
         r#"fn main()->i64{
-        let _=try{let _=Result<bool,i64>::Ok(true)?; Vec<i64>().get(0)};
+        let _=try{let _=Result<bool,i64>::Ok(true)?; Vec<i64>()[0]};
         return 1;
     }"#,
         Err(Trap::Bounds),

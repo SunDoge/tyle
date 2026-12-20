@@ -10,6 +10,9 @@ pub struct TextCases {
     default: Option<Value>,
 }
 impl TextCases {
+    pub fn key_type(&self) -> Type {
+        self.key
+    }
     pub fn new(
         key: Type,
         out: Type,
@@ -52,13 +55,13 @@ impl TextCases {
             .sum()
     }
     #[inline]
-    pub(crate) fn cost(&self, len: usize) -> Option<u64> {
+    pub fn cost(&self, len: usize) -> Option<u64> {
         (len as u64)
             .checked_mul(self.entries.len() as u64 + 1)?
             .checked_add(1)
     }
     #[inline]
-    pub(crate) fn lookup(&self, key: &[u8]) -> Result<Value, Trap> {
+    pub fn lookup(&self, key: &[u8]) -> Result<Value, Trap> {
         self.entries
             .iter()
             .find_map(|(k, v)| (key == &**k).then_some(*v))

@@ -1,0 +1,15 @@
+fn run(n: i64, seed: i64, mask: i64) -> i64 {
+    let mut d = Map<i64, i64>();
+    let mut i = 0;
+    while i < 128 {
+        d = d.put(i, i);
+        i = i + 1;
+    }
+    let mut x = seed;
+    i = 0;
+    while i < n {
+        x = x + d[i & mask];
+        i = i + 1;
+    }
+    x
+}

@@ -38,6 +38,9 @@ pub fn export_params(args: &[(&str, String, &str)], method: bool) -> (String, St
 
 #[derive(Debug, snafu::Snafu)]
 pub enum BindError {
+    #[cfg(feature = "jit")]
+    #[snafu(display("JIT compilation failed for {name}: {message}"))]
+    Jit { name: String, message: String },
     #[snafu(display("Cannot read {}: {source}", path.display()))]
     File {
         path: std::path::PathBuf,
@@ -91,19 +94,22 @@ type Install = dyn Fn(&Module, &mut Runtime) -> Result<(), Trap> + Send + Sync;
 /// A declaration paired with its explicit capability grant.
 pub struct Binding {
     declaration: String,
-    types: fn(&mut Declarations),
+    types: Box<dyn Fn(&mut Declarations) + Send + Sync>,
     install: Box<Install>,
 }
 impl Binding {
+    pub fn declaration(&self) -> &str {
+        &self.declaration
+    }
     #[doc(hidden)]
     pub fn new(
         declaration: String,
-        types: fn(&mut Declarations),
+        types: impl Fn(&mut Declarations) + Send + Sync + 'static,
         install: impl Fn(&Module, &mut Runtime) -> Result<(), Trap> + Send + Sync + 'static,
     ) -> Self {
         Self {
             declaration,
-            types,
+            types: Box::new(types),
             install: Box::new(install),
         }
     }
@@ -112,6 +118,8 @@ impl Binding {
 /// Build a typed module without manually concatenating imports or allocating slots.
 #[must_use]
 pub struct Host {
+    #[cfg(feature = "jit")]
+    pub(crate) jit: Option<host_jit::Plan>,
     types: Declarations,
     imports: Vec<Binding>,
     depth: usize,
@@ -122,9 +130,23 @@ pub struct Host {
     compact: bool,
     invalid: Option<String>,
 }
+fn check_source_size(size: usize) -> Result<(), BindError> {
+    if size > MAX_BYTES {
+        return Err(Diagnostic {
+            code: "E002",
+            message: "compiler limit exceeded".into(),
+            span: Default::default(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 impl Default for Host {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "jit")]
+            jit: None,
             types: Declarations::default(),
             imports: vec![],
             depth: 64,
@@ -179,14 +201,7 @@ impl Host {
             .take(MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(error)?;
-        if bytes.len() > MAX_BYTES {
-            return Err(Diagnostic {
-                code: "E002",
-                message: "compiler limit exceeded".into(),
-                span: Default::default(),
-            }
-            .into());
-        }
+        check_source_size(bytes.len())?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|e| error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
         self.load(text)
@@ -200,6 +215,11 @@ impl Host {
         self.types.add::<T>();
         self
     }
+    /// Register an explicit group of imports with their individual fuel costs.
+    pub fn exports(self, bindings: impl IntoIterator<Item = Binding>) -> Self {
+        bindings.into_iter().fold(self, Self::export)
+    }
+
     /// Include an existing #[tyle::export] function via name::binding(cost).
     pub fn export(mut self, binding: Binding) -> Self {
         (binding.types)(&mut self.types);
@@ -235,6 +255,36 @@ impl Host {
             install,
         ))
     }
+    fn append_sdk(&self, input: &mut String) -> Result<(), BindError> {
+        if let Some(name) = &self.invalid {
+            return Err(BindError::InvalidName { name: name.clone() });
+        }
+        if let Some(name) = &self.types.conflict {
+            return Err(BindError::TypeConflict { name: name.clone() });
+        }
+        if !self.types.text.is_empty() || !self.imports.is_empty() {
+            if !input.is_empty() {
+                input.push('\n');
+            }
+            input.push_str(&self.types.text);
+            for binding in &self.imports {
+                input.push_str(&binding.declaration);
+                input.push('\n');
+            }
+        }
+        check_source_size(input.len())
+    }
+    /// Emit a standalone, checked .tyl prelude containing only granted imports.
+    pub fn sdk(&self) -> Result<String, BindError> {
+        let mut source = String::new();
+        self.append_sdk(&mut source)?;
+        let module = Module::compile(&source)?;
+        for check in &self.types.checks {
+            check(module.registry())?;
+        }
+        Ok(source)
+    }
+
     /// Each call receives a clone of the closure. Use Arc to share captured state.
     pub fn bind<A: Arguments, H: HostFn<A> + Clone>(self, name: &str, cost: u64, host: H) -> Self
     where
@@ -289,36 +339,18 @@ impl Host {
         compiler: &extension::Compiler,
         source: &str,
     ) -> Result<(Script, extension::Artifacts), BindError> {
-        if let Some(name) = self.invalid {
-            return Err(BindError::InvalidName { name });
-        }
-        if let Some(name) = self.types.conflict {
-            return Err(BindError::TypeConflict { name });
-        }
         if self.depth == 0 {
             return Err(Trap::StackLimit.into());
         }
         // Keep diagnostics in the user's original byte coordinates.
-        if source.len() > MAX_BYTES {
-            return Err(Diagnostic {
-                code: "E002",
-                message: "compiler limit exceeded".into(),
-                span: Default::default(),
-            }
-            .into());
-        }
+        check_source_size(source.len())?;
         let mut input = source.to_owned();
-        if !self.types.text.is_empty() || !self.imports.is_empty() {
-            input.push('\n');
-        }
-        input.push_str(&self.types.text);
-        let mut grants = Vec::new();
-        for binding in self.imports {
-            input.push_str(&binding.declaration);
-            input.push('\n');
-            grants.push(binding.install);
-        }
+        self.append_sdk(&mut input)?;
+        let grants: Vec<_> = self.imports.into_iter().map(|b| b.install).collect();
         let (verified, artifacts) = compiler.compile(input)?;
+        // Compile before packing the IR to avoid retaining an expanded copy.
+        #[cfg(feature = "jit")]
+        let jit = host_jit::Entries::compile(self.jit, &verified, self.depth)?;
         let module = Module::from_verified(if self.compact {
             verified.compact_ir()
         } else {
@@ -327,14 +359,13 @@ impl Host {
         for check in self.types.checks {
             check(module.registry())?;
         }
-        if self.depth == 0 {
-            return Err(Trap::StackLimit.into());
-        }
         if !(1..=vm::MAX_TASKS).contains(&self.tasks) {
             return Err(Trap::TaskLimit.into());
         }
         let slots = module.slots_for_depth(self.depth).ok_or(Trap::SlotLimit)?;
         let script = Script {
+            #[cfg(feature = "jit")]
+            jit,
             module,
             grants: grants.into(),
             slots,
@@ -351,6 +382,8 @@ impl Host {
 /// Reuses verified code. Each invocation gets an independent heap and stack.
 #[derive(Clone)]
 pub struct Script {
+    #[cfg(feature = "jit")]
+    jit: host_jit::Entries,
     module: Module,
     grants: Arc<[Box<Install>]>,
     slots: usize,
@@ -368,6 +401,12 @@ fn buffer<T: Default + Clone>(len: usize) -> Result<Vec<T>, Failure> {
     Ok(buf)
 }
 impl Script {
+    /// Generated code size, or None for an interpreted entry.
+    #[cfg(feature = "jit")]
+    pub fn jit_code_bytes(&self, name: &str) -> Option<usize> {
+        self.jit.get(name).map(jit::Executable::code_bytes)
+    }
+
     pub fn module(&self) -> &Module {
         &self.module
     }
@@ -390,6 +429,16 @@ impl Script {
         Ok((buffer(self.slots)?, buffer(self.depth)?))
     }
 
+    fn vm<'a>(
+        &'a self,
+        slots: &'a mut [Slot],
+        frames: &'a mut [Frame],
+    ) -> Result<Vm<'a, 'static>, Failure> {
+        let mut vm = Vm::with_runtime(&self.module, slots, frames, self.runtime()?);
+        vm.set_task_limit(self.tasks).map_err(failure)?;
+        Ok(vm)
+    }
+
     /// Reserve stack storage once, then start independent sessions on it.
     pub fn workspace(&self) -> Result<Workspace, Failure> {
         let (slots, frames) = self.stack()?;
@@ -408,9 +457,35 @@ impl Script {
     ) -> Result<R, Failure> {
         let entry = self.module.function::<_, R>(name).map_err(failure)?;
         let (mut slots, mut frames) = self.stack()?;
-        let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
-        vm.set_task_limit(self.tasks).map_err(failure)?;
-        entry.call(&mut vm, args, fuel)
+        let mut vm = self.vm(&mut slots, &mut frames)?;
+        self.invoke(&entry, &mut vm, args, fuel)
+    }
+
+    fn invoke<A: Arguments, R: for<'h> Read<'h>>(
+        &self,
+        entry: &Callback<A, R>,
+        vm: &mut Vm,
+        args: A,
+        fuel: u64,
+    ) -> Result<R, Failure> {
+        #[cfg(feature = "jit")]
+        if let Some((name, params, result)) = self.module.signature(entry.id)
+            && let Some(code) = self.jit.get(name)
+            && vm.profile().is_none()
+        {
+            let values = entry.prepare(vm, args)?;
+            vm.runtime.check_links(&self.module)?;
+            let args = values.as_ref();
+            if args.len() != params.len() || args.iter().zip(params).any(|(v, t)| v.ty() != *t) {
+                return Err(failure(Trap::SignatureMismatch));
+            }
+            let value = code.call(args, fuel)?;
+            if value.ty() != result {
+                return Err(failure(Trap::SignatureMismatch));
+            }
+            return R::read(Input::new(&self.module, &vm.runtime.heap, value)).map_err(failure);
+        }
+        entry.call(vm, args, fuel)
     }
 
     pub async fn call_async<R: for<'h> Read<'h>>(
@@ -421,8 +496,7 @@ impl Script {
     ) -> Result<R, Failure> {
         let entry = self.module.function::<_, R>(name).map_err(failure)?;
         let (mut slots, mut frames) = self.stack()?;
-        let mut vm = Vm::with_runtime(&self.module, &mut slots, &mut frames, self.runtime()?);
-        vm.set_task_limit(self.tasks).map_err(failure)?;
+        let mut vm = self.vm(&mut slots, &mut frames)?;
         entry.call_async(&mut vm, args, fuel).await
     }
 }
@@ -435,6 +509,12 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Generated code size, or None for an interpreted entry.
+    #[cfg(feature = "jit")]
+    pub fn jit_code_bytes(&self, name: &str) -> Option<usize> {
+        self.script.jit_code_bytes(name)
+    }
+
     /// Reuse stack storage with a fresh heap and fresh grants per call.
     pub fn call<R: for<'h> Read<'h>>(
         &mut self,
@@ -458,21 +538,17 @@ impl Workspace {
 
     /// A new session resets heap and host closures without reallocating the stack.
     pub fn session(&mut self) -> Result<Session<'_>, Failure> {
-        let module = &self.script.module;
-        let mut vm = Vm::with_runtime(
-            module,
-            &mut self.slots,
-            &mut self.frames,
-            self.script.runtime()?,
-        );
-        vm.set_task_limit(self.script.tasks).map_err(failure)?;
-        Ok(Session { module, vm })
+        let vm = self.script.vm(&mut self.slots, &mut self.frames)?;
+        Ok(Session {
+            script: &self.script,
+            vm,
+        })
     }
 }
 
 /// Calls within a session share a VM. Each still has its own fuel budget.
 pub struct Session<'a> {
-    pub(crate) module: &'a Module,
+    pub(crate) script: &'a Script,
     pub(crate) vm: Vm<'a, 'static>,
 }
 impl Session<'_> {
@@ -488,10 +564,8 @@ impl Session<'_> {
         args: impl Arguments,
         fuel: u64,
     ) -> Result<R, Failure> {
-        self.module
-            .function::<_, R>(name)
-            .map_err(failure)?
-            .call(&mut self.vm, args, fuel)
+        let entry = self.script.module.function::<_, R>(name).map_err(failure)?;
+        self.script.invoke(&entry, &mut self.vm, args, fuel)
     }
     pub async fn call_async<R: for<'h> Read<'h>>(
         &mut self,
@@ -499,7 +573,8 @@ impl Session<'_> {
         args: impl Arguments,
         fuel: u64,
     ) -> Result<R, Failure> {
-        self.module
+        self.script
+            .module
             .function::<_, R>(name)
             .map_err(failure)?
             .call_async(&mut self.vm, args, fuel)

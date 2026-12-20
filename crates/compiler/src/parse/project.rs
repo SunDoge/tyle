@@ -28,6 +28,9 @@ pub struct Project {
 /// Public names and file-local module bindings from the most recent analysis.
 #[derive(Default)]
 pub struct ProjectIndex {
+    locals: Locals,
+    receivers: BTreeMap<Type, Vec<(String, Span, bool)>>,
+    names: BTreeMap<Type, String>,
     exports: BTreeMap<String, Vec<(String, Span)>>,
     aliases: BTreeMap<String, BTreeMap<String, String>>,
     prelude: Option<String>,
@@ -60,6 +63,12 @@ impl ProjectIndex {
             .map_or(&[], Vec::as_slice)
     }
 
+    pub fn type_methods(&self, file: &str, qualified: &str) -> &[(String, Span)] {
+        let (alias, name) = qualified.rsplit_once("::").unwrap_or(("", qualified));
+        self.package(file, alias)
+            .and_then(|id| self.methods.get(id)?.get(name))
+            .map_or(&[], Vec::as_slice)
+    }
     /// Complete methods on a known package constructor's return type.
     pub fn constructor_methods(&self, file: &str, constructor: &str) -> &[(String, Span)] {
         let (alias, name) = constructor.rsplit_once("::").unwrap_or(("", constructor));
@@ -252,7 +261,8 @@ impl Project {
         self.index.as_ref()
     }
 
-    /// Keep a bounded, in-memory cache of the syntax of imported source files.
+    /// Cache imported syntax, entry siblings when indexed, and the last
+    /// standalone file's normalized token prefix within fixed size limits.
     /// Every compilation still resolves imports and checks their types.
     pub fn with_syntax_cache() -> Self {
         Self {
@@ -261,7 +271,13 @@ impl Project {
         }
     }
 
-    /// Number of imported source files reused during the last compilation.
+    /// Number of standalone tokens reused in the most recent compile_file.
+    pub fn reused_tokens(&self) -> usize {
+        self.syntax_cache
+            .as_ref()
+            .map_or(0, |cache| cache.prefix.reused)
+    }
+    /// Number of complete files reused during the last project compilation.
     pub fn syntax_cache_hits(&self) -> usize {
         self.syntax_cache.as_ref().map_or(0, |cache| cache.hits)
     }
@@ -275,6 +291,7 @@ impl Project {
         }
         if let Some(cache) = &mut self.syntax_cache {
             cache.hits = 0;
+            cache.prefix.reused = 0;
         }
     }
 
@@ -294,13 +311,76 @@ impl Project {
             },
         ))
     }
+    /// Resolve a local identifier at its first byte to a declaration and
+    /// inferred type. Offsets are file-relative. Use None for compile_file.
+    pub fn local_at(&self, path: Option<&str>, byte: usize) -> Option<(Span, &str)> {
+        let index = self.index.as_ref()?;
+        let base = match path {
+            Some(path) => {
+                self.files
+                    .iter()
+                    .find(|f| f.path == path && byte < f.bytes.len())?
+                    .start
+            }
+            None if self.files.is_empty() => 0,
+            None => return None,
+        };
+        let (span, ty) = (*index.locals.get(&base.checked_add(byte)?)?)?;
+        let local = Span {
+            start: span.start.checked_sub(base)?,
+            end: span.end.checked_sub(base)?,
+        };
+        Some((local, index.names.get(&ty)?))
+    }
+    /// Resolve methods using the same inferred receiver type and package
+    /// visibility as the body checker. None denotes an incomplete expression.
+    pub fn receiver_methods(&self, path: Option<&str>, byte: usize) -> Option<Vec<(&str, Span)>> {
+        let index = self.index.as_ref()?;
+        let file = match path {
+            Some(path) => Some(
+                self.files
+                    .iter()
+                    .find(|f| f.path == path && byte < f.bytes.len())?,
+            ),
+            None if self.files.is_empty() => None,
+            None => return None,
+        };
+        let offset = byte.checked_add(file.map_or(0, |f| f.start))?;
+        let (_, ty) = (*index.locals.get(&offset)?)?;
+        Some(
+            index
+                .receivers
+                .get(&ty)
+                .into_iter()
+                .flatten()
+                .filter(|(_, span, public)| {
+                    *public
+                        || file.is_none_or(|f| {
+                            self.file(*span).is_some_and(|d| d.package == f.package)
+                        })
+                })
+                .map(|(name, span, _)| (name.as_str(), *span))
+                .collect(),
+        )
+    }
     pub fn tests(&self) -> &[(String, Span)] {
         &self.tests
     }
     pub fn compile_file(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedModule> {
         self.reset();
         let arena = Bump::new();
-        let checked = crate::parse_file(bytes, &arena, Registry::default(), self.target)?;
+        let source = crate::source_text(bytes)?;
+        let tokens = match &mut self.syntax_cache {
+            Some(cache) => cache.prefix.lex(source, &arena, self.target)?,
+            None => source_tokens(source, &arena, self.target)?,
+        };
+        let checked = expand::expand(
+            tokens,
+            Registry::default(),
+            &arena,
+            None,
+            self.index.is_some(),
+        )?;
         self.finish(checked, require_main, None)
     }
     pub fn compile(
@@ -374,6 +454,25 @@ impl Project {
         require_main: bool,
         entry: Option<&str>,
     ) -> Result<VerifiedModule> {
+        if let (Some(index), Some(locals)) = (&mut self.index, checked.locals.as_ref()) {
+            for &(_, ty) in locals.values().flatten() {
+                index.receivers.entry(ty).or_insert_with(|| {
+                    checked
+                        .types
+                        .methods(ty)
+                        .map(|m| (m.name.clone(), m.span, m.public))
+                        .collect()
+                });
+                index
+                    .names
+                    .entry(ty)
+                    .or_insert_with(|| checked.types.name(ty).to_owned());
+            }
+        }
+        let mut checked = checked;
+        if let Some(index) = &mut self.index {
+            index.locals = checked.locals.take().unwrap_or_default();
+        }
         let tests = checked
             .functions
             .iter()
@@ -445,7 +544,7 @@ impl<'a> Graph<'a> {
                 package: id.into(),
             });
             let file = project.files.last().unwrap();
-            let cache = if id == self.entry {
+            let cache = if id == self.entry && project.index.is_none() {
                 None
             } else {
                 project.syntax_cache.as_mut()
@@ -540,6 +639,13 @@ fn project_groups<'a>(mut tokens: Vec<Token<'a>>, arena: &'a Bump) -> Result<Vec
             "}" => depth = depth.checked_sub(1).ok_or_else(|| syntax(t.span))?,
             "pub" => {
                 let next = tokens.get(i + 1).ok_or_else(|| syntax(t.span))?;
+                if depth == 1
+                    && next.text == "import"
+                    && tokens.get(i + 2).is_some_and(|t| t.text == "fn")
+                {
+                    tokens[i + 2].public = true;
+                    continue;
+                }
                 if depth == 0 && matches!(next.text, "fn" | "const") {
                     // Keep the ordinary declaration checks.
                 } else if !next.public
@@ -643,6 +749,14 @@ impl<'a> Access<'a> {
                             }
                         }
                     }
+                    Op::Native(_, Native::Defer(ref key, ..), _) => {
+                        if let Some((owner, name)) = key.rsplit_once('.')
+                            && foreign(owner)
+                            && !self.methods.contains(&format!("{owner}${name}"))
+                        {
+                            return Err(private(s, key));
+                        }
+                    }
                     Op::Call(_, id, _) => {
                         let method = &*checked.ir[id].name;
                         if let Some((owner, _)) = method.rsplit_once('$')
@@ -682,7 +796,15 @@ impl<'a> Graph<'a> {
         } = self.qualify(project, entry, prelude)?;
         stage::evaluate(&mut all, arena)?;
         let eof = Token::new("", Span::default());
-        let checked = expand::expand_groups(all, types, arena, eof, false, reserved)?;
+        let checked = expand::expand_groups(
+            all,
+            types,
+            arena,
+            eof,
+            false,
+            reserved,
+            project.index.is_some(),
+        )?;
         access.check(project, &checked)?;
         Ok(checked)
     }
@@ -904,7 +1026,12 @@ fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
             for (i, t) in g.iter().enumerate().skip(2) {
                 if t.text == "fn" && t.public {
                     let method = &g[i..];
-                    let end = expand::body_start(method).ok_or_else(|| syntax(t.span))?;
+                    let end = if g[i - 1].text == "import" {
+                        method.iter().position(|t| t.text == ";")
+                    } else {
+                        expand::body_start(method)
+                    }
+                    .ok_or_else(|| syntax(t.span))?;
                     method[..end].iter().try_for_each(check)?;
                 }
             }

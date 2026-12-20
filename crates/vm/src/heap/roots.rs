@@ -63,7 +63,7 @@ impl Heap<'_> {
         // Handle indices survive payload compaction. Non-heap values retain
         // their quota slot, but need no protection in a sweep window.
         let index = match v {
-            Value::Ref(h) if h.generation != 0 => h.index,
+            Value::Ref(h) if h.generation() != 0 => h.index(),
             _ => u32::MAX,
         };
         let at = self.roots.partition_point(|&(i, _)| i <= index);

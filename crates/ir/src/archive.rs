@@ -1,7 +1,6 @@
 //! Lossless cold IR for execution-only hosts. Common instructions need only
 //! logical registers for later reconstruction. Runtime payloads stay borrowed.
 use super::*;
-use bytecode::Stream;
 
 #[derive(Debug, Clone, Copy)]
 enum Recipe {
@@ -27,12 +26,16 @@ struct Record {
 const _: () = assert!(size_of::<Record>() == 16);
 
 #[derive(Debug)]
-pub(crate) struct Archive {
+struct Archive {
     records: Box<[Record]>,
     side: Box<[Op]>,
 }
 
-impl Stream {
+#[derive(Debug, Default)]
+pub struct Source {
+    archive: Option<Box<Archive>>,
+}
+impl Source {
     fn archive(&mut self, f: &mut Function) {
         // Keep the tiny scalar-return and host-forwarding patterns intact.
         let forward = (2..=6).contains(&f.code.len())
@@ -147,35 +150,57 @@ impl VerifiedModule {
     /// never needs to expand the packed IR. Asking for functions() caches a
     /// full copy for tools that inspect or translate the module.
     pub fn compact_ir(mut self) -> Self {
-        if self.5.is_none() {
-            for (f, s) in self.0.iter_mut().zip(&mut self.4) {
+        // An earlier consumer may have inspected the entire module.
+        self.clear_expansion();
+        if self.archives.is_empty() {
+            self.archives = (0..self.functions.len())
+                .map(|_| Source::default())
+                .collect();
+            for (f, s) in self.functions.iter_mut().zip(&mut self.archives) {
                 s.archive(f);
-                if s.archive.is_some() {
-                    self.5.get_or_insert_default();
-                }
+            }
+            if self.archives.iter().all(|s| s.archive.is_none()) {
+                self.archives = Box::default();
             }
         }
         self
     }
 
+    /// Drop a cached expansion without changing how the IR was stored.
+    pub fn clear_expansion(&mut self) {
+        self.expanded.take();
+    }
+
+    /// Direct access for interpreters. Packed functions retain their signature
+    /// but may have empty code. Use functions() for full instruction traversal.
+    #[doc(hidden)]
+    pub fn stored_functions(&self) -> &[Function] {
+        &self.functions
+    }
+    #[doc(hidden)]
+    #[inline]
+    pub fn source(&self, id: usize) -> &Source {
+        static UNPACKED: Source = Source { archive: None };
+        self.archives.get(id).unwrap_or(&UNPACKED)
+    }
     pub fn function_count(&self) -> usize {
-        self.0.len()
+        self.functions.len()
     }
 
     /// Name, parameter types and result without materializing the IR.
     pub fn signature(&self, id: usize) -> Option<(&str, &[Type], Type)> {
-        let f = self.0.get(id)?;
+        let f = self.functions.get(id)?;
         Some((&f.name, &f.regs[..f.params], f.result))
     }
 
     pub fn functions(&self) -> &[Function] {
-        let Some(cache) = &self.5 else {
-            return &self.0;
+        if self.archives.is_empty() {
+            return &self.functions;
         };
-        cache.get_or_init(|| {
-            self.0
+        self.expanded.get_or_init(|| {
+            self.functions
                 .iter()
-                .zip(&self.4)
+                .zip(&self.archives)
                 .map(|(f, s)| {
                     let code = if let Some(a) = &s.archive {
                         let mut side = a.side.iter().cloned();
@@ -197,15 +222,15 @@ impl VerifiedModule {
 
     /// Consume the verification proof, moving side payloads back into the IR.
     pub fn into_ir(mut self) -> (Registry, Box<[Function]>) {
-        if let Some(fs) = self.5.and_then(std::sync::OnceLock::into_inner) {
-            return (self.1, fs);
+        if let Some(fs) = self.expanded.into_inner() {
+            return (self.types, fs);
         }
-        for (f, s) in self.0.iter_mut().zip(&mut self.4) {
+        for (f, s) in self.functions.iter_mut().zip(&mut self.archives) {
             if let Some(a) = s.archive.take() {
                 let mut side = a.side.into_vec().into_iter();
                 f.code = a.records.iter().map(|r| r.restore(&mut side)).collect();
             }
         }
-        (self.1, self.0)
+        (self.types, self.functions)
     }
 }

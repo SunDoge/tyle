@@ -168,23 +168,32 @@ fn group_with<'a>(
                 {
                     return Err(attribute::misplaced(span));
                 }
-                if item.get(j).is_none_or(|token| token.text != "fn") {
+                let imported = concrete && item.get(j).is_some_and(|t| t.text == "import");
+                if imported && marker == Some(Attribute::Trailing) {
+                    return Err(attribute::misplaced(span));
+                }
+                if item
+                    .get(j + usize::from(imported))
+                    .is_none_or(|token| token.text != "fn")
+                {
                     return Err(syntax(span));
                 }
-                let terminator = if concrete { "{" } else { ";" };
-                let start = item[j..]
-                    .iter()
-                    .position(|token| token.text == terminator)
-                    .map(|at| at + j)
-                    .ok_or_else(|| syntax(span))?;
-                let last = if concrete {
+                let has_body = concrete && !imported;
+                let start = if has_body {
+                    body_start(&item[j..])
+                } else {
+                    item[j..].iter().position(|token| token.text == ";")
+                }
+                .map(|at| at + j)
+                .ok_or_else(|| syntax(span))?;
+                let last = if has_body {
                     end(&item, start, "{", "}")?
                 } else {
                     start
                 };
                 let mut method = item[j..=last].to_vec();
                 method[0].attribute = marker;
-                if concrete {
+                if has_body {
                     attribute::parameters(&mut method)?;
                 }
                 body.extend(method);
@@ -384,10 +393,8 @@ impl<'a> Expand<'a> {
             && !tuple
             && (function
                 || g.get(*i).is_none_or(|v| v.text != "<")
-                || (!matches!(
-                    t.text,
-                    "Map" | "Array" | "Vec" | "Cell" | "ptr" | "Type" | "Tuple"
-                ) && !self.templates.contains_key(t.text)))
+                || (!matches!(t.text, "Map" | "Array" | "Vec" | "Cell" | "Type" | "Tuple")
+                    && !self.templates.contains_key(t.text)))
         {
             return Ok(t);
         }
@@ -453,7 +460,7 @@ impl<'a> Expand<'a> {
             "Tuple" if args.len() >= 2 => self.containers.push((t.text, args)),
             "fn" => self.containers.push((t.text, args)),
             "Map" | "Array" if args.len() == 2 => self.containers.push((t.text, args)),
-            "Vec" | "Cell" | "ptr" if args.len() == 1 => self.containers.push((t.text, args)),
+            "Vec" | "Cell" if args.len() == 1 => self.containers.push((t.text, args)),
             "Type" if args.len() == 1 => {}
             _ => {
                 let (params, body) = self.templates.get(name).ok_or_else(|| bad(t.span))?;
@@ -543,6 +550,7 @@ pub(super) fn expand<'a>(
     mut types: Registry,
     arena: &'a Bump,
     extensions: Option<&extension::Compiler>,
+    indexed: bool,
 ) -> Result<Checked<'a>> {
     let eof = tokens.pop().unwrap();
     let tokens = explicit_results(tokens)?;
@@ -561,7 +569,7 @@ pub(super) fn expand<'a>(
         }
     }
     stage::evaluate(&mut all, arena)?;
-    expand_groups(all, types, arena, eof, false, reserved)
+    expand_groups(all, types, arena, eof, false, reserved, indexed)
 }
 pub(super) fn expand_groups<'a>(
     all: Vec<Tokens<'a>>,
@@ -570,8 +578,10 @@ pub(super) fn expand_groups<'a>(
     eof: Token<'a>,
     stage: bool,
     reserved: BTreeSet<String>,
+    indexed: bool,
 ) -> Result<Checked<'a>> {
     let generics = lower::generic::Generics {
+        locals: indexed.then(Default::default),
         lengths: stage::array_lengths(&all, arena)?,
         reserved,
         ..Default::default()
@@ -790,11 +800,12 @@ pub(super) fn expand_prepared<'a>(
         }
         state.checks.push((actual, bound.text, span));
     }
+    let concrete = template::concrete_inputs(&state.queue);
     for (&name, (vars, item)) in &state.templates {
         if item[0].text == "fn" {
-            generics
-                .signatures
-                .insert(name.into(), signature(vars, item, &state.aliases)?);
+            let sig = signature(vars, item, &state.aliases)?;
+            template::check(item, &sig, &generics.reserved, &concrete)?;
+            generics.signatures.insert(name.into(), sig);
         }
     }
     let mut types = types;
@@ -846,6 +857,9 @@ pub(super) fn expand_prepared<'a>(
             return Err(limit(eof.span));
         }
         functions.sort_by_key(|d| d.callback.is_some());
+        if let Some(map) = &mut generics.locals {
+            map.get_mut().clear();
+        }
         let result = lower::module(
             &functions, &constants, &mut types, stage, &generics, &mut work,
         );
@@ -855,6 +869,7 @@ pub(super) fn expand_prepared<'a>(
                 functions,
                 types,
                 ir: result?,
+                locals: generics.locals.map(std::cell::RefCell::into_inner),
             });
         };
         let span = request.span;
@@ -1079,8 +1094,6 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
             })
         } else if name.starts_with("Cell<") {
             Kind::Cell(resolve(args[0])?)
-        } else if name.starts_with("ptr<") {
-            Kind::Ptr(resolve(args[0])?)
         } else if args.len() == 1 {
             Kind::Array(resolve(args[0])?)
         } else {

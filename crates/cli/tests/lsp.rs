@@ -130,6 +130,7 @@ fn project_diagnostics_completion_and_definition_follow_unsaved_modules() {
             json!({"id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":completion+1}}}),
             json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":dependency,"version":1,"text":lib.replace("42", "false")}}}),
             json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":dependency,"version":2},"contentChanges":[{"text":lib}]}}),
+            json!({"id":"hover","method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":completion+1}}}),
             json!({"id":4,"method":"shutdown"}),
             json!({"method":"exit"}),
         ],
@@ -150,6 +151,7 @@ fn project_diagnostics_completion_and_definition_follow_unsaved_modules() {
             .is_empty()
     );
     assert_eq!(replies[5]["params"]["diagnostics"], json!([]));
+    assert_eq!(replies[6]["result"]["contents"]["value"], "fn value()->i64");
 }
 
 #[test]
@@ -203,4 +205,90 @@ impl Inputs {
         let reply = replies.iter().find(|reply| reply["id"] == i + 2).unwrap();
         assert_eq!(&reply["result"], expected, "{fragment}");
     }
+}
+
+#[test]
+fn local_types_shadowing_and_utf16_edits() {
+    let uri = "file:///local.tyl";
+    let line = r#"fn f(p:i64)->i64{let _="🙂";let x=p;if true {let x=false;let _=x;} x}"#;
+    let at = |s: &str| line[..line.find(s).unwrap()].encode_utf16().count();
+    let pos = |n: usize| json!({"line":0,"character":n});
+    let query = |id: u64, method: &str, n: usize| json!({"id":id,"method":format!("textDocument/{method}"),"params":{"textDocument":{"uri":uri},"position":pos(n)}});
+    let edit = |n: usize, len: usize, text: &str| json!({"range":{"start":pos(n),"end":pos(n+len)},"text":text});
+    let inner = at("x;}");
+    let outer = at("x}");
+    let replies = session(&[
+        json!({"id":1,"method":"initialize","params":{}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":line}}}),
+        query(2, "hover", inner),
+        query(3, "hover", outer),
+        query(4, "definition", inner),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[edit(at("🙂"),2,"s"),edit(at("false")-1,5,"42")]}}),
+        query(5, "hover", inner - 4),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":3},"contentChanges":[edit(0,0,"//"), edit(999,0,"bad")]}}),
+        query(6, "definition", outer - 4),
+        json!({"id":7,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ]);
+    let result = |id: u64| &replies.iter().find(|r| r["id"] == id).unwrap()["result"];
+    assert_eq!(result(1)["capabilities"]["textDocumentSync"]["change"], 2);
+    assert_eq!(result(2)["contents"]["value"], "x: bool");
+    assert_eq!(result(3)["contents"]["value"], "x: i64");
+    assert_eq!(result(4)["range"]["start"], pos(at("x=false")));
+    assert_eq!(result(5)["contents"]["value"], "x: i64");
+    assert_eq!(result(6)["range"]["start"], pos(at("x=p") - 1));
+}
+
+#[test]
+fn same_file_navigation_and_signature() {
+    let uri = "file:///nav.tyl";
+    let replies = session(&[
+        json!({"id":1,"method":"initialize","params":{}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":"fn twice(n:i64)->i64 {n+n}\nfn main()->i64{twice(2)}"}}}),
+        json!({"id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":17}}}),
+        json!({"id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":17}}}),
+        json!({"id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":17}}}),
+        json!({"id":5,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ]);
+    assert_eq!(
+        replies[2]["result"]["range"]["start"],
+        json!({"line":0,"character":3})
+    );
+    assert_eq!(
+        replies[3]["result"]["contents"]["value"],
+        "fn twice(n:i64)->i64"
+    );
+    assert_eq!(replies[4]["result"], json!([{"label":"twice"}]));
+}
+
+#[test]
+fn receiver_methods_include_sdk_docs_and_resolve_script_definitions() {
+    let uri = "file:///window.tyl";
+    let sdk = "opaque Window;impl Window{\n// Logical width\nimport fn width(self)->i64;} opaque Other;impl Other{import fn unrelated(self);}";
+    let src = "impl Window{fn area(self)->i64{self.width()}}\nfn ui(w:Window)->i64{w.area()}";
+    let query = |id, method: &str, line, character| json!({"id":id,"method":format!("textDocument/{method}"),"params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character}}});
+    let replies = session(&[
+        json!({"id":1,"method":"initialize","params":{"initializationOptions":{"preludes":{"window.tyl":sdk}}}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":src}}}),
+        query(2, "definition", 1, 25),
+        query(3, "hover", 0, 38),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":src.replace("w.area()","w.")}]}}),
+        query(4, "completion", 1, 23),
+        json!({"id":5,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ]);
+    assert_eq!(
+        replies[2]["result"]["range"]["start"],
+        json!({"line":0,"character":15}),
+        "{replies:?}"
+    );
+    assert_eq!(
+        replies[3]["result"]["contents"]["value"],
+        "import fn width(self)->i64\nLogical width"
+    );
+    assert_eq!(
+        replies[5]["result"],
+        json!([{"label":"area","kind":2},{"label":"width","kind":2}])
+    );
 }

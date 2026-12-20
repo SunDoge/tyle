@@ -9,8 +9,8 @@ fn full_width_numbers() {
         br#"
     fn id(x:i64)->i64{return x;}
     fn next(x:i64)->i64{return x+1;}
-    fn map_roundtrip(x:i64)->i64{return Map<i64,i64>().put(x,x).get(x);}
-    fn array_roundtrip(x:f64)->f64{return Vec<f64>().push(x).get(0);}
+    fn map_roundtrip(x:i64)->i64{return Map<i64,i64>().put(x,x)[x];}
+    fn array_roundtrip(x:f64)->f64{return Vec<f64>().push(x)[0];}
     fn rounded(x:i64)->f64{return f64(x);}
     fn nan()->f64{return 0.0/0.0;}
     fn real(x:f64)->f64{return x;}

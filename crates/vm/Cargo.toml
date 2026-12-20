@@ -10,6 +10,7 @@ description = "Verified register interpreter for Tyle"
 workspace = true
 
 [dependencies]
+tyle-ir.workspace = true
 snafu.workspace = true
 arrayvec = "0.7.6"
 stack-allocator = "0.3.0"

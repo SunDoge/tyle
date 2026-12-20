@@ -509,3 +509,105 @@ fn inferred_structs_and_parameter_defaults_cross_packages() {
         Ok(Value::I64(42))
     );
 }
+
+#[test]
+fn indexed_project_reuses_unchanged_siblings_but_rechecks_bindings() {
+    let mut p = Project::with_syntax_cache();
+    p.enable_index();
+    let src = "fn entry(){let n=value();let _=n;}";
+    for (ty, literal, hits) in [("i64", "1", 0), ("bool", "true", 1), ("bool", "true", 2)] {
+        let mut files = Files::default();
+        files.add("local", "a", &format!("fn value()->{ty}{{{literal}}}"));
+        files.add("local", "b", src);
+        p.compile("local", &mut files, false).unwrap();
+        assert_eq!(p.syntax_cache_hits(), hits);
+        let (decl, name) = p
+            .local_at(Some("local/b.tyl"), src.rfind('n').unwrap())
+            .unwrap();
+        assert_eq!(name, ty);
+        assert_eq!(decl.start, src.find("n=").unwrap());
+    }
+}
+
+#[test]
+fn incremental_tokens_match_fresh_compilation_after_errors_and_interpolation() {
+    let mut project = Project::with_syntax_cache();
+    let prefix = r#"fn label(n:usize)->str { "n=${n} ; }" } // comment
+"#;
+    for (i, tail) in [
+        "fn f()->i64{1}",
+        "fn f()->i64{let x=2;@}",
+        "fn f()->i64{let x=2;x}",
+        "fn f()->i64{let x=2;false}",
+        "fn f()->i64{3}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let src = format!("{prefix}{tail}");
+        let actual = project.compile_file(src.as_bytes(), false);
+        assert_eq!(project.reused_tokens() > 0, i > 0);
+        match (actual, tyle_compiler::compile(src.as_bytes())) {
+            (Ok(a), Ok(b)) => assert_eq!(
+                format!("{:?}", a.functions()),
+                format!("{:?}", b.functions())
+            ),
+            (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
+            _ => panic!("incremental mismatch"),
+        }
+    }
+    project.set_target(tyle_compiler::Target {
+        pointer: tyle_compiler::Width::W32,
+    });
+    let m = project.compile_file(prefix.as_bytes(), false).unwrap();
+    assert_eq!(m.functions()[0].regs[0], Type::U32);
+    assert_eq!(project.reused_tokens(), 0);
+}
+
+#[test]
+fn imported_methods_obey_package_visibility_even_when_deferred() {
+    for call in ["w.close();", "defer w.close();"] {
+        for visibility in ["pub ", ""] {
+            let mut files = Files::default();
+            files.add(
+                "local",
+                "main",
+                &format!(r#"import "local/ui";fn f(w:ui::Window){{{call}}}"#),
+            );
+            files.add(
+                "local/ui",
+                "lib",
+                &format!("pub opaque Window;impl Window{{{visibility}import fn close(self);}}"),
+            );
+            let result = Project::default().compile("local", &mut files, false);
+            if visibility.is_empty() {
+                assert_eq!(result.unwrap_err().code, "E251");
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn receiver_index_filters_foreign_methods_and_preserves_source_locations() {
+    let mut files = Files::default();
+    let source = r#"import "local/ui";fn f(w:ui::Window){w.close();}"#;
+    files.add("local", "main", source);
+    files.add(
+        "local/ui",
+        "lib",
+        "pub opaque Window;impl Window{pub import fn close(self);import fn private(self);}",
+    );
+    let mut project = Project::default();
+    project.enable_index();
+    project.compile("local", &mut files, false).unwrap();
+    let methods = project
+        .receiver_methods(Some("local/main.tyl"), source.find("w.close").unwrap())
+        .unwrap();
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0].0, "close");
+    let (file, bytes, span) = project.locate(methods[0].1).unwrap();
+    assert_eq!(file, "local/ui/lib.tyl");
+    assert_eq!(&bytes[span.start..span.end], b"close");
+}

@@ -164,6 +164,43 @@ impl State {
 }
 
 impl<'a> Builder<'a> {
+    // A named function already has a verified body. Use it as a capture-free
+    // dispatch site so call-graph effects and fuel follow ordinary closures.
+    pub(super) fn function_value(&mut self, id: usize, f: &Decl, ty: Type, s: Span) -> Result<Reg> {
+        let Some(Kind::Closure { inputs, result, .. }) = self.types.descriptor(ty).map(|d| &d.kind)
+        else {
+            return Err(mismatch(s));
+        };
+        if self.stage
+            || f.callback.is_some()
+            || f.mutable_receiver
+            || *result != f.result.ty
+            || !inputs
+                .iter()
+                .copied()
+                .eq(f.params.iter().map(|(_, a)| a.ty))
+            || f.params.iter().any(|(_, a)| a.exact.is_some())
+        {
+            return Err(mismatch(s));
+        }
+        let dispatch = self.closures.dispatcher(ty, s)?;
+        let tag = dispatch
+            .sites
+            .iter()
+            .position(|site| site.body == id)
+            .unwrap_or_else(|| {
+                let tag = dispatch.sites.len();
+                dispatch.sites.push(Site {
+                    body: id,
+                    captures: vec![],
+                    span: s,
+                });
+                tag
+            });
+        let r = self.reg(ty, s)?;
+        self.emit(Op::Native(r, Native::Close(ty, tag), Box::new([])), s);
+        Ok(r)
+    }
     pub(super) fn close(
         &mut self,
         expr: &ClosureExpr<'a>,

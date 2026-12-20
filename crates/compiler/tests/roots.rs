@@ -3,8 +3,8 @@ use tyle_compiler::compile;
 use tyle_vm::*;
 #[test]
 fn registered_objects_release_after_last_guard_and_cannot_revive() {
-    let m = compile(b"opaque Widget; fn hold(x:ptr<Widget>)->ptr<Widget>{x}").unwrap();
-    let ptr = HostPtr::<String>::bind(m.registry(), "ptr<Widget>").unwrap();
+    let m = compile(b"opaque Widget; fn hold(x:Widget)->Widget{x}").unwrap();
+    let ptr = HostPtr::<String>::bind(m.registry(), "Widget").unwrap();
     let mut slots = [Slot::default(); 8];
     let mut frames = [Frame::default(); 4];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
@@ -83,7 +83,7 @@ fn incremental_steps_preserve_suspended_frames_and_heap_views() {
         fn churn(){
             for i in 0..2000 {
                 let words = "alpha123,beta1234".split(",");
-                let _ = words.get(0) + words.get(1);
+                let _ = words[0] + words[1];
                 let _ = json::decode(Vec<Vec<str>>, "[[\"some text\",\"more text\"],[]]");
             }
         }
@@ -92,7 +92,7 @@ fn incremental_steps_preserve_suspended_frames_and_heap_views() {
             let items = Vec<bytes>(view);
             task churn();
             let extra = wait();
-            str.from_utf8(items.get(0)).unwrap_or("bad") + extra
+            str.from_utf8(items[0]).unwrap_or("bad") + extra
         }
     "#,
     )
@@ -203,7 +203,7 @@ fn immutable_map_hints_are_checked_after_updates_and_gc() {
         let mut sum=0;
         for j in 0..300 {
             let _="churn ${j}";
-            sum=sum+a.get(42)+b.get(42)+a.get(73);
+            sum=sum+a[42]+b[42]+a[73];
         }
         sum
     }"#,

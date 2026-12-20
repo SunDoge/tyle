@@ -364,3 +364,24 @@ fn large_numeric_buffers_need_no_edge_tracing() {
     assert_eq!(rt.heap.values(a), Err(Trap::InvalidHandle));
     assert!(!rt.heap.compaction_pending());
 }
+
+#[test]
+fn a_large_retained_set_cannot_force_a_maximal_sweep_on_every_small_burst() {
+    let mut rt = Runtime::default();
+    let roots: Vec<_> = (0..1024).map(|_| rt.heap.text("keep").unwrap()).collect();
+    assert!(rt.collect_if_needed(&roots));
+    assert_eq!(rt.heap.live(), 1024);
+
+    // The first scan reclaimed nothing. Only one burst of that historical
+    // debt may be added to the usual three bursts of work.
+    for _ in 0..63 {
+        rt.heap.text("discard").unwrap();
+    }
+    assert!(!rt.collect_if_needed(&[]));
+    rt.heap.text("discard").unwrap();
+    assert!(rt.collect_if_needed(&[]));
+    assert_eq!(rt.heap.incremental_steps(), 2);
+    assert_eq!(rt.heap.live(), 1024 + 64 - 4 * 64);
+    rt.collect(&[]);
+    assert_eq!(rt.heap.live(), 0);
+}

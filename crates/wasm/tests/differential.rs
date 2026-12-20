@@ -5,12 +5,14 @@ use tyle_wasm::Program;
 fn parity() {
     for src in [
         include_str!("../../../examples/sum.tyl"),
+        "struct S{} impl S{fn a(self){}}fn main()->bool{type_info(S).methods.len()>2}",
+        "fn main()->bool{let a=Vec<i64>(1,2);a.content_eq(Vec<i64>(1,2)) && a.get(2).is_none()}",
         "struct Pair{x:i64,y:i64} fn main()->i64{let p=Pair{x:1,y:2};let x=40;let q=Pair{x,..p};q.x+q.y}",
         include_str!("../../../examples/branches.tyl"),
         "fn main()->i64{let x=if true {42}else{1/0};x}",
         "fn f(a:i64,b:i64)->i64{a*10+b} fn main()->i64{f(b:2,a:4)}",
         r#"#[pure] fn valid(x:i64)->bool{0<x} struct S{#[json(default=1,validate=valid)] x:i64} fn main()->bool{json::decode(Vec<S>,"[{},{}]").is_ok()}"#,
-        r#"fn main()->bool{let x=Vec<i64>(3,1).sort();"${x.get(0):02x}"=="01"}"#,
+        r#"fn main()->bool{let x=Vec<i64>(3,1).sort();"${x[0]:02x}"=="01"}"#,
         include_str!("../../../examples/numbers.tyl"),
         include_str!("../../../examples/pure.tyl"),
         include_str!("../../../examples/iterators.tyl"),
@@ -314,5 +316,69 @@ fn deferred_callbacks_and_fuel_boundaries() {
             std::mem::take(&mut *b.lock().unwrap()),
             "fuel {fuel}"
         );
+    }
+}
+
+#[test]
+fn fused_arithmetic_and_map_reads_match_wasm_at_every_fuel_boundary() {
+    use Value::{F64 as F, I64 as I};
+    for (src, args) in [
+        (
+            "fn run(n:i64,x:i64,y:i64)->i64{(x+n)*3-x*2+y}",
+            [I(1), I(i64::MAX / 2), I(42)],
+        ),
+        (
+            "fn run(n:i64,x:i64,y:i64)->i64{let c=Cell<i64>(x);c.set(n+y);(c.get()+x)*3-y*2}",
+            [I(7), I(2), I(11)],
+        ),
+        (
+            "struct P{x:i64,y:i64} fn run(n:i64,x:i64,y:i64)->i64{let c=Cell<P>(P{x:x,y:y});c.set(P{x:y,y:n});let p=c.get();p.x+p.y}",
+            [I(7), I(2), I(11)],
+        ),
+        (
+            include_str!("../../../experiments/jit/workloads/affine.tyl"),
+            [I(9), F(-0.25), F(1.125)],
+        ),
+        (
+            include_str!("../../../experiments/jit/workloads/branch.tyl"),
+            [I(13), I(13), I(127)],
+        ),
+        (
+            include_str!("../../../experiments/jit/workloads/branch.tyl"),
+            [I(7), I(i64::MAX / 4), I(i64::MAX)],
+        ),
+        (
+            include_str!("../../../experiments/jit/workloads/mixed.tyl"),
+            [I(9), I(-42), I(127)],
+        ),
+        (
+            include_str!("../../../experiments/jit/workloads/calls.tyl"),
+            [I(7), I(i64::MAX - 4), I(1)],
+        ),
+        (
+            "fn run(n:i64,x:i64,y:i64)->i64{let d=Map<i64,i64>().put(x,y);let mut a=0;let mut i=0;while i<n{a=a+d[i&x];i=i+1;}a}",
+            [I(4), I(0), I(42)],
+        ),
+        (
+            "fn run(n:i64,x:i64,y:i64)->i64{Map<i64,i64>().put(x,y)[n]}",
+            [I(1), I(0), I(42)],
+        ),
+    ] {
+        let m = compile(src.as_bytes()).unwrap().compact_ir();
+        let n = m.slots_for_depth(2).unwrap();
+        let p = Program::compile(&m, n, 2).unwrap();
+        let mut wasm = p.instantiate(Runtime::default()).unwrap();
+        let mut slots = vec![Slot::default(); n];
+        let mut frames = [Frame::default(); 2];
+        let mut vm = Vm::new(&m, &mut slots, &mut frames);
+        for fuel in 0..220 {
+            assert_eq!(
+                vm.call("run", &args, fuel),
+                wasm.call("run", &args, fuel),
+                "{src} fuel={fuel}"
+            );
+            vm.runtime.collect(&[]);
+            wasm.runtime().collect(&[]);
+        }
     }
 }

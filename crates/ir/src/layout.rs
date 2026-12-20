@@ -32,7 +32,6 @@ pub enum Kind {
     Array(Type),
     Map(Type, Type),
     Opaque,
-    Ptr(Type),
     Closure {
         inputs: Vec<Type>,
         result: Type,
@@ -91,11 +90,26 @@ pub struct JsonField {
     pub validate: Option<String>,
     pub span: Span,
 }
+/// Descriptive metadata only. A method grants no authority to invoke an import.
+#[derive(Debug)]
+pub struct MethodInfo {
+    pub name: String,
+    pub signature: String,
+    pub imported: bool,
+    pub no_suspend: bool,
+    pub public: bool,
+    pub span: Span,
+}
 #[derive(Debug)]
 pub struct Registry {
+    methods: std::collections::BTreeMap<
+        Type,
+        std::collections::BTreeMap<String, std::sync::Arc<MethodInfo>>,
+    >,
+
     validators: std::collections::BTreeMap<Type, (String, Span)>,
     json: std::collections::BTreeMap<(Type, usize), JsonField>,
-    pub(crate) owner: u32,
+    owner: u32,
     types: Vec<Descriptor>,
     exports: std::collections::BTreeSet<String>,
     module: String,
@@ -107,6 +121,9 @@ impl Default for Registry {
     }
 }
 impl Registry {
+    pub fn identity(&self) -> u32 {
+        self.owner
+    }
     pub fn new(module: &str, version: u32) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let owner = NEXT
@@ -115,6 +132,7 @@ impl Registry {
         Self {
             owner,
             types: vec![],
+            methods: Default::default(),
             validators: Default::default(),
             json: Default::default(),
             exports: Default::default(),
@@ -188,7 +206,7 @@ impl Registry {
     pub fn name(&self, t: Type) -> &str {
         self.descriptor(t).map_or_else(|| t.name(), |d| &d.name)
     }
-    pub(crate) fn record_name(&self, t: Type) -> Result<arrayvec::ArrayString<832>, Trap> {
+    pub fn record_name(&self, t: Type) -> Result<arrayvec::ArrayString<832>, Trap> {
         use std::fmt::Write;
         let mut name = arrayvec::ArrayString::new();
         if let Some(d) = self.descriptor(t) {
@@ -250,10 +268,15 @@ impl Registry {
     pub fn valid(&self, ty: Type) -> bool {
         !matches!(ty, Type::Named(_)) || self.descriptor(ty).is_some()
     }
+    /// Scalar equality never exposes an allocation choice for a container or closure.
+    pub fn scalar_equality(&self, t: Type) -> bool {
+        !matches!(t, Type::Named(_))
+            || matches!(self.descriptor(t).map(|d| &d.kind), Some(Kind::Opaque))
+    }
     pub fn inline(&self, ty: Type) -> bool {
         self.descriptor(ty).is_some_and(Descriptor::inline)
     }
-    pub(crate) fn references(&self, ty: Type) -> bool {
+    pub fn references(&self, ty: Type) -> bool {
         match ty {
             Type::Str | Type::Bytes | Type::Atom => true,
             Type::Named(_) => self.descriptor(ty).is_some_and(|d| d.references),
@@ -293,6 +316,51 @@ impl Registry {
             .iter()
             .try_fold(1usize, |a, (_, t)| a.checked_add(self.width(*t)))?;
         Some((offset, field))
+    }
+    pub fn methods(&self, t: Type) -> impl Iterator<Item = &MethodInfo> {
+        self.methods
+            .get(&t)
+            .into_iter()
+            .flat_map(|items| items.values().map(AsRef::as_ref))
+    }
+    pub fn add_method(&mut self, t: Type, info: MethodInfo) -> Result<(), &'static str> {
+        if self.descriptor(t).is_none()
+            || info.name.is_empty()
+            || info.name.len() > 256
+            || info.signature.len() > MAX_CODE
+        {
+            return Err("invalid method metadata");
+        }
+        let methods = self.methods.entry(t).or_default();
+        if methods
+            .insert(info.name.clone(), std::sync::Arc::new(info))
+            .is_some()
+        {
+            return Err("duplicate method");
+        }
+        Ok(())
+    }
+    pub fn inherit_method(
+        &mut self,
+        receiver: Type,
+        parent: Type,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        let info = self
+            .methods
+            .get(&parent)
+            .and_then(|m| m.get(name))
+            .ok_or("unknown parent method")?
+            .clone();
+        if !self.valid(receiver) {
+            return Err("invalid method owner");
+        }
+        self.methods
+            .entry(receiver)
+            .or_default()
+            .entry(name.to_owned())
+            .or_insert(info);
+        Ok(())
     }
     pub fn set_validator(&mut self, t: Type, name: String, s: Span) {
         self.validators.insert(t, (name, s));
@@ -350,6 +418,20 @@ impl Registry {
     pub fn validate(&mut self) -> Result<(), &'static str> {
         use std::collections::BTreeSet;
         self.validate_json()?;
+        let mut metadata = 4usize << 20;
+        for (&ty, methods) in &self.methods {
+            if !matches!(
+                self.descriptor(ty).map(|d| &d.kind),
+                Some(Kind::Opaque | Kind::Struct(_) | Kind::Enum(_) | Kind::Interface(_))
+            ) {
+                return Err("invalid method owner");
+            }
+            for m in methods.values() {
+                metadata = metadata
+                    .checked_sub(m.signature.len() + m.name.len() + 64)
+                    .ok_or("method metadata limit")?;
+            }
+        }
         let mut count = 0;
         for d in &self.types {
             if d.width == 0 {
@@ -374,7 +456,7 @@ impl Registry {
                             || self.name(*ty) != v.name
                             || !matches!(
                                 self.descriptor(*ty).map(|d| &d.kind),
-                                Some(Kind::Struct(_) | Kind::Enum(_))
+                                Some(Kind::Struct(_) | Kind::Enum(_) | Kind::Opaque)
                             )
                         {
                             return Err("invalid interface receiver");
@@ -404,7 +486,6 @@ impl Registry {
                         }
                     }
                 }
-                Kind::Ptr(t) if !self.valid(t) => return Err("invalid pointer target"),
                 Kind::Cell(t) | Kind::Array(t) if !self.valid(t) => {
                     return Err("invalid element type");
                 }
@@ -482,12 +563,6 @@ impl Registry {
         }
     }
 }
-#[derive(Debug)]
-pub(crate) struct Layout {
-    pub roots: crate::liveness::RootMap,
-    pub offsets: Box<[usize]>,
-    pub size: usize,
-}
 impl Registry {
     /// Reflect declarations in registry order. The IDs retain their module identity.
     pub fn declarations(&self) -> impl Iterator<Item = Type> + '_ {
@@ -515,13 +590,13 @@ impl Registry {
         Type::U64,
         Type::F32,
     ];
-    pub(crate) fn encode_type(t: Type) -> u16 {
+    pub fn encode_type(t: Type) -> u16 {
         match t {
             Type::Named(id) => Self::BUILTINS.len() as u16 + id.index as u16,
             _ => Self::BUILTINS.iter().position(|x| *x == t).unwrap() as u16,
         }
     }
-    pub(crate) fn decode_type(&self, raw: u64) -> Option<Type> {
+    pub fn decode_type(&self, raw: u64) -> Option<Type> {
         let n = usize::try_from(raw).ok()?;
         if let Some(&t) = Self::BUILTINS.get(n) {
             return Some(t);

@@ -1,0 +1,226 @@
+//! A lazy chained index for the most recently queried immutable map.
+//! Store entry numbers, never payload addresses or roots. Compaction preserves
+//! the entry order. A generation check precedes every use, including hits.
+use super::*;
+
+const INLINE: usize = 512;
+pub(super) struct Index<'a> {
+    candidate: u64,
+    indexed: u64,
+    small: [u16; INLINE],
+    large: Pool<'a, u16>,
+}
+impl<'a> Index<'a> {
+    pub(super) fn new(alloc: HostAllocator<'a>) -> Self {
+        Self {
+            candidate: 0,
+            indexed: 0,
+            small: [0; INLINE],
+            large: Vec::new_in(alloc),
+        }
+    }
+    pub(super) fn reserved(&self) -> usize {
+        self.large.capacity() * size_of::<u16>()
+    }
+    fn table(&mut self, size: usize) -> &mut [u16] {
+        if size <= INLINE {
+            &mut self.small[..size]
+        } else {
+            &mut self.large[..size]
+        }
+    }
+}
+
+impl Heap<'_> {
+    // Bound work even for very long text keys. Equality resolves all hash
+    // collisions, including equal text held by distinct string handles.
+    #[inline]
+    fn bucket(&self, key: Value, n: usize) -> Result<usize, Trap> {
+        let bits = match key {
+            Value::Ref(_) if matches!(key.ty(), Type::Str | Type::Bytes) => {
+                let bytes = self.as_bytes(key)?;
+                let mut sample = [0; 8];
+                let half = 4.min(bytes.len());
+                sample[..half].copy_from_slice(&bytes[..half]);
+                sample[4..4 + half].copy_from_slice(&bytes[bytes.len() - half..]);
+                u64::from_le_bytes(sample) ^ bytes.len() as u64
+            }
+            Value::Ref(h) => h.bits(),
+            Value::Bool(b) => b as u64,
+            _ => key.number_bits().ok_or(Trap::SignatureMismatch)?,
+        };
+        let hash = bits.wrapping_mul(0x9e3779b97f4a7c15);
+        Ok((((hash >> 32) * n as u64) >> 32) as usize)
+    }
+    #[cold]
+    fn build_index(&mut self, id: u64, range: Range<usize>) -> Result<bool, Trap> {
+        // A sequence of put operations sees each version only once.
+        if self.map_index.candidate != id {
+            self.map_index.candidate = id;
+            return Ok(false);
+        }
+        let size = range.len();
+        let n = size / 2;
+        if size > INLINE {
+            let extra = size.saturating_sub(self.map_index.large.capacity()) * size_of::<u16>();
+            if matches!(self.limits.storage, Storage::Fixed)
+                || self.room(extra).is_err()
+                || reserve(&mut self.map_index.large, size, &mut self.profile).is_err()
+            {
+                return Ok(false);
+            }
+            self.map_index.large.resize(size, 0);
+        }
+        self.map_index.indexed = 0;
+        self.map_index.table(size)[..n].fill(0);
+        // One-based links leave zero as the sentinel. Reverse insertion
+        // preserves the first match even for host-provided duplicate keys.
+        for i in (0..n).rev() {
+            let bucket = self.bucket(self.values[range.start + 2 * i], n)?;
+            let table = self.map_index.table(size);
+            table[n + i] = table[bucket];
+            table[bucket] = (i + 1) as u16;
+        }
+        self.map_index.indexed = id;
+        Ok(true)
+    }
+    pub(crate) fn map_find(&mut self, map: Value, key: Value) -> Result<Option<usize>, Trap> {
+        let Value::Ref(handle) = map else {
+            return Err(Trap::InvalidHandle);
+        };
+        let Stored::Values(range) = self.stored(map)? else {
+            return Err(Trap::InvalidHandle);
+        };
+        self.find_in_range(handle.bits(), range.clone(), key)
+    }
+
+    // The VM supplies an already-typed live frame slot. Resolve the handle
+    // once and charge the same payload cost as the generic native operation.
+    #[inline]
+    pub(crate) fn get_i64_key(&mut self, id: u64, key: i64, fuel: &mut u64) -> Result<Value, Trap> {
+        let cell = self
+            .cells
+            .get(id as u32 as usize)
+            .filter(|c| c.generation == (id >> 32) as u32)
+            .ok_or(Trap::InvalidHandle)?;
+        let Some(Stored::Values(range)) = &cell.data else {
+            return Err(Trap::InvalidHandle);
+        };
+        let range = range.clone();
+        *fuel = fuel
+            .checked_sub(1 + range.len() as u64)
+            .ok_or(Trap::OutOfFuel)?;
+        let start = range.start;
+        let pos = self
+            .find_in_range(id, range, Value::I64(key))?
+            .ok_or(Trap::Bounds)?;
+        Ok(self.values[start + pos + 1])
+    }
+
+    #[inline]
+    fn find_in_range(
+        &mut self,
+        id: u64,
+        range: Range<usize>,
+        key: Value,
+    ) -> Result<Option<usize>, Trap> {
+        let size = range.len();
+        if !size.is_multiple_of(2) {
+            return Err(Trap::InvalidHandle);
+        }
+        if !(32..=2 * u16::MAX as usize).contains(&size)
+            || (self.map_index.indexed != id && !self.build_index(id, range.clone())?)
+        {
+            return crate::native::find(self, &self.values[range], key);
+        }
+        let n = size / 2;
+        let bucket = self.bucket(key, n)?;
+        let mut entry = self.map_index.table(size)[bucket];
+        while entry != 0 {
+            let pos = usize::from(entry - 1);
+            let candidate = self.values[range.start + 2 * pos];
+            let equal = match (candidate, key) {
+                (Value::I64(x), Value::I64(y)) => x == y,
+                _ => self.equal(candidate, key)?,
+            };
+            if equal {
+                return Ok(Some(2 * pos));
+            }
+            entry = self.map_index.table(size)[n + pos];
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn map_type(key: Type) -> Type {
+        let mut registry = Registry::default();
+        let ty = registry.declare("TestMap").unwrap();
+        registry.define(ty, Kind::Map(key, Type::I64)).unwrap();
+        ty
+    }
+
+    #[test]
+    fn index_tracks_the_version_across_compaction_and_reuse() {
+        let ty = map_type(Type::I64);
+        for storage in [Storage::Fixed, Storage::Pages(64)] {
+            let mut heap = Heap::new(Limits {
+                storage,
+                ..Limits::default()
+            });
+            for n in [15, 16, 128, 256, 257, 1024, 32] {
+                let data: Vec<_> = (0..n)
+                    .flat_map(|k| [Value::I64(-k), Value::I64(k)])
+                    .collect();
+                let _dead = heap.insert_values(ty, &data).unwrap();
+                let map = heap.insert_values(ty, &data).unwrap();
+                let Value::Ref(h) = map else { unreachable!() };
+                for _ in 0..2 {
+                    for k in [0, n - 1, n / 2] {
+                        let mut fuel = n as u64 * 2 + 1;
+                        assert_eq!(heap.get_i64_key(h.bits(), -k, &mut fuel), Ok(Value::I64(k)));
+                        assert_eq!(fuel, 0);
+                    }
+                    let mut fuel = n as u64 * 2;
+                    assert_eq!(
+                        heap.get_i64_key(h.bits(), 1, &mut fuel),
+                        Err(Trap::OutOfFuel)
+                    );
+                    assert_eq!(heap.map_find(map, Value::I64(1)), Ok(None));
+                    heap.collect([map].into_iter(), false);
+                }
+                assert_eq!(
+                    heap.map_index.indexed == h.bits(),
+                    n >= 16 && (n <= 256 || matches!(storage, Storage::Pages(_)))
+                );
+                heap.collect(std::iter::empty(), false);
+                assert_eq!(
+                    heap.get_i64_key(h.bits(), 0, &mut 9999),
+                    Err(Trap::InvalidHandle)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn distinct_string_handles_and_hash_collisions_use_content() {
+        let ty = map_type(Type::Str);
+        let mut heap = Heap::default();
+        let mut data = vec![];
+        for k in 0..64 {
+            data.extend([
+                heap.text(&format!("same{k:02}tail")).unwrap(),
+                Value::I64(k),
+            ]);
+        }
+        let map = heap.insert_values(ty, &data).unwrap();
+        for k in (0..64).rev() {
+            let key = heap.text(&format!("same{k:02}tail")).unwrap();
+            assert_eq!(heap.map_find(map, key), Ok(Some(k * 2)));
+        }
+        let absent = heap.text("sameXXtail").unwrap();
+        assert_eq!(heap.map_find(map, absent), Ok(None));
+    }
+}

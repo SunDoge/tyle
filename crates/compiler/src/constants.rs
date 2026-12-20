@@ -103,7 +103,15 @@ fn charge(bytes: &mut usize, len: usize, span: Span) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn fold(module: VerifiedModule) -> Result<VerifiedModule> {
+pub(super) fn fold(module: VerifiedIr) -> Result<VerifiedIr> {
+    if !module
+        .functions()
+        .iter()
+        .any(|f| f.name.starts_with("$const"))
+    {
+        return Ok(module);
+    }
+    let module = VerifiedModule::from_ir(module);
     let mut bytes = MAX_BYTES;
     let mut replacements = vec![];
     for (id, f) in module.functions().iter().enumerate() {
@@ -134,9 +142,6 @@ pub(super) fn fold(module: VerifiedModule) -> Result<VerifiedModule> {
             span,
         });
         replacements.push((id, snapshot.regs, snapshot.code));
-    }
-    if replacements.is_empty() {
-        return Ok(module);
     }
     let (types, mut ir) = module.into_ir();
     let mut literals = std::collections::BTreeMap::new();

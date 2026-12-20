@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 type Signatures<'a> = BTreeMap<&'a str, (usize, &'a Decl<'a>)>;
 #[derive(Clone, Copy)]
 struct Binding {
+    declaration: Span,
     handle: Option<Annotation>,
     reg: Reg,
     mutable: bool,
@@ -42,6 +43,7 @@ struct Builder<'a> {
     uses_blocks: bool,
     inline_result: Option<Reg>,
     receiver_pair: Option<Reg>,
+    pending_receivers: Vec<(Reg, Span)>,
     defers: Vec<Cleanup>,
     loops: Vec<LoopEdges<'a>>,
     tries: Vec<try_block::Boundary>,
@@ -60,6 +62,12 @@ struct Builder<'a> {
     known: Vec<Option<Type>>,
     regs: Vec<Type>,
     code: Vec<Instruction>,
+}
+fn import_name(name: &str) -> String {
+    match name.rsplit_once('$') {
+        Some((owner, method)) => format!("{owner}.{method}"),
+        None => name.to_owned(),
+    }
 }
 fn duplicate(t: Token) -> Diagnostic {
     diag("E200", "duplicate declaration", t.span)
@@ -189,11 +197,9 @@ pub fn module(
             } else {
                 Native::Host
             };
-            let native = constructor(
-                f.name.text.into(),
-                b.regs[..f.params.len()].into(),
-                f.result.ty,
-            );
+            // Keep the internal method symbol private to the compiler.
+            let import = import_name(f.name.text);
+            let native = constructor(import, b.regs[..f.params.len()].into(), f.result.ty);
             let r = b.native(native, args, f.name.span)?;
             if let Some(expected) = f.result.exact {
                 b.native(Native::Narrow(expected), vec![r], f.name.span)?;
@@ -256,6 +262,7 @@ impl<'a> Builder<'a> {
             uses_blocks: true,
             inline_result: None,
             receiver_pair: None,
+            pending_receivers: vec![],
             defers: vec![],
             loops: vec![],
             tries: vec![],
@@ -379,6 +386,7 @@ impl<'a> Builder<'a> {
             .insert(
                 t.text,
                 Binding {
+                    declaration: t.span,
                     handle: None,
                     reg,
                     mutable,
@@ -389,7 +397,24 @@ impl<'a> Builder<'a> {
         {
             return Err(duplicate(t));
         }
+        self.record_local(t.span, t.span, reg);
         Ok(())
+    }
+    // One source position can have several generic instantiations. Do not
+    // advertise a concrete type when they disagree.
+    fn record_local(&self, usage: Span, declaration: Span, reg: Reg) {
+        if let Some(locals) = &self.generics.locals {
+            let value = Some((declaration, self.regs[reg]));
+            locals
+                .borrow_mut()
+                .entry(usage.start)
+                .and_modify(|old| {
+                    if *old != value {
+                        *old = None
+                    }
+                })
+                .or_insert(value);
+        }
     }
     fn lookup(&self, name: &str) -> Option<Binding> {
         self.scopes.iter().rev().find_map(|s| s.get(name).copied())
@@ -604,6 +629,12 @@ impl<'a> Builder<'a> {
             }
             Match(subject, arms) => return self.match_expr(subject, arms, expected, s),
             Name(n) => {
+                if let Some(hint) = expected
+                    && let Some(&(id, f)) = self.signatures.get(n)
+                    && self.lookup(n).is_none()
+                {
+                    return self.function_value(id, f, hint.ty, s);
+                }
                 if self.lookup(n).is_none()
                     && let Some(&value) = self
                         .initializer
@@ -624,6 +655,7 @@ impl<'a> Builder<'a> {
                         unknown(n, s)
                     }
                 })?;
+                self.record_local(s, binding.declaration, binding.reg);
                 if binding.handle.is_some() {
                     return Err(diag("E259", "task handles can only be used in select", s));
                 }
@@ -693,12 +725,14 @@ impl<'a> Builder<'a> {
                     return self.native(Native::Concat, vec![a, c], s);
                 }
                 if let Basic(bin @ (Bin::Eq | Bin::Ne)) = op
-                    && self.generics.equality.contains_key(&ty)
+                    && self.types.inline(ty)
                 {
                     return self.derived_eq(a, c, *bin, s);
                 }
-                if self.types.inline(ty)
-                    || (!matches!(op, Basic(Bin::Eq | Bin::Ne)) && !ty.is_numeric())
+                if matches!(op, Basic(Bin::Eq | Bin::Ne)) && !self.types.scalar_equality(ty) {
+                    return Err(equality::not_comparable(self.types, ty, s));
+                }
+                if (!matches!(op, Basic(Bin::Eq | Bin::Ne)) && !ty.is_numeric())
                     || matches!(op, Integer(_)) && !ty.is_integer()
                 {
                     return Err(Diagnostic {
@@ -708,8 +742,6 @@ impl<'a> Builder<'a> {
                             "operator requires {}, found {}",
                             if matches!(op, Integer(_)) {
                                 "integer operands"
-                            } else if matches!(op, Basic(Bin::Eq | Bin::Ne)) {
-                                "comparable operands"
                             } else {
                                 "numeric operands"
                             },
@@ -808,9 +840,7 @@ impl<'a> Builder<'a> {
                 }
                 let inputs =
                     self.call_arguments(args, f, s, matches!(e.kind, EscapingTrailing(..)))?;
-                let r = self.reg(f.result.ty, s)?;
-                self.known[r] = f.result.exact;
-                (r, Op::Call(r, id, inputs.into()))
+                return self.emit_call(id, f.result, inputs.into(), s);
             }
         };
         self.emit(op, s);
@@ -1010,9 +1040,15 @@ impl<'a> Builder<'a> {
                 }
                 Assign(t, e) => {
                     let binding = self.lookup(t.text).ok_or_else(|| unknown(t.text, t.span))?;
+                    self.record_local(t.span, binding.declaration, binding.reg);
                     if !binding.mutable {
-                        return Err(diag("E206", "immutable binding", t.span));
+                        return Err(diag(
+                            "E206",
+                            "immutable binding; use `let mut` for a writable local",
+                            t.span,
+                        ));
                     }
+                    self.check_write(binding.reg, t.span)?;
                     let a = self.annotated(e, self.annotation(binding.reg))?;
                     self.emit(Op::Move(binding.reg, a), s);
                     false
@@ -1025,26 +1061,42 @@ impl<'a> Builder<'a> {
                             s,
                         )
                     };
-                    let Expression::Call(name, args) = &expr.kind else {
-                        return Err(invalid());
+                    let (f, args, receiver) = if let Expression::Method(source, name, args) =
+                        &expr.kind
+                    {
+                        let r = self.infer(source)?;
+                        let key = format!("{}${}", self.types.name(self.regs[r]), name.text);
+                        let &(_, f) = self.signatures.get(key.as_str()).ok_or_else(invalid)?;
+                        if !f.imported || f.params.first().map(|p| p.1.ty) != Some(self.regs[r]) {
+                            return Err(invalid());
+                        }
+                        (f, args.as_slice(), Some(r))
+                    } else {
+                        let (f, args) = self.direct_import(expr).ok_or_else(invalid)?;
+                        (f, args, None)
                     };
-                    let &(_, f) = self.signatures.get(name).ok_or_else(invalid)?;
-                    if !f.imported
-                        || f.suspend
+                    if f.suspend
                         || self.types.name(f.result.ty) != "void"
-                        || f.callback.is_some()
-                        || self.lookup(name).is_some()
-                        || args.len() > MAX_DEFER_ARGS
+                        || f.params.len() > MAX_DEFER_ARGS
                     {
                         return Err(invalid());
                     }
                     if self.defers.len() >= MAX_DEFERRED {
                         return Err(limit(s));
                     }
-                    let inputs = self.call_arguments(args, f, expr.span, false)?;
+                    let inputs = if let Some(r) = receiver {
+                        self.method_inputs(
+                            r,
+                            f.name.text.rsplit_once('$').unwrap().1,
+                            args,
+                            expr.span,
+                        )?
+                    } else {
+                        self.call_arguments(args, f, expr.span, false)?
+                    };
                     let params = f.params.iter().map(|(_, a)| a.ty).collect();
                     let r = self.native(
-                        Native::Defer(f.name.text.into(), params, f.result.ty),
+                        Native::Defer(import_name(f.name.text), params, f.result.ty),
                         inputs,
                         s,
                     )?;

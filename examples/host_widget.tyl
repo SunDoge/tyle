@@ -1,23 +1,17 @@
 opaque RustWidget;
-import fn host_draw(widget: ptr<RustWidget>, scale: i64) -> i64;
+
+impl RustWidget {
+    import fn draw(self, scale: i64) -> i64;
+}
 
 interface Draw {
     fn draw(self, scale: i64) -> i64;
 }
 
-#[implements(Draw)]
-struct Widget { handle: ptr<RustWidget> }
-
-impl Widget {
-    fn draw(self, scale: i64) -> i64 {
-        return host_draw(self.handle, scale);
-    }
-}
-
 fn render(widget: Draw) -> i64 {
-    return widget.draw(2);
+    widget.draw(2)
 }
 
-fn paint(handle: ptr<RustWidget>) -> i64 {
-    return render(Widget { handle: handle });
+fn paint(widget: RustWidget) -> i64 {
+    render(widget)
 }

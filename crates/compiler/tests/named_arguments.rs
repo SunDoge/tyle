@@ -1,12 +1,8 @@
+mod support;
 use tyle_compiler::compile;
 use tyle_vm::*;
 fn run(src: &str) -> Result<Value, Trap> {
-    let m = compile(src.as_bytes()).unwrap_or_else(|e| panic!("{e} in {src}"));
-    let mut slots = vec![Slot::default(); m.slots_for_depth(32).unwrap()];
-    let mut frames = [Frame::default(); 32];
-    Vm::new(&m, &mut slots, &mut frames)
-        .call("main", &[], 5000)
-        .map_err(|e| e.trap)
+    support::run_main::<32>(src, 5000)
 }
 #[test]
 fn labels_reorder_inputs_after_evaluation() {

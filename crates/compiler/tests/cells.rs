@@ -102,7 +102,7 @@ fn array_edits_preserve_snapshots_and_rollback_across_collections() {
             let before=c.get();
             let _=c.push(4);
             if !c.remove_value(2) || c.remove_value(2) || c.insert_unique(3) {let _=1/0;}
-            if !c.insert_unique(5) || original.len()!=2 || before.len()!=3 || before.get(1)!=2 {let _=1/0;}
+            if !c.insert_unique(5) || original.len()!=2 || before.len()!=3 || before[1]!=2 {let _=1/0;}
             c
         }
         fn grow(c:Cell<Vec<i64>>){
@@ -163,7 +163,7 @@ fn reused_struct_and_array_payloads_trace_references_and_bound_allocations() {
             for i in 0..128 {let _=c.push(Row{title:"row ${i}"});}
             c
         }
-        fn last(c:Cell<Vec<Row>>)->str{c.get().get(127).title}
+        fn last(c:Cell<Vec<Row>>)->str{c.get()[127].title}
     "#,
     )
     .unwrap();

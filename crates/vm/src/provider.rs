@@ -20,12 +20,12 @@ impl<'m> ProviderSnapshot<'m> {
         fuel: u64,
         value: Value,
     ) -> Option<Self> {
-        let f = module.0.get(id)?;
+        let f = module.stored_functions().get(id)?;
         let bindings = rt.epoch();
         let heap = rt.heap.revision();
         if bindings == 0
             || heap.1 == usize::MAX
-            || !module.4[id].read_only_provider
+            || !module.streams[id].read_only_provider
             || f.result != value.ty()
         {
             return None;

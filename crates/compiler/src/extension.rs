@@ -12,7 +12,7 @@ pub struct FunctionView<'a> {
     pub defaults: &'a BTreeMap<usize, Expr<'a>>,
     pub result: Annotation,
     pub body: &'a [Stmt<'a>],
-    pub module: &'a VerifiedModule,
+    pub module: &'a tyle_ir::VerifiedModule,
 }
 
 pub trait Extension: 'static {
@@ -91,6 +91,12 @@ impl Compiler {
     }
 
     pub fn compile(&self, source: impl AsRef<[u8]>) -> Result<(VerifiedModule, Artifacts)> {
+        self.compile_ir(source)
+            .map(|(ir, artifacts)| (VerifiedModule::from_ir(ir), artifacts))
+    }
+
+    /// Run registered extensions against verified IR without building VM dispatch.
+    pub fn compile_ir(&self, source: impl AsRef<[u8]>) -> Result<(VerifiedIr, Artifacts)> {
         let arena = bumpalo::Bump::new();
         let checked = parse::module(
             source_text(source.as_ref())?,

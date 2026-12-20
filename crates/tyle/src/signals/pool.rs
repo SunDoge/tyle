@@ -1,6 +1,7 @@
 //! Scoped handle registry. Keys carry no graph fields or payloads. The VM
 //! traces each registered Cell<T>, including its current script value.
 use super::*;
+use crate::vm::HostPtr;
 use std::collections::BTreeMap;
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,8 +94,8 @@ pub(super) fn bind(vm: &mut Vm, limit: usize) -> Result<Arc<Mutex<Pool>>, Trap> 
     let cell = types
         .lookup("Cell<RxRecord>")
         .ok_or(Trap::SignatureMismatch)?;
-    let key = HostPtr::<Key>::bind(types, "ptr<RxNode>")?;
-    let pin = HostPtr::<Key>::bind(types, "ptr<RxEffect>")?;
+    let key = HostPtr::<Key>::bind(types, "RxNode")?;
+    let pin = HostPtr::<Key>::bind(types, "RxEffect")?;
     let pool = Arc::new(Mutex::new(Pool {
         limit,
         next: 1,

@@ -89,7 +89,6 @@ fn derive_nested_and_borrowed_conversion() {
         pub fn send(e:Event)->Result<Option<Event>,str>{return process(e);}
         pub fn measure(s:str,b:bytes)->i64{return lengths(s,b);}
         pub fn array(a:Vec<Event>)->Vec<Event>{return a;}
-        pub fn shared(p:ptr<Person>)->ptr<Person>{return p;}
     "#
         .into(),
     ]
@@ -107,7 +106,7 @@ fn derive_nested_and_borrowed_conversion() {
         age: Some(9),
     };
     let events = vec![
-        Event::Update(p.clone()),
+        Event::Update(p),
         Event::Move { x: 1.25, y: 42. },
         Event::Clear,
     ];
@@ -116,14 +115,6 @@ fn derive_nested_and_borrowed_conversion() {
     }
     let array = m.function::<(Vec<Event>,), Vec<Event>>("array").unwrap();
     assert_eq!(array.call(&mut vm, (events.clone(),), 1000), Ok(events));
-    let shared = m.function::<(Arc<Person>,), Arc<Person>>("shared").unwrap();
-    let obj = Arc::new(p);
-    assert!(Arc::ptr_eq(
-        &shared.call(&mut vm, (obj.clone(),), 100).unwrap(),
-        &obj
-    ));
-    vm.runtime.collect(&[]);
-    assert_eq!(Arc::strong_count(&obj), 1);
     let measure = m.function::<(&str, &[u8]), i64>("measure").unwrap();
     assert_eq!(measure.call(&mut vm, ("🦀", &[255, 0]), 100), Ok(6));
     let wrong =
@@ -155,7 +146,7 @@ fn generated_trait_adapter() {
         WidgetBinding::declaration()
             + r#"
         fn render(w:Widget)->i64{if w.visible(){return w.draw();}return 0;}
-        pub fn paint(p:ptr<RustWidget>)->i64{return render(WidgetAdapter{handle:p});}
+        pub fn paint(p:RustWidget)->i64{return render(WidgetAdapter{handle:p});}
     "#,
     )
     .unwrap();
@@ -1061,4 +1052,193 @@ fn async_workspace_defaults() {
         pin!(ws.call_async::<String>("run", ())).poll(&mut cx),
         Poll::Ready(Ok("ready".into()))
     );
+}
+
+#[test]
+fn grouped_exports_register_types_and_keep_individual_costs() {
+    let host = |cost| {
+        tyle::Host::new()
+            .exports(tyle::exports![process => 5, self::lengths => cost, fetch => 7,])
+            .fuel(100)
+            .load(r#"pub fn measure()->i64{ lengths("hi", b"abc") }"#)
+            .unwrap()
+    };
+    assert_eq!(host(1).call::<i64>("measure", ()).unwrap(), 5);
+    assert_eq!(
+        host(500).call::<i64>("measure", ()).unwrap_err().trap,
+        Trap::OutOfFuel
+    );
+}
+
+#[derive(Tyle)]
+#[tyle(opaque)]
+struct Window(i64);
+
+#[tyle::export]
+fn width(w: Arc<Window>) -> i64 {
+    w.0
+}
+
+#[test]
+fn opaque_derive_exports_no_fields_and_preserves_identity() {
+    assert_eq!(Arc::<Window>::declaration(), "opaque Window;");
+    let script = tyle::Host::new()
+        .export(width::binding(1))
+        .compile(
+            r#"
+        pub fn check(a: Window, b: Window) -> bool { a == b }
+        pub fn size(w: Window) -> i64 { width(w) }
+        pub fn pass(w: Window) -> Window { w }
+    "#,
+        )
+        .unwrap();
+    let mut ws = script.workspace().unwrap();
+    let w = Arc::new(Window(42));
+    assert!(ws.call::<bool>("check", (w.clone(), w.clone())).unwrap());
+    assert_eq!(ws.call::<i64>("size", (w.clone(),)).unwrap(), 42);
+    assert!(Arc::ptr_eq(
+        &ws.call::<Arc<Window>>("pass", (w.clone(),)).unwrap(),
+        &w
+    ));
+}
+
+#[test]
+fn opaque_arc_released_after_collection() {
+    let shared_module =
+        Module::compile("opaque Window; pub fn shared(p:Window)->Window{p}").unwrap();
+    machine!(shared_module, shared_vm);
+    let shared = shared_module
+        .function::<(Arc<Window>,), Arc<Window>>("shared")
+        .unwrap();
+    let obj = Arc::new(Window(8));
+    assert!(Arc::ptr_eq(
+        &shared.call(&mut shared_vm, (obj.clone(),), 100).unwrap(),
+        &obj
+    ));
+    shared_vm.runtime.collect(&[]);
+    assert_eq!(Arc::strong_count(&obj), 1);
+}
+
+#[tyle::export]
+impl Window {
+    #[tyle(cost = 10000)]
+    pub fn scaled(&self, #[tyle(default = 2)] scale: i64) -> i64 {
+        self.secret() * scale
+    }
+    fn secret(&self) -> i64 {
+        self.0
+    }
+    pub fn title(&self) -> &str {
+        "Settings"
+    }
+    pub fn child(&self, offset: i64) -> Arc<Self> {
+        Arc::new(Self(self.0 + offset))
+    }
+    pub fn show(&self) {}
+}
+
+#[test]
+fn exported_methods_support_script_extensions_and_explicit_grants() {
+    let host = || {
+        tyle::Host::new()
+            .export(Window::binding_with(3, |_, _| Some(3)))
+            .export(width::binding(1))
+    };
+    let mut app = host()
+        .load(
+            r#"
+        impl Window {
+            fn extra(self)->i64 { self.scaled() + self.child(1).scaled(scale:3) }
+        }
+        pub fn run(w:Window)->i64 {
+            w.show();
+            if w.title() == "Settings" { return w.extra() + width(w); }
+            0
+        }
+    "#,
+        )
+        .unwrap();
+    let w = Arc::new(Window(7));
+    assert_eq!(app.call::<i64>("run", (w,)).unwrap(), 45);
+    assert!(
+        host()
+            .compile("fn leak(w:Window)->i64{w.secret()}")
+            .is_err()
+    );
+    assert!(
+        tyle::Host::new()
+            .ty::<Arc<Window>>()
+            .compile("fn f(w:Window){w.show();}")
+            .is_err()
+    );
+}
+
+#[test]
+fn method_bindings_are_discoverable_and_metered() {
+    let methods = Window::tyle_methods();
+    assert!(
+        methods.contains("import fn scaled(self,scale:i64 = 2)")
+            || methods.contains("import fn scaled(self,scale:i64=2)")
+    );
+    assert!(!methods.contains("secret"));
+    let script = tyle::Host::new()
+        .export(Window::binding(1))
+        .compile("pub fn size(w: Window) -> i64 { w.scaled() }")
+        .unwrap();
+    let window = Arc::new(Window(5));
+    assert_eq!(
+        script
+            .call::<i64>("size", (window.clone(),), 100)
+            .unwrap_err()
+            .trap,
+        Trap::OutOfFuel
+    );
+    assert_eq!(script.call::<i64>("size", (window,), 11_000).unwrap(), 10);
+}
+
+#[test]
+fn filtered_sdk_matches_authority_and_costs() {
+    let host = || {
+        tyle::Host::new().export(Window::binding_with(10, |name, cost| match name {
+            "scaled" => {
+                assert_eq!(cost, 10000);
+                Some(2)
+            }
+            "title" => Some(cost),
+            _ => None,
+        }))
+    };
+    let sdk = host().sdk().unwrap();
+    assert!(sdk.contains("opaque Window;"));
+    assert!(sdk.contains("import fn scaled"));
+    assert!(!sdk.contains("child"));
+    Module::compile(&sdk).unwrap();
+    assert!(host().compile("fn denied(w:Window){w.show();}").is_err());
+    let script = host()
+        .compile("pub fn run(w:Window)->i64{w.scaled()}")
+        .unwrap();
+    assert_eq!(
+        script.call::<i64>("run", (Arc::new(Window(3)),), 100),
+        Ok(6)
+    );
+    let denied = host().compile("impl Window{import fn show(self);} fn call(w:Window){w.show();}");
+    assert!(
+        matches!(denied,Err(tyle::BindError::Link{source}) if source.trap==Trap::PermissionDenied)
+    );
+}
+
+#[test]
+fn reflected_methods_follow_the_filtered_sdk() {
+    let mut app = tyle::Host::new()
+        .export(Window::binding_with(1, |n, c| (n == "scaled").then_some(c)))
+        .load("impl Window{fn draw(self){}}pub fn inspect()->str{type_info(Window).methods}")
+        .unwrap();
+    let json = app.call::<String>("inspect", ()).unwrap();
+    assert!(json.contains("\"name\":\"draw\""), "{json}");
+    assert!(
+        json.contains("import fn scaled(self, scale: i64 = 2) -> i64"),
+        "{json}"
+    );
+    assert!(!json.contains("child"));
+    assert!(json.contains("\"imported\":true,\"no_suspend\":true"));
 }

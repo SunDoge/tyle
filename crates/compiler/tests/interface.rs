@@ -1,11 +1,8 @@
+mod support;
 use tyle_compiler::compile;
 use tyle_vm::*;
 fn run(s: &str) -> Value {
-    let m = compile(s.as_bytes()).unwrap_or_else(|e| panic!("{e:?}"));
-    let mut slots = vec![Slot::default(); m.slots_for_depth(16).unwrap()];
-    Vm::new(&m, &mut slots, &mut [Frame::default(); 16])
-        .call("main", &[], 10000)
-        .unwrap()
+    support::run_main::<16>(s, 10000).unwrap()
 }
 #[test]
 fn widgets() {

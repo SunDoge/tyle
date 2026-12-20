@@ -1,13 +1,9 @@
+mod support;
 use tyle_compiler::compile;
 use tyle_vm::*;
 const EXAMPLE: &str = include_str!("../../../examples/iterator.tyl");
 fn run(src: &str, fuel: u64) -> Result<Value, Trap> {
-    let m = compile(src.as_bytes()).unwrap_or_else(|e| panic!("{e} in {src}"));
-    let mut slots = vec![Slot::default(); m.slots_for_depth(16).unwrap()];
-    let mut frames = [Frame::default(); 16];
-    Vm::new(&m, &mut slots, &mut frames)
-        .call("main", &[], fuel)
-        .map_err(|e| e.trap)
+    support::run_main::<16>(src, fuel)
 }
 #[test]
 fn concrete_and_interface_cursors() {

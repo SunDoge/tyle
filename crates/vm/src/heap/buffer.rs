@@ -44,10 +44,20 @@ impl Heap<'_> {
         Ok(())
     }
 
-    pub(crate) fn inline_fields(&self, cell: Value, ty: Type) -> Result<&[Value], Trap> {
-        let v = self.cell_value(cell)?;
+    // Only verified numeric, boolean and inline reads use this path. Array
+    // snapshots still go through read_cell to detach private edit buffers.
+    #[inline]
+    pub(crate) fn plain_fields(&self, bits: u64, ty: Type) -> Result<&[Value], Trap> {
+        let fields = self.frame_values(bits)?;
+        let &[v] = fields else {
+            return Err(Trap::InvalidHandle);
+        };
+
         if v.ty() != ty {
             return Err(Trap::SignatureMismatch);
+        }
+        if !matches!(v, Value::Ref(_)) {
+            return Ok(fields);
         }
         match self.stored(v)? {
             Stored::Values(r) | Stored::Buffer(r, _, _) => Ok(&self.values[r.clone()]),
@@ -81,7 +91,7 @@ impl Heap<'_> {
         let v = self.cell_value(cell)?;
         // Capture-free closures have no heap entry.
         if let Value::Ref(h) = v
-            && h.generation != 0
+            && h.generation() != 0
             && let Stored::Buffer(r, len, _) = self.stored(v)?
         {
             let len = *len;
@@ -242,7 +252,7 @@ impl Heap<'_> {
             let buffer = self.publish(array.ty(), storage);
             self.write_cell(cell, buffer)?;
         } else {
-            self.cells[handle.index as usize].data = Some(storage);
+            self.cells[handle.index() as usize].data = Some(storage);
         }
         Ok(true)
     }

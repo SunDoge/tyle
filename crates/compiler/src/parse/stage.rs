@@ -4,6 +4,7 @@ use super::*;
 use bumpalo::Bump;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use tyle_vm::{Frame, Limits, Runtime, Slot, Vm};
 
 type Group<'a> = Vec<Token<'a>>;
 fn pure(t: Token) -> bool {
@@ -229,6 +230,7 @@ fn stage<'a>(
     )?;
     let m = crate::constants::fold(verify_with(types, ir).map_err(|_| invalid())?)?;
     let Some(g) = expr else { return Ok(vec![]) };
+    let m = VerifiedModule::from_ir(m);
     let mut slots = [Slot::default(); 1024];
     let mut frames = [Frame::default(); 16];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);

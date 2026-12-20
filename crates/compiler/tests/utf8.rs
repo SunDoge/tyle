@@ -169,7 +169,7 @@ fn ownership_limits_and_untrusted_offsets() {
 #[test]
 fn reject_ambiguous_indexing_and_wrong_receivers() {
     for expr in [
-        "\"abc\".get(0)",
+        "\"abc\"[0]",
         "\"abc\"[0]",
         "str.from_utf8(\"abc\")",
         "b\"x\".chars().sum()",
@@ -185,7 +185,7 @@ fn reject_ambiguous_indexing_and_wrong_receivers() {
 fn raw_octets_keep_their_width_through_iteration() {
     let m = compile(
         br#"
-        fn first(b:bytes)->u8{b.get(0)}
+        fn first(b:bytes)->u8{b[0]}
         fn last(b:bytes)->u8{for x in b.iter().rev(){return x;} 0}
         fn total(b:bytes)->i64{b.iter().fold(0, |n,x| n+i64(x))}
         fn zip(b:bytes)->u8{for (x,y) in b.iter().zip(b){return x+y;} 0}
