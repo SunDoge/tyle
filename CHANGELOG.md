@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/SunDoge/tyle/compare/v0.2.1...v0.3.0) - 2026-12-20
+
+### Added
+
+- [**breaking**] bind opaque handles through Arc and optimize VM, GC and JIT execution
+- add incremental editor analysis, stdin formatting and grouped Rust bindings
+- *(ir)* share verified register IR across the VM and Cranelift
+- *(jit)* add optional Cranelift execution and elementwise StableHLO lowering
+
+### Other
+
+- deduplicate call lowering, host bindings and test harnesses
+
 ## [0.2.1](https://github.com/SunDoge/tyle/compare/v0.2.0...v0.2.1) - 2026-12-19
 
 ### Added
