@@ -1,5 +1,6 @@
-//! Opt-in numeric leaf compiler for trusted hosts. The VM remains independent.
+//! Opt-in numeric compiler for trusted hosts. The VM remains independent.
 mod emit;
+mod inline;
 #[allow(unsafe_code)]
 mod native;
 
@@ -9,7 +10,7 @@ const FUEL: i64 = 1;
 const OVERFLOW: i64 = 2;
 const ZERO: i64 = 3;
 
-/// Compile selected scalar leaves with Cranelift.
+/// Compile selected scalar functions with Cranelift.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cranelift;
 
@@ -40,34 +41,14 @@ impl Program {
             .iter()
             .find(|f| &*f.name == name)
             .ok_or("unknown function")?;
-        if f.params > MAX_ARGS
-            || f.regs.len() > 128
-            || f.code.len() > 1024
-            || !f
-                .regs
-                .iter()
-                .chain([&f.result])
-                .all(|t| matches!(t, Type::I64 | Type::Bool | Type::F64))
-            || !f.code.iter().all(|i| {
-                matches!(
-                    i.op,
-                    Op::Const(..)
-                        | Op::Move(..)
-                        | Op::Binary(..)
-                        | Op::Neg(..)
-                        | Op::Jump(..)
-                        | Op::JumpIfFalse(..)
-                        | Op::Return(..)
-                )
-            })
-        {
+        let Some(f) = inline::expand(f, module.functions()) else {
             return Ok(None);
-        }
+        };
         Ok(Some(Self {
             params: f.regs[..f.params].into(),
             result: f.result,
             spans: f.code.iter().map(|i| i.span).collect(),
-            code: native::Code::compile(f)?,
+            code: native::Code::compile(&f)?,
         }))
     }
 }

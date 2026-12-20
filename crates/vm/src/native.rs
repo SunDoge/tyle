@@ -679,6 +679,13 @@ impl<'a> Runtime<'a> {
             Literal(_, b) => b.len() as u64,
             Host(name, ..) | Defer(name, ..) => self.grants[self.imports[name]].cost,
             Intern => self.heap.intern_cost(),
+            Methods => match args.first() {
+                Some(Value::Type(t)) => types
+                    .methods(*t)
+                    .map(|m| (m.signature.len() + m.name.len() + 64) as u64)
+                    .sum(),
+                _ => 1,
+            },
             Fields | Variants => match args.first() {
                 Some(Value::Type(t)) => types.descriptor(*t).map_or(1, |d| {
                     d.variants().iter().map(|v| v.fields.len() as u64 + 1).sum()
@@ -860,6 +867,12 @@ impl<'a> Runtime<'a> {
                         *h.values(args[0])?.get(index).ok_or(Trap::Bounds)?
                     }
                 }
+            }
+            Methods => {
+                let Value::Type(t) = args[0] else {
+                    return Err(Trap::SignatureMismatch);
+                };
+                h.reflect_methods(types, t)?
             }
             Name | Fields | Variants => {
                 let Value::Type(t) = args[0] else {

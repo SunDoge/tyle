@@ -111,6 +111,7 @@ impl<'a> Builder<'a> {
             let n = match name.text {
                 "fields" => Native::Fields,
                 "variants" => Native::Variants,
+                "methods" => Native::Methods,
                 "name" => Native::Name,
                 _ => return Err(unknown(name.text, name.span)),
             };

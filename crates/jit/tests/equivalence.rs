@@ -8,8 +8,8 @@ fn compare(src: &str, cases: &[&[Value]]) {
         .compact_ir();
     let native = Program::compile(&ir, "run").unwrap().unwrap();
     let module = tyle_vm::VerifiedModule::from_ir(ir);
-    let mut slots = vec![Slot::default(); module.slots_for_depth(1).unwrap()];
-    let mut frames = [Frame::default()];
+    let mut slots = vec![Slot::default(); module.slots_for_depth(2).unwrap()];
+    let mut frames = [Frame::default(); 2];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
     for &args in cases {
         for fuel in (0..160).chain([u64::MAX]) {
@@ -112,7 +112,7 @@ fn limit_checks_and_dispatch_for_mixed_modules() {
     for name in ["pass", "via"] {
         let args = [I(9_007_199_254_740_993)];
         let native = Program::compile(&m, name).unwrap();
-        assert_eq!(native.is_some(), name == "pass");
+        assert!(native.is_some());
         let answer = match native {
             Some(code) => code.call(&args, 100),
             None => vm.call(name, &args, 100),
@@ -167,4 +167,24 @@ fn one_register_program_drives_both_backends_without_frontend() {
     assert_eq!(jit.call(&[I(42)], 4), Ok(I(129)));
     let restored = module.into_verified_ir();
     assert_eq!(restored.function("run").unwrap().code.len(), 4);
+}
+
+#[test]
+fn scalar_calls_keep_branches_and_precise_fuel_spans() {
+    compare(
+        include_str!("../../../experiments/jit/workloads/calls.tyl"),
+        &[&[I(11), I(21), I(3)], &[I(12), I(i64::MAX - 5), I(1)]],
+    );
+    compare(
+        "fn div(a:i64,b:i64)->i64{a/b}fn run(x:i64,y:i64)->i64{if x<y{return div(y,x);}div(x,y)}",
+        &[&[I(0), I(9)], &[I(10), I(0)], &[I(6), I(2)], &[I(4), I(8)]],
+    );
+    compare(
+        "fn mix(x:i64,y:i64)->i64{(x&y) | (~x ^ y)}fn run(a:i64,b:i64)->i64{mix(b,a)&mix(a,a)}",
+        &[&[I(-7), I(23)]],
+    );
+    compare(
+        "fn scale(x:f64,s:f64)->f64{x*s+1.0}fn run(a:f64,b:f64)->f64{scale(b,a)}",
+        &[&[F(-1.0), F(0.25)]],
+    );
 }

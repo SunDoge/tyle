@@ -60,7 +60,7 @@ fn strings_and_arrays() {
             r#"fn main()->str{
         let xs=Vec<i64>(3,2,5,1).sort().slice(1,3);
         let m=Map<str,i64>().put("x",3).put("y",5).remove("x");
-        "${xs.get(0)} ${xs.contains(3)} ${m.contains_key("x")} ${m.values().get(0)}"
+        "${xs[0]} ${xs.contains(3)} ${m.contains_key("x")} ${m.values()[0]}"
     }"#,
             5000
         )
@@ -322,7 +322,7 @@ fn collect_large_ranges_in_order_with_bounded_fuel() {
     let code = r#"fn main() -> str {
         let names = (0..10000).map(|i| i+1).collect();
         let empty = (0..0).collect();
-        "${names.len()} ${names.get(0)} ${names.get(9999)} ${empty.len()}"
+        "${names.len()} ${names[0]} ${names[9999]} ${empty.len()}"
     }"#;
     // The compiler's default runtime has a 4 MiB heap.
     assert_eq!(run(code, 400_000).unwrap(), "10000 1 10000 0");
@@ -334,7 +334,7 @@ fn collector_keeps_links_and_elements_alive_during_gc() {
         br#"
         fn main() -> str {
             let names = (0..250).map(|i| "name${i}").collect();
-            names.get(0) + names.get(249)
+            names[0] + names[249]
         }
     "#,
     )

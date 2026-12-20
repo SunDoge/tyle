@@ -261,3 +261,34 @@ fn same_file_navigation_and_signature() {
     );
     assert_eq!(replies[4]["result"], json!([{"label":"twice"}]));
 }
+
+#[test]
+fn receiver_methods_include_sdk_docs_and_resolve_script_definitions() {
+    let uri = "file:///window.tyl";
+    let sdk = "opaque Window;impl Window{\n// Logical width\nimport fn width(self)->i64;} opaque Other;impl Other{import fn unrelated(self);}";
+    let src = "impl Window{fn area(self)->i64{self.width()}}\nfn ui(w:Window)->i64{w.area()}";
+    let query = |id, method: &str, line, character| json!({"id":id,"method":format!("textDocument/{method}"),"params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character}}});
+    let replies = session(&[
+        json!({"id":1,"method":"initialize","params":{"initializationOptions":{"preludes":{"window.tyl":sdk}}}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":src}}}),
+        query(2, "definition", 1, 25),
+        query(3, "hover", 0, 38),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":src.replace("w.area()","w.")}]}}),
+        query(4, "completion", 1, 23),
+        json!({"id":5,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ]);
+    assert_eq!(
+        replies[2]["result"]["range"]["start"],
+        json!({"line":0,"character":15}),
+        "{replies:?}"
+    );
+    assert_eq!(
+        replies[3]["result"]["contents"]["value"],
+        "import fn width(self)->i64\nLogical width"
+    );
+    assert_eq!(
+        replies[5]["result"],
+        json!([{"label":"area","kind":2},{"label":"width","kind":2}])
+    );
+}

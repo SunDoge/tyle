@@ -4,8 +4,8 @@ pub use tyle_compiler::extension;
 pub use tyle_compiler::{Diagnostic, Loader, MAX_BYTES, Project, Sources, Target, Width};
 pub use tyle_macros::{Tyle, export};
 pub use tyle_vm::{
-    self as vm, Failure, Heap, HostPtr, Kind, Persistent, Profile, Registry, Runtime, Trap, Type,
-    Value, Vm, WeakValue, ir,
+    self as vm, Failure, Heap, Kind, Persistent, Profile, Registry, Runtime, Trap, Type, Value, Vm,
+    WeakValue, ir,
 };
 /// Build a group of `#[tyle::export]` bindings with explicit fuel costs.
 /// Pass the resulting array to [Host::exports].

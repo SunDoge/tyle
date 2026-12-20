@@ -29,6 +29,7 @@ pub struct Project {
 #[derive(Default)]
 pub struct ProjectIndex {
     locals: Locals,
+    receivers: BTreeMap<Type, Vec<(String, Span, bool)>>,
     names: BTreeMap<Type, String>,
     exports: BTreeMap<String, Vec<(String, Span)>>,
     aliases: BTreeMap<String, BTreeMap<String, String>>,
@@ -62,6 +63,12 @@ impl ProjectIndex {
             .map_or(&[], Vec::as_slice)
     }
 
+    pub fn type_methods(&self, file: &str, qualified: &str) -> &[(String, Span)] {
+        let (alias, name) = qualified.rsplit_once("::").unwrap_or(("", qualified));
+        self.package(file, alias)
+            .and_then(|id| self.methods.get(id)?.get(name))
+            .map_or(&[], Vec::as_slice)
+    }
     /// Complete methods on a known package constructor's return type.
     pub fn constructor_methods(&self, file: &str, constructor: &str) -> &[(String, Span)] {
         let (alias, name) = constructor.rsplit_once("::").unwrap_or(("", constructor));
@@ -325,6 +332,37 @@ impl Project {
         };
         Some((local, index.names.get(&ty)?))
     }
+    /// Resolve methods using the same inferred receiver type and package
+    /// visibility as the body checker. None denotes an incomplete expression.
+    pub fn receiver_methods(&self, path: Option<&str>, byte: usize) -> Option<Vec<(&str, Span)>> {
+        let index = self.index.as_ref()?;
+        let file = match path {
+            Some(path) => Some(
+                self.files
+                    .iter()
+                    .find(|f| f.path == path && byte < f.bytes.len())?,
+            ),
+            None if self.files.is_empty() => None,
+            None => return None,
+        };
+        let offset = byte.checked_add(file.map_or(0, |f| f.start))?;
+        let (_, ty) = (*index.locals.get(&offset)?)?;
+        Some(
+            index
+                .receivers
+                .get(&ty)
+                .into_iter()
+                .flatten()
+                .filter(|(_, span, public)| {
+                    *public
+                        || file.is_none_or(|f| {
+                            self.file(*span).is_some_and(|d| d.package == f.package)
+                        })
+                })
+                .map(|(name, span, _)| (name.as_str(), *span))
+                .collect(),
+        )
+    }
     pub fn tests(&self) -> &[(String, Span)] {
         &self.tests
     }
@@ -418,6 +456,13 @@ impl Project {
     ) -> Result<VerifiedModule> {
         if let (Some(index), Some(locals)) = (&mut self.index, checked.locals.as_ref()) {
             for &(_, ty) in locals.values().flatten() {
+                index.receivers.entry(ty).or_insert_with(|| {
+                    checked
+                        .types
+                        .methods(ty)
+                        .map(|m| (m.name.clone(), m.span, m.public))
+                        .collect()
+                });
                 index
                     .names
                     .entry(ty)
@@ -594,6 +639,13 @@ fn project_groups<'a>(mut tokens: Vec<Token<'a>>, arena: &'a Bump) -> Result<Vec
             "}" => depth = depth.checked_sub(1).ok_or_else(|| syntax(t.span))?,
             "pub" => {
                 let next = tokens.get(i + 1).ok_or_else(|| syntax(t.span))?;
+                if depth == 1
+                    && next.text == "import"
+                    && tokens.get(i + 2).is_some_and(|t| t.text == "fn")
+                {
+                    tokens[i + 2].public = true;
+                    continue;
+                }
                 if depth == 0 && matches!(next.text, "fn" | "const") {
                     // Keep the ordinary declaration checks.
                 } else if !next.public
@@ -695,6 +747,14 @@ impl<'a> Access<'a> {
                                     check(field)?;
                                 }
                             }
+                        }
+                    }
+                    Op::Native(_, Native::Defer(ref key, ..), _) => {
+                        if let Some((owner, name)) = key.rsplit_once('.')
+                            && foreign(owner)
+                            && !self.methods.contains(&format!("{owner}${name}"))
+                        {
+                            return Err(private(s, key));
                         }
                     }
                     Op::Call(_, id, _) => {
@@ -966,7 +1026,12 @@ fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
             for (i, t) in g.iter().enumerate().skip(2) {
                 if t.text == "fn" && t.public {
                     let method = &g[i..];
-                    let end = expand::body_start(method).ok_or_else(|| syntax(t.span))?;
+                    let end = if g[i - 1].text == "import" {
+                        method.iter().position(|t| t.text == ";")
+                    } else {
+                        expand::body_start(method)
+                    }
+                    .ok_or_else(|| syntax(t.span))?;
                     method[..end].iter().try_for_each(check)?;
                 }
             }

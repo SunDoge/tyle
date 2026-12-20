@@ -44,10 +44,20 @@ impl Heap<'_> {
         Ok(())
     }
 
-    pub(crate) fn inline_fields(&self, cell: Value, ty: Type) -> Result<&[Value], Trap> {
-        let v = self.cell_value(cell)?;
+    // Only verified numeric, boolean and inline reads use this path. Array
+    // snapshots still go through read_cell to detach private edit buffers.
+    #[inline]
+    pub(crate) fn plain_fields(&self, bits: u64, ty: Type) -> Result<&[Value], Trap> {
+        let fields = self.frame_values(bits)?;
+        let &[v] = fields else {
+            return Err(Trap::InvalidHandle);
+        };
+
         if v.ty() != ty {
             return Err(Trap::SignatureMismatch);
+        }
+        if !matches!(v, Value::Ref(_)) {
+            return Ok(fields);
         }
         match self.stored(v)? {
             Stored::Values(r) | Stored::Buffer(r, _, _) => Ok(&self.values[r.clone()]),

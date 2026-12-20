@@ -127,7 +127,7 @@ fn heap_limits_handles_and_roots() {
 fn collections_and_tracing() {
     with_vm(
         r#"fn main()->Vec<str>{let m=Map<str,i64>().put("z",1).put("a",2).put("z",3);return m.keys();}
- fn byte()->u8{return "中文".bytes().get(0);}
+ fn byte()->u8{return "中文".bytes()[0];}
  fn check_bytes()->bool{return b"abc"=="abc".bytes();}"#,
         |_, vm| {
             let v = vm.call("main", &[], 10000).unwrap();

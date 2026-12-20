@@ -2,7 +2,7 @@
 //! rounding f32 literals through an intermediate f64 and preserves -0.0.
 use super::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Number<'a> {
     digits: &'a str,
     negative: bool,

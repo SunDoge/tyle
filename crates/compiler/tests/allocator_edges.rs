@@ -36,7 +36,7 @@ fn json_schema_handles_escaping_nesting_and_collection() {
         struct Data { first:Inner, list:Vec<Vec<str>>, number:f32 }
         fn parse(s:str)->str{
             return match json::decode(Data,s){
-                Result<Data,str>::Ok(v)=>v.first.b+v.list.get(0).get(1),
+                Result<Data,str>::Ok(v)=>v.first.b+v.list[0][1],
                 Result<Data,str>::Err(_)=>"bad"
             };
         }

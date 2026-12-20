@@ -18,7 +18,7 @@ fn main() {
                 if xs.insert_unique(i) {return -1;}
             }
             let snap=xs.get();
-            if snap.get(1)!=stride {return -1;}
+            if snap[1]!=stride {return -1;}
             snap.len()
         }
     "#,

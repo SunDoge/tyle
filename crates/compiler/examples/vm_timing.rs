@@ -6,6 +6,21 @@ fn main() {
     let compact = std::env::args().any(|a| a == "--compact-ir");
     for (name, src, answer) in [
         (
+            "dispatch",
+            "fn main()->i64{let mut a=3;for i in 0..100000{a=(a+i)*3-a*2;}a}",
+            14999850003,
+        ),
+        (
+            "cell",
+            "fn main()->i64{let c=Cell<i64>(3);let mut a=0;for i in 0..100000{a=a+c.get();}a}",
+            300000,
+        ),
+        (
+            "fields",
+            "struct P{x:i64,y:i64} fn main()->i64{let c=Cell<P>(P{x:3,y:4});let mut a=0;for i in 0..100000{let p=c.get();a=a+p.x+p.y;}a}",
+            700000,
+        ),
+        (
             "tail_sum",
             "fn sum(n:i64,a:i64)->i64{if n<1{return a;}sum(n-1,a+n)} fn main()->i64{sum(100000,0)}",
             5_000_050_000,
@@ -22,7 +37,7 @@ fn main() {
         ),
         (
             "map",
-            "fn main()->i64{let mut m=Map<i64,i64>();for i in 0..128 {m=m.put(i,i);}let mut s=0;for i in 0..5000{s=s+m.get(119);}s}",
+            "fn main()->i64{let mut m=Map<i64,i64>();for i in 0..128 {m=m.put(i,i);}let mut s=0;for i in 0..5000{s=s+m[119];}s}",
             595000,
         ),
         (
@@ -32,7 +47,7 @@ fn main() {
         ),
         (
             "gc",
-            r#"fn main()->i64{let mut n=0;for i in 0..4000 {let s="abc,def".split(",");n=n+s.get(0).len();}n}"#,
+            r#"fn main()->i64{let mut n=0;for i in 0..4000 {let s="abc,def".split(",");n=n+s[0].len();}n}"#,
             12000,
         ),
     ] {

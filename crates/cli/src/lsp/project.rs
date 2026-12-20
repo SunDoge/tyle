@@ -192,6 +192,7 @@ pub(super) fn offset(text: &str, position: &Json) -> Option<usize> {
 
 pub(super) enum Scope<'a> {
     Prelude,
+    Receiver(usize),
     Namespace(&'a str),
     Constructor { name: String, chain: Vec<String> },
 }
@@ -214,7 +215,16 @@ pub(super) fn context<'a>(
             .len();
         Scope::Namespace(&namespace[start..])
     } else if let Some(receiver) = before.strip_suffix('.') {
-        constructor(receiver)?
+        let receiver = receiver.trim_end();
+        if receiver.ends_with(')') {
+            constructor(receiver)?
+        } else {
+            let pos = receiver.trim_end_matches(identifier).len();
+            if pos == receiver.len() || receiver[..pos].trim_end().ends_with('.') {
+                return None;
+            }
+            Scope::Receiver(pos)
+        }
     } else {
         Scope::Prelude
     };

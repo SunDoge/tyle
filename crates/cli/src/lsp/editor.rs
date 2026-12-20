@@ -174,6 +174,96 @@ pub(super) fn completions<'a>(
     names
 }
 
+pub(super) fn method_detail(src: &str, start: usize) -> Option<String> {
+    let sig = signature(src, start)?;
+    let head = &src[..start];
+    let mut lines = head.lines().rev();
+    let declaration = lines.next()?.trim_end();
+    let mut detail = if declaration.ends_with("import fn") {
+        format!("import {sig}")
+    } else {
+        sig.to_string()
+    };
+    let docs: Vec<_> = lines
+        .map(str::trim)
+        .map_while(|s| s.strip_prefix("//"))
+        .take(64)
+        .collect();
+    for line in docs.into_iter().rev() {
+        detail.push('\n');
+        detail.push_str(line.trim_start_matches('/').trim());
+    }
+    Some(detail)
+}
+
+// During completion a missing member may prevent the compiler from producing
+// an index. Recover only explicit types, impl self and simple constructors.
+pub(super) fn incomplete_receiver(src: &str, pos: usize) -> Option<(String, Vec<(&str, Span)>)> {
+    let spans = source_spans(src).ok()?;
+    let at = |i: usize| spans.get(i).map_or("", |s| &src[s.start..s.end]);
+    let end = spans.iter().position(|s| s.start == pos)?;
+    let name = at(end);
+    let mut closed = 0usize;
+    let mut ty = None;
+    for i in (0..end).rev() {
+        match at(i) {
+            "}" => closed += 1,
+            "{" => closed = closed.saturating_sub(1),
+            _ if closed != 0 => continue,
+            "impl" if name == "self" => {
+                ty = Some(at(i + 1).to_owned());
+                break;
+            }
+            "fn" => {
+                if name != "self" {
+                    break;
+                }
+            }
+            s if s == name && matches!(at(i + 1), ":" | "=") => {
+                let start = i + 2;
+                let mut t = at(start).to_owned();
+                if at(start + 1) == "::" {
+                    t.push_str("::");
+                    t.push_str(at(start + 2));
+                }
+                if at(i + 1) == "=" && at(start + 1) == "(" {
+                    let f = (0..spans.len()).find(|&j| at(j) == "fn" && at(j + 1) == t)?;
+                    let arrow =
+                        (f + 2..spans.len()).find(|&j| matches!(at(j), "->" | "{" | ";"))?;
+                    if at(arrow) != "->" {
+                        return None;
+                    }
+                    t = at(arrow + 1).into();
+                }
+                ty = Some(t);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let ty = ty?;
+    let mut methods = vec![];
+    let mut depth = 0usize;
+    let mut active = false;
+    for i in 0..spans.len() {
+        match at(i) {
+            "impl" | "interface" if depth == 0 => active = at(i + 1) == ty,
+            "{" => depth += 1,
+            "}" => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    active = false;
+                }
+            }
+            "fn" if depth == 1 && active && at(i + 2) == "(" => {
+                methods.push((at(i + 1), spans[i + 1]))
+            }
+            _ => {}
+        }
+    }
+    Some((ty, methods))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

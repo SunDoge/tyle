@@ -157,7 +157,7 @@ fn numeric_constraints_are_exact_in_both_directions() {
         };
         assert_eq!(
             run(&format!(
-                "fn add<T>({params})->T{{return x+xs.get(0);}}fn main()->bool{{let n=add({pair});return n==1.25;}}"
+                "fn add<T>({params})->T{{return x+xs[0];}}fn main()->bool{{let n=add({pair});return n==1.25;}}"
             )),
             Value::Bool(true)
         );

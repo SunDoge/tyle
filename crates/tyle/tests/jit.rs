@@ -114,7 +114,8 @@ fn cranelift_uses_the_typed_host_and_shares_code_across_threads() {
         .compile(SCRIPT)
         .unwrap();
     assert!(script.jit_code_bytes("inc").unwrap() > 0);
-    for name in ["plain", "twice", "text"] {
+    assert!(script.jit_code_bytes("twice").is_some());
+    for name in ["plain", "text"] {
         assert_eq!(script.jit_code_bytes(name), None);
     }
     let vm = Host::new().compile(SCRIPT).unwrap();
@@ -151,4 +152,19 @@ fn cranelift_uses_the_typed_host_and_shares_code_across_threads() {
             }
         })
     ));
+}
+
+#[cfg(feature = "jit-cranelift")]
+#[test]
+fn inlining_respects_the_hosts_stack_limit() {
+    let s = Host::new()
+        .stack_depth(1)
+        .jit(tyle::jit::Cranelift, ["twice"])
+        .compile(SCRIPT)
+        .unwrap();
+    assert!(s.jit_code_bytes("twice").is_none());
+    assert_eq!(
+        s.call::<i64>("twice", (1i64,), 100).unwrap_err().trap,
+        Trap::StackLimit
+    );
 }

@@ -50,3 +50,16 @@ fn handle_capability_cannot_mint_scalars_or_cross_heaps() {
     let other = tyle_ir::Handle::from_bits(h.bits(), HandleOwner::fresh(), Type::Str).unwrap();
     assert_ne!(h, other);
 }
+
+#[test]
+fn forged_container_equality_is_rejected_even_in_dead_code() {
+    use tyle_ir::{Bin, Kind, Registry};
+    let mut types = Registry::default();
+    let vector = types.declare("Vec<i64>").unwrap();
+    types.define(vector, Kind::Array(Type::I64)).unwrap();
+    let mut fs = program([Op::Return(0), Op::Binary(0, Bin::Eq, 1, 1)]);
+    fs[0].regs = Box::new([Type::Bool, vector]);
+    fs[0].params = 2;
+    fs[0].result = Type::Bool;
+    assert!(tyle_ir::verify_with(types, fs).is_err());
+}

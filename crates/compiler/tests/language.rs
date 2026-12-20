@@ -168,8 +168,8 @@ fn combined_depth_and_node_budget() {
 fn sum_fuel_boundary() {
     let m = compile(include_bytes!("../../../examples/sum.tyl")).unwrap();
     assert_eq!(m.function("main").unwrap().regs.len(), 9);
-    assert_eq!(m.frame_size(0), Some(4));
-    let mut slots = [Slot::default(); 4];
+    assert_eq!(m.frame_size(0), Some(3));
+    let mut slots = [Slot::default(); 3];
     let mut frames = [Frame::default(); 1];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
     assert_eq!(vm.call("main", &[], 97).unwrap_err().trap, Trap::OutOfFuel);

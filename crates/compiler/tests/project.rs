@@ -563,3 +563,51 @@ fn incremental_tokens_match_fresh_compilation_after_errors_and_interpolation() {
     assert_eq!(m.functions()[0].regs[0], Type::U32);
     assert_eq!(project.reused_tokens(), 0);
 }
+
+#[test]
+fn imported_methods_obey_package_visibility_even_when_deferred() {
+    for call in ["w.close();", "defer w.close();"] {
+        for visibility in ["pub ", ""] {
+            let mut files = Files::default();
+            files.add(
+                "local",
+                "main",
+                &format!(r#"import "local/ui";fn f(w:ui::Window){{{call}}}"#),
+            );
+            files.add(
+                "local/ui",
+                "lib",
+                &format!("pub opaque Window;impl Window{{{visibility}import fn close(self);}}"),
+            );
+            let result = Project::default().compile("local", &mut files, false);
+            if visibility.is_empty() {
+                assert_eq!(result.unwrap_err().code, "E251");
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn receiver_index_filters_foreign_methods_and_preserves_source_locations() {
+    let mut files = Files::default();
+    let source = r#"import "local/ui";fn f(w:ui::Window){w.close();}"#;
+    files.add("local", "main", source);
+    files.add(
+        "local/ui",
+        "lib",
+        "pub opaque Window;impl Window{pub import fn close(self);import fn private(self);}",
+    );
+    let mut project = Project::default();
+    project.enable_index();
+    project.compile("local", &mut files, false).unwrap();
+    let methods = project
+        .receiver_methods(Some("local/main.tyl"), source.find("w.close").unwrap())
+        .unwrap();
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0].0, "close");
+    let (file, bytes, span) = project.locate(methods[0].1).unwrap();
+    assert_eq!(file, "local/ui/lib.tyl");
+    assert_eq!(&bytes[span.start..span.end], b"close");
+}

@@ -135,7 +135,7 @@ fn shared_array_keeps_its_independent_snapshot() {
             for i in 0..n {
                 let a=add(empty(),i);
                 let b=add(a,10);
-                sum=sum+a.items.len()+b.items.get(0)+b.items.get(1);
+                sum=sum+a.items.len()+b.items[0]+b.items[1];
             }
             sum
         }
@@ -164,7 +164,7 @@ fn private_append_chain_fuses_and_only_constant_fields_leave_loop() {
             let mut sum=0;
             for i in 0..n {
                 let xs=Vec<Property>().push(property(7)).push(property(i));
-                sum=sum+xs.get(0).value+xs.get(1).value;
+                sum=sum+xs[0].value+xs[1].value;
             }
             sum
         }
@@ -219,7 +219,7 @@ fn append_does_not_cross_a_checked_expression() {
             let mut sum=0;
             for i in 0..n {
                 let xs=Vec<i64>(5).push(4/i);
-                sum=sum+xs.get(0);
+                sum=sum+xs[0];
             }
             sum
         }
@@ -248,12 +248,12 @@ fn nested_and_sequential_loops_keep_dynamic_values_local() {
                 if i==1 {continue;}
                 for j in 0..n {
                     let xs=Vec<Pair>().push(Pair{a:2,b:3}).push(Pair{a:i,b:j});
-                    sum=sum+xs.get(0).a+xs.get(1).a+xs.get(1).b;
+                    sum=sum+xs[0].a+xs[1].a+xs[1].b;
                 }
             }
             for i in 0..n {
                 let ys=Vec<Pair>().push(Pair{a:4,b:5});
-                sum=sum+ys.get(0).b;
+                sum=sum+ys[0].b;
             }
             sum
         }

@@ -121,9 +121,48 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 ```
 
 - `pub fn` 允许类型化查找。查找时核对 0 至 8 个参数和结果类型，缓存函数索引。单参数写成 `(arg,)`。调用仍检查模块身份、签名、权限、工作区和 fuel。
-- Rust 的 `#[tyle::export]` 生成同名模块，提供 `declaration()` 与 `grant(&module, &mut vm.runtime, cost)`。声明由宿主在编译前拼入源文件，成本在导入执行前扣除。用 `vm.runtime.link(&module)` 在启动前检查所有导入。注册过宏绑定的 Runtime 只接受当前注册表，替换模块后重新创建 Runtime 并显式授权。
+- Rust 自由函数上的 `#[tyle::export]` 生成同名模块，提供 `declaration()` 与 `grant(&module, &mut vm.runtime, cost)`。声明由宿主在编译前拼入源文件，成本在导入执行前扣除。用 `vm.runtime.link(&module)` 在启动前检查所有导入。注册过宏绑定的 Runtime 只接受当前注册表，替换模块后重新创建 Runtime 并显式授权。
+- `#[derive(Tyle)] #[tyle(opaque)]` 为具体 Rust 结构体或枚举生成同名 opaque 声明。字段保持私有。高层绑定只接受 `Arc<T>`，不能直接传入 T、&T 或 Box<T>。借用对象使用底层 [tyle::vm::HostPtr](RUNTIME.md#rust-对象与动态分发)。
+
 - `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/tests/bindings.rs)。
 - 绑定宏依赖 Rust crate 名 `tyle`。生成的声明参与正常的名称检查和语法检查，源位置按拼接后的文本计算。程序员仍需选择权限、执行预算和宿主对象的生命周期。
+
+## 导出 opaque 方法
+
+```rust
+use std::sync::Arc;
+use tyle::{Host, Tyle};
+
+#[derive(Tyle)]
+#[tyle(opaque)]
+struct Window { width: i64 }
+
+#[tyle::export]
+impl Window {
+    pub fn width(&self) -> i64 { self.width }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = Host::new().export(Window::binding(2)).load(
+        "pub fn measure(w: Window) -> i64 { w.width() }"
+    )?;
+    assert_eq!(app.call::<i64>("measure", (Arc::new(Window { width: 800 }),))?, 800);
+    Ok(())
+}
+```
+
+每个类型用一个带标记的固有 impl 集中列出要导出的方法。宏只收集其中的 `pub fn`，要求同步、非泛型和 `&self`，其他公开函数请放到未标记的 impl 中。支持命名实参、`#[tyle(default = ...)]` 参数以及返回 `Arc<Self>`。方法接收者在调用期间借用堆持有的 Arc，无需为每次调用克隆 Arc。
+
+`Window::binding(cost)` 生成整组绑定，默认按 cost 收费。可在单个公开方法上写 `#[tyle(cost = 100)]` 覆盖默认值。只注册 `.ty::<Arc<Window>>()` 不会授权方法。用 `Arc::<Window>::declaration()` 查看类型声明，用 `Window::tyle_methods()` 查看生成的 impl。脚本可以另写 impl 添加方法。运行 `cargo run -q -p tyle --example window` 查看[完整示例](crates/tyle/examples/window.rs)。
+
+用 `Window::binding_with(2, |name, cost| match name { "width" => Some(cost), _ => None })` 只允许 width。策略在注册时接收方法名和已应用属性的费用，返回最终费用或 None。拒绝的方法不会生成导入或绑定。
+
+`host.sdk()?` 返回经过编译检查的 Tyle 声明文本，包含所选方法及其 Rust 行文档。可放入 [LSP 的 preludes 配置](TOOLING.md#宿主提供的类型声明)。声明文件不包含宿主授权。运行以下命令生成并检查示例 SDK。
+
+```sh
+cargo run -q -p tyle --example window -- --sdk > /tmp/window-sdk.tyl
+cargo run -q -p tyle-cli -- check /tmp/window-sdk.tyl
+```
 
 ## 可选 JIT 引擎
 
@@ -142,7 +181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 宿主在验证后编译指定的公开入口。重复名称只编译一次，再次配置 `.jit()` 会覆盖前一次选择。`Script` 的克隆共享机器码。未知名称、私有入口和后端编译错误会使加载失败。后端不支持的函数保留解释执行，`jit_code_bytes` 返回 `None`。执行期间的 Trap 直接返回，保留 fuel 和源码位置，不重试。
 
-只有 `Script`、`Workspace` 和 `Session` 的同步 `call` 使用已编译入口。开启 profiling、异步调用、直接调用 VM 或 Callback、脚本内部调用仍走解释器。Cranelift 目前只处理使用 i64、f64 和 bool 的无调用数值函数，支持分支与循环。原生栈和编译内存没有纳入 VM 预算，仅在 Linux x86-64 测试。详见[支持范围和基准](experiments/jit/README.md)。
+只有 `Script`、`Workspace` 和 `Session` 的同步 `call` 使用已编译入口。开启 profiling、异步调用、直接调用 VM 或 Callback 时仍走解释器。Cranelift 支持 i64、f64、bool 的算术、比较、取负、分支、循环和 i64 的按位与、或、异或、取反。入口可以直接调用可内联的短标量函数。内联保留每条指令的 fuel 与源码位置，宿主只给一帧时有调用的入口回退到 VM。原生栈和编译内存没有纳入 VM 预算，仅在 Linux x86-64 测试。详见[支持范围和基准](experiments/jit/README.md)。
 
 自定义引擎只需打开 `jit`，实现 `tyle::jit::Engine` 与 `tyle::jit::Executable`。引擎是可信宿主代码，必须自行维持解释器语义和计费，只接管无需 VM 堆和宿主授权的函数。返回 `Ok(None)` 可跳过不支持的入口。
 
@@ -165,7 +204,7 @@ let widget = WidgetBinding::new(21_i64);
 assert_eq!(script.call::<i64>("paint", (widget,), 1000)?, 42);
 ```
 
-宏会收集方法签名依赖的派生类型。WidgetBinding 持有实现对象，克隆时共享同一个对象。每次传入脚本都会在本次 VM 中登记句柄，生成的 WidgetAdapter 可以传给脚本里的 Widget 接口。只有注册 binding 才会授权方法。若要使用借用对象或提前撤销句柄，使用底层 grant 和 HostPtr。
+宏会收集方法签名依赖的派生类型。WidgetBinding 持有实现对象，克隆时共享同一个对象。同一 VM 中重复传入时复用仍然存活的 RustWidget 句柄，生成的 WidgetAdapter 可以传给脚本里的 Widget 接口。只有注册 binding 才会授权方法。若要使用借用对象或提前撤销句柄，使用底层 grant 和 HostPtr。
 
 ## 类型映射
 
@@ -179,7 +218,7 @@ assert_eq!(script.call::<i64>("paint", (widget,), 1000)?, 42);
 | `Vec<T>` | `Vec<T>` | 按元素转换 |
 | `[T; N]` | `Array<T, N>` | 函数绑定检查元素类型和长度，按值复制 |
 | Option<T>、Result<T,E> | 同名泛型 | 支持嵌套，Result 的 Err 与运行时 Trap 分离 |
-| Arc<T> | ptr<T> | T 实现 Tyle、Send、Sync 且为静态类型。共享原分配，GC 或撤销释放堆持有的强引用 |
+| Arc<T> | T | 仅限实现 Opaque 的宿主类型。共享原分配，GC 或撤销释放堆持有的强引用 |
 | 具名字段 struct、enum | 同名声明 | 用 `#[derive(tyle::Tyle)]`，引入 `use tyle::Tyle;` 后用 `T::declaration()` 生成声明 |
 | Callback<A,R> | str | 以公开函数名注册事件，转换时检查签名 |
 

@@ -755,13 +755,20 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     *budget -= n;
                 };
                 let mut word = stream.word(pc);
-                if let Word(Reduce, k, ..) = word {
-                    let reduction = &stream.reductions[k as usize];
+                if let Word(Reduce | Recurrence, k, ..) = word {
                     let available = fuel.min(*budget);
                     let mut left = available;
-                    reduction.advance(&mut slots[base..base + layout.size], &mut left);
+                    let frame = &mut slots[base..base + layout.size];
+                    word = if word.0 == Reduce {
+                        let reduction = &stream.reductions[k as usize];
+                        reduction.advance(frame, &mut left);
+                        reduction.first
+                    } else {
+                        let recurrence = &stream.recurrences[k as usize];
+                        recurrence.advance(frame, &mut left);
+                        recurrence.first
+                    };
                     debit(&mut fuel, budget, available - left);
-                    word = reduction.first;
                 }
                 debit(&mut fuel, budget, 1);
                 let Word(op, a, b, c) = word;
@@ -775,15 +782,20 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         .ok_or_else(|| fail(OutOfFuel))?;
                     Ok(())
                 };
-                if self.auto_gc
+                let collect_now = self.auto_gc
                     && matches!(
                         op,
                         Literal
                             | Concat
                             | Indexed
+                            | MapGetI64
+                            | BitAnd
+                            | BitOr
+                            | BitXor
                             | IntegerSlice
                             | ScalarArray
                             | SmallArray
+                            | CellPlain
                             | CellGet
                             | CellSet
                             | ClosureIs
@@ -793,8 +805,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             | Yield
                             | Return
                     )
-                    && self.runtime.heap.should_collect()
-                {
+                    && self.runtime.heap.should_collect();
+                if collect_now {
                     self.frames[top] = Frame {
                         id,
                         pc: here,
@@ -818,7 +830,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         .map_err(fail)?;
                 }
                 match op {
-                    Reduce => unreachable!(),
+                    Reduce | Recurrence => unreachable!(),
                     Imm => slots[d] = Slot(b as i16 as i64 as u64),
                     LoadBlock => {
                         let count =
@@ -855,6 +867,26 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                 pc = parent.pc;
                                 base = parent.base;
                                 dest = parent.dest;
+                            }
+                        }
+                    }
+                    ImmAddMove => {
+                        let n = b as i16 as i64;
+                        slots[d] = Slot(n as u64);
+                        if fuel.min(*budget) >= 2
+                            && let Some(v) = (slots[r].0 as i64).checked_add(n)
+                        {
+                            let tmp = stream.word(pc).1;
+                            let dst = stream.word(pc + 1).1;
+                            slots[base + tmp as usize] = Slot(v as u64);
+                            slots[base + dst as usize] = Slot(v as u64);
+                            pc += 2;
+                            debit(&mut fuel, budget, 2);
+                            if fuel.min(*budget) > 0
+                                && let Word(Jump, target, ..) = stream.word(pc)
+                            {
+                                debit(&mut fuel, budget, 1);
+                                pc = target as usize;
                             }
                         }
                     }
@@ -901,19 +933,77 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         }
                     }
                     Constant => slots[d] = stream.constants[b as usize],
+                    MoveTriple => {
+                        slots[d] = slots[l];
+                        if fuel.min(*budget) >= 2 {
+                            for off in 0..2 {
+                                let Word(_, dst, src, _) = stream.word(pc + off);
+                                slots[base + dst as usize] = slots[base + src as usize];
+                            }
+                            pc += 2;
+                            debit(&mut fuel, budget, 2);
+                        }
+                    }
+                    MoveLtBranch => {
+                        slots[d] = slots[l];
+                        if fuel.min(*budget) >= 2 {
+                            let lt = (slots[d].0 as i64) < slots[r].0 as i64;
+                            slots[base + stream.word(pc).1 as usize] = Slot(lt as u64);
+                            pc = if lt {
+                                pc + 2
+                            } else {
+                                stream.word(pc + 1).2 as usize
+                            };
+                            debit(&mut fuel, budget, 2);
+                        }
+                    }
                     Move if c == 1 => slots[d] = slots[l],
                     Move => {
                         charge(&mut fuel, c as usize)?;
                         slots.copy_within(l..l + c as usize, d)
                     }
-                    Add | AddMove => {
+                    Add | Sub | Mul => {
+                        // Straight-line scalar runs have no safe points. Settle
+                        // both budgets once, keeping the faulting PC precise.
+                        let end =
+                            pc.saturating_add(fuel.min(*budget).min(u16::MAX as u64) as usize);
+                        pc = here;
+                        let mut current = word;
+                        loop {
+                            let Word(kind, dst, left, right) = current;
+                            let x = base + left as usize;
+                            let y = base + right as usize;
+                            let result = match kind {
+                                Add | AddMove => (slots[x].0 as i64).checked_add(slots[y].0 as i64),
+                                Sub => (slots[x].0 as i64).checked_sub(slots[y].0 as i64),
+                                Mul => (slots[x].0 as i64).checked_mul(slots[y].0 as i64),
+                                Imm => Some(left as i16 as i64),
+                                Move if right == 1 => Some(slots[x].0 as i64),
+                                _ => break,
+                            };
+                            let Some(result) = result else {
+                                return Err(Failure {
+                                    trap: Overflow,
+                                    span: source_map.span(f, pc),
+                                });
+                            };
+                            slots[base + dst as usize] = Slot(result as u64);
+                            pc += 1;
+                            if pc == end {
+                                break;
+                            }
+                            current = stream.word(pc);
+                        }
+                        debit(&mut fuel, budget, (pc - here - 1) as u64);
+                    }
+                    AddMove => {
                         let value = Slot(
                             (slots[l].0 as i64)
                                 .checked_add(slots[r].0 as i64)
                                 .ok_or_else(|| fail(Overflow))? as u64,
                         );
                         slots[d] = value;
-                        if matches!(op, AddMove) && fuel.min(*budget) != 0 {
+                        if fuel.min(*budget) != 0 {
                             debit(&mut fuel, budget, 1);
                             slots[base + stream.word(pc).1 as usize] = value;
                             pc += 1;
@@ -938,14 +1028,12 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     Eq | Ne => {
                         slots[d] = Slot(((slots[l].0 == slots[r].0) == matches!(op, Eq)) as u64)
                     }
-                    Sub | Mul | Div => {
+                    Div => {
                         let (x, y) = (slots[l].0 as i64, slots[r].0 as i64);
-                        let n = match op {
-                            Sub => x.checked_sub(y),
-                            Mul => x.checked_mul(y),
-                            _ if y == 0 => return Err(fail(DivisionByZero)),
-                            _ => x.checked_div(y),
-                        };
+                        if y == 0 {
+                            return Err(fail(DivisionByZero));
+                        }
+                        let n = x.checked_div(y);
                         slots[d] = Slot(n.ok_or_else(|| fail(Overflow))? as u64)
                     }
                     Neg => {
@@ -1090,6 +1178,50 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         let start = l + 1 + i * w;
                         slots.copy_within(start..start + w, d);
                     }
+                    BitAnd | BitOr | BitXor => {
+                        fuel = fuel.checked_sub(1).ok_or_else(|| fail(OutOfFuel))?;
+                        // No allocations or new roots between bit operations.
+                        // Following a collection retain each subsequent GC poll.
+                        let mut current = word;
+                        loop {
+                            let Word(kind, dst, left, right) = current;
+                            let x = slots[base + left as usize].0;
+                            let y = slots[base + right as usize].0;
+                            slots[base + dst as usize] = Slot(match kind {
+                                BitAnd => x & y,
+                                BitOr => x | y,
+                                _ => x ^ y,
+                            });
+                            if *budget == 0 || fuel == 0 {
+                                break;
+                            }
+                            match stream.word(pc) {
+                                next @ Word(BitAnd | BitOr | BitXor, ..)
+                                    if !collect_now && fuel >= 2 =>
+                                {
+                                    current = next;
+                                    fuel -= 2;
+                                    *budget -= 1;
+                                    pc += 1;
+                                }
+                                Word(Move, to, from, 1) => {
+                                    slots[base + to as usize] = slots[base + from as usize];
+                                    debit(&mut fuel, budget, 1);
+                                    pc += 1;
+                                    break;
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                    MapGetI64 => {
+                        let v = self
+                            .runtime
+                            .heap
+                            .get_i64_key(slots[l].0, slots[r].0 as i64, &mut fuel)
+                            .map_err(fail)?;
+                        slots[d] = Slot::encode(v);
+                    }
                     ArrayGet => {
                         fuel = fuel.checked_sub(1).ok_or_else(|| fail(OutOfFuel))?;
                         let index = usize::try_from(slots[r].0).map_err(|_| fail(Bounds))?;
@@ -1183,6 +1315,19 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     }
                     // Verification fixes these signatures. Preserve the native
                     // payload charges, GC safe points and one PC per operation.
+                    CellPlain => {
+                        let ty = types.decode_type(c as u64).unwrap();
+                        let width = types.width(ty);
+                        fuel = fuel
+                            .checked_sub(width as u64 + 1)
+                            .ok_or_else(|| fail(OutOfFuel))?;
+                        let data = self
+                            .runtime
+                            .heap
+                            .plain_fields(slots[l].0, ty)
+                            .map_err(fail)?;
+                        store_fields(slots, d, width, data).map_err(fail)?;
+                    }
                     CellGet | CellSet | ClosureIs | Capture => {
                         let Op::Native(target, ref n, ref regs) = *source_map.payload(f, here)
                         else {
@@ -1195,13 +1340,6 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             CellGet => {
                                 charge(&mut fuel, c as usize)?;
                                 fuel = fuel.checked_sub(2).ok_or_else(|| fail(OutOfFuel))?;
-                                let ty = f.regs[target];
-                                if types.inline(ty) {
-                                    let data =
-                                        self.runtime.heap.inline_fields(v, ty).map_err(fail)?;
-                                    store_fields(slots, d, c as usize, data).map_err(fail)?;
-                                    continue;
-                                }
                                 self.runtime.heap.read_cell(v, &mut fuel).map_err(fail)?
                             }
                             CellSet => {
@@ -1397,6 +1535,12 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         }
                     }
                     Is => slots[d] = Slot((slots[l].0 == c as u64) as u64),
+                    ReadSlot => {
+                        if slots[l].0 != u64::from(c >> 8) {
+                            return Err(fail(InvalidVariant));
+                        }
+                        slots[d] = slots[l + usize::from(c & 255)];
+                    }
                     Read => {
                         if slots[l].0 != c as u64 {
                             return Err(fail(InvalidVariant));
@@ -1427,6 +1571,25 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             .filter(|&n| n <= slot_end)
                             .ok_or_else(|| fail(SlotLimit))?;
                         if let Some(regs) = args {
+                            // An arithmetic leaf returns after two instructions.
+                            // Fall through on overflow to keep the callee span.
+                            if let Some(op) = self.module.streams[callee].pair
+                                && fuel.min(*budget) >= 2
+                                && !(self.auto_gc && self.runtime.heap.should_collect())
+                            {
+                                let x = slots[at(regs[0])].0 as i64;
+                                let y = slots[at(regs[1])].0 as i64;
+                                if let Some(z) = match op {
+                                    Bin::Add => x.checked_add(y),
+                                    Bin::Mul => x.checked_mul(y),
+                                    Bin::Sub => x.checked_sub(y),
+                                    _ => unreachable!(),
+                                } {
+                                    slots[d] = Slot(z as u64);
+                                    debit(&mut fuel, budget, 2);
+                                    continue;
+                                }
+                            }
                             for &s in regs {
                                 charge(&mut fuel, width(s))?
                             }

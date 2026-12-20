@@ -296,10 +296,70 @@ impl Server {
         if plain && let Some(reply) = editor::declaration(text, uri, start, member, hover) {
             return reply;
         }
+        if let project::Scope::Receiver(pos) = scope {
+            let prelude = if path.is_none() {
+                editor::prefix(&self.preludes, uri)
+            } else {
+                ""
+            };
+            let src = format!("{prelude}{text}");
+            let mut methods = BTreeMap::new();
+            if let Some(resolved) = project.receiver_methods(path, pos + shift) {
+                methods.extend(
+                    resolved
+                        .into_iter()
+                        .map(|(name, span)| (name, (span, false))),
+                );
+            } else if let Some((ty, local)) = editor::incomplete_receiver(&src, pos + shift) {
+                if let Some(file) = path
+                    && let Some(index) = project.index()
+                {
+                    methods.extend(
+                        index
+                            .type_methods(file, &ty)
+                            .iter()
+                            .map(|(name, span)| (name.as_str(), (*span, false))),
+                    );
+                }
+                methods.extend(local.into_iter().map(|(name, span)| (name, (span, true))));
+            }
+            if complete {
+                return Json::Array(
+                    methods
+                        .keys()
+                        .filter(|name| name.starts_with(prefix))
+                        .take(2048)
+                        .map(|name| json!({"label":name,"kind":2}))
+                        .collect(),
+                );
+            }
+            let Some(&(span, local)) = methods.get(member) else {
+                return empty;
+            };
+            if path.is_some() && !local {
+                if !hover {
+                    return project::location(project, span).unwrap_or(empty);
+                }
+                if let Some((_, bytes, s)) = project.locate(span)
+                    && let Ok(source) = std::str::from_utf8(bytes)
+                    && let Some(detail) = editor::method_detail(source, s.start)
+                {
+                    return editor::hover(text, start, member, &detail);
+                }
+            } else if hover {
+                if let Some(detail) = editor::method_detail(&src, span.start) {
+                    return editor::hover(text, start, member, &detail);
+                }
+            } else if span.start >= shift {
+                return json!({"uri":uri,"range":range(text,span.start-shift,span.end-shift)});
+            }
+            return empty;
+        }
         let (Some(file), Some(index)) = (path, project.index()) else {
             return empty;
         };
         let (exports, kind) = match scope {
+            project::Scope::Receiver(_) => unreachable!(),
             project::Scope::Prelude => (index.prelude_exports(file), None),
             project::Scope::Namespace(qualifier) => {
                 let exports = index.exports(file, qualifier);

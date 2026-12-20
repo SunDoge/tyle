@@ -94,19 +94,22 @@ type Install = dyn Fn(&Module, &mut Runtime) -> Result<(), Trap> + Send + Sync;
 /// A declaration paired with its explicit capability grant.
 pub struct Binding {
     declaration: String,
-    types: fn(&mut Declarations),
+    types: Box<dyn Fn(&mut Declarations) + Send + Sync>,
     install: Box<Install>,
 }
 impl Binding {
+    pub fn declaration(&self) -> &str {
+        &self.declaration
+    }
     #[doc(hidden)]
     pub fn new(
         declaration: String,
-        types: fn(&mut Declarations),
+        types: impl Fn(&mut Declarations) + Send + Sync + 'static,
         install: impl Fn(&Module, &mut Runtime) -> Result<(), Trap> + Send + Sync + 'static,
     ) -> Self {
         Self {
             declaration,
-            types,
+            types: Box::new(types),
             install: Box::new(install),
         }
     }
@@ -252,6 +255,36 @@ impl Host {
             install,
         ))
     }
+    fn append_sdk(&self, input: &mut String) -> Result<(), BindError> {
+        if let Some(name) = &self.invalid {
+            return Err(BindError::InvalidName { name: name.clone() });
+        }
+        if let Some(name) = &self.types.conflict {
+            return Err(BindError::TypeConflict { name: name.clone() });
+        }
+        if !self.types.text.is_empty() || !self.imports.is_empty() {
+            if !input.is_empty() {
+                input.push('\n');
+            }
+            input.push_str(&self.types.text);
+            for binding in &self.imports {
+                input.push_str(&binding.declaration);
+                input.push('\n');
+            }
+        }
+        check_source_size(input.len())
+    }
+    /// Emit a standalone, checked .tyl prelude containing only granted imports.
+    pub fn sdk(&self) -> Result<String, BindError> {
+        let mut source = String::new();
+        self.append_sdk(&mut source)?;
+        let module = Module::compile(&source)?;
+        for check in &self.types.checks {
+            check(module.registry())?;
+        }
+        Ok(source)
+    }
+
     /// Each call receives a clone of the closure. Use Arc to share captured state.
     pub fn bind<A: Arguments, H: HostFn<A> + Clone>(self, name: &str, cost: u64, host: H) -> Self
     where
@@ -306,32 +339,18 @@ impl Host {
         compiler: &extension::Compiler,
         source: &str,
     ) -> Result<(Script, extension::Artifacts), BindError> {
-        if let Some(name) = self.invalid {
-            return Err(BindError::InvalidName { name });
-        }
-        if let Some(name) = self.types.conflict {
-            return Err(BindError::TypeConflict { name });
-        }
         if self.depth == 0 {
             return Err(Trap::StackLimit.into());
         }
         // Keep diagnostics in the user's original byte coordinates.
         check_source_size(source.len())?;
         let mut input = source.to_owned();
-        if !self.types.text.is_empty() || !self.imports.is_empty() {
-            input.push('\n');
-        }
-        input.push_str(&self.types.text);
-        let mut grants = Vec::new();
-        for binding in self.imports {
-            input.push_str(&binding.declaration);
-            input.push('\n');
-            grants.push(binding.install);
-        }
+        self.append_sdk(&mut input)?;
+        let grants: Vec<_> = self.imports.into_iter().map(|b| b.install).collect();
         let (verified, artifacts) = compiler.compile(input)?;
         // Compile before packing the IR to avoid retaining an expanded copy.
         #[cfg(feature = "jit")]
-        let jit = host_jit::Entries::compile(self.jit, &verified)?;
+        let jit = host_jit::Entries::compile(self.jit, &verified, self.depth)?;
         let module = Module::from_verified(if self.compact {
             verified.compact_ir()
         } else {

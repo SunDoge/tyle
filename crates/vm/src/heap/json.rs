@@ -38,6 +38,33 @@ impl Heap<'_> {
         self.bytes.extend_from_slice(b);
         Ok(())
     }
+    pub(crate) fn reflect_methods(&mut self, types: &Registry, ty: Type) -> Result<Value, Trap> {
+        self.prepare()?;
+        let start = self.bytes.len();
+        let result = (|| {
+            self.append(b"[")?;
+            for (i, m) in types.methods(ty).enumerate() {
+                if i > 0 {
+                    self.append(b",")?;
+                }
+                self.append(br#"{"name":"#)?;
+                self.quoted(&m.name)?;
+                self.append(br#","signature":"#)?;
+                self.quoted(&m.signature)?;
+                self.append(br#","imported":"#)?;
+                self.append(if m.imported { b"true" } else { b"false" })?;
+                self.append(br#","no_suspend":"#)?;
+                self.append(if m.no_suspend { b"true" } else { b"false" })?;
+                self.append(b"}")?;
+            }
+            self.append(b"]")
+        })();
+        if let Err(e) = result {
+            self.bytes.truncate(start);
+            return Err(e);
+        }
+        Ok(self.publish_tail(Type::Str, Stored::Bytes(start..self.bytes.len())))
+    }
     pub(crate) fn reflect(
         &mut self,
         desc: &Descriptor,

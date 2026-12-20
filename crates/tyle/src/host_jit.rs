@@ -32,6 +32,7 @@ impl Entries {
     pub(crate) fn compile(
         plan: Option<Plan>,
         module: &ir::VerifiedModule,
+        depth: usize,
     ) -> Result<Self, BindError> {
         let Some(plan) = plan else {
             return Ok(Self::default());
@@ -43,6 +44,14 @@ impl Entries {
             }
             if !module.registry().is_public(&name) {
                 return Err(Trap::PermissionDenied.into());
+            }
+            // Inlining a call must not bypass a host's one-frame limit.
+            if depth == 1
+                && module
+                    .function(&name)
+                    .is_some_and(|f| f.code.iter().any(|i| matches!(i.op, ir::Op::Call(..))))
+            {
+                continue;
             }
             if let Some(code) =
                 plan.engine

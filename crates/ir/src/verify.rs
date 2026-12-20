@@ -252,7 +252,9 @@ fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
             input.is_some()
                 && input == ty(r)
                 && match b {
-                    Bin::Eq | Bin::Ne => !types.inline(input.unwrap()) && ty(d) == Some(Bool),
+                    Bin::Eq | Bin::Ne => {
+                        types.scalar_equality(input.unwrap()) && ty(d) == Some(Bool)
+                    }
                     Bin::Lt => input.is_some_and(Type::is_numeric) && ty(d) == Some(Bool),
                     _ => input.is_some_and(Type::is_numeric) && ty(d) == input,
                 }

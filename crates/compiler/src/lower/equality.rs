@@ -2,6 +2,13 @@
 //! Never compare the raw slots of an aggregate (padding, floats, text handles).
 use super::*;
 
+fn structural(types: &Registry, t: Type) -> bool {
+    types.inline(t)
+        && (types.option_element(t).is_some()
+            || types.fixed_array(t).is_some()
+            || types.name(t).starts_with("Tuple<")
+            || types.name(t).starts_with("Result<"))
+}
 pub(super) fn validate(types: &Registry, generics: &generic::Generics) -> Result<()> {
     // Option, Result, tuples and fixed arrays carry their elements inline.
     // Check each shared layout only once, even under repeated nesting.
@@ -16,13 +23,8 @@ pub(super) fn validate(types: &Registry, generics: &generic::Generics) -> Result
         }
         for case in types.descriptor(ty).unwrap().variants() {
             for (name, t) in &case.fields {
-                if matches!(t, Type::Named(_)) && !generics.equality.contains_key(t) {
-                    if types.inline(*t)
-                        && (types.option_element(*t).is_some()
-                            || types.fixed_array(*t).is_some()
-                            || types.name(*t).starts_with("Tuple<")
-                            || types.name(*t).starts_with("Result<"))
-                    {
+                if !types.scalar_equality(*t) && !generics.equality.contains_key(t) {
+                    if structural(types, *t) {
                         pending.push((*t, span));
                         continue;
                     }
@@ -45,6 +47,48 @@ pub(super) fn validate(types: &Registry, generics: &generic::Generics) -> Result
 }
 
 impl Builder<'_> {
+    // Iterate with ordinary metered IR. Maps compare by key, independently
+    // of insertion order. Guard the lookup before emitting a trapping Get.
+    pub(super) fn collection_eq(&mut self, a: Reg, b: Reg, map: bool, s: Span) -> Result<Reg> {
+        let n = self.native(Native::Length, vec![a], s)?;
+        let m = self.native(Native::Length, vec![b], s)?;
+        let out = self.reg(Type::Bool, s)?;
+        self.emit(Op::Binary(out, Bin::Eq, n, m), s);
+        let size_mismatch = self.emit(Op::JumpIfFalse(out, 0), s);
+        let i = self.literal(Value::I64(0), s)?;
+        let one = self.literal(Value::I64(1), s)?;
+        let more = self.reg(Type::Bool, s)?;
+        let head = self.emit(Op::Binary(more, Bin::Lt, i, n), s);
+        let end = self.emit(Op::JumpIfFalse(more, 0), s);
+        let mut missing = None;
+        let (left, key) = if map {
+            let key = self.native(Native::KeyAt, vec![a, i], s)?;
+            let present = self.native(Native::Library(Library::ContainsKey), vec![b, key], s)?;
+            self.emit(Op::Move(out, present), s);
+            missing = Some(self.emit(Op::JumpIfFalse(out, 0), s));
+            (self.native(Native::ValueAt, vec![a, i], s)?, key)
+        } else {
+            (self.native(Native::Get, vec![a, i], s)?, i)
+        };
+        let right = self.native(Native::Get, vec![b, key], s)?;
+        if self.types.scalar_equality(self.regs[left]) {
+            self.emit(Op::Binary(out, Bin::Eq, left, right), s);
+        } else {
+            let eq = self.derived_eq(left, right, Bin::Eq, s)?;
+            self.emit(Op::Move(out, eq), s);
+        }
+        let different = self.emit(Op::JumpIfFalse(out, 0), s);
+        self.update(i, Bin::Add, one, s)?;
+        self.emit(Op::Jump(head), s);
+        for pc in [Some(size_mismatch), Some(end), missing, Some(different)]
+            .into_iter()
+            .flatten()
+        {
+            self.patch(pc);
+        }
+        Ok(out)
+    }
+
     pub(super) fn derived_eq(&mut self, a: Reg, b: Reg, op: Bin, s: Span) -> Result<Reg> {
         let out = self.reg(Type::Bool, s)?;
         let mut fail = vec![];
@@ -72,7 +116,11 @@ impl Builder<'_> {
         if depth > 64 {
             return Err(limit(s));
         }
-        let desc = self.types.descriptor(self.regs[a]).unwrap();
+        let ty = self.regs[a];
+        if !self.generics.equality.contains_key(&ty) && !structural(self.types, ty) {
+            return Err(not_comparable(self.types, ty, s));
+        }
+        let desc = self.types.descriptor(ty).unwrap();
         let mut done = vec![];
         for (tag, case) in desc.variants().iter().enumerate() {
             let next = if desc.variants().len() > 1 {
@@ -93,6 +141,9 @@ impl Builder<'_> {
                 if self.types.inline(ty) {
                     self.compare_fields(x, y, fail, s, depth + 1)?;
                 } else {
+                    if !self.types.scalar_equality(ty) {
+                        return Err(not_comparable(self.types, ty, s));
+                    }
                     let test = self.reg(Type::Bool, s)?;
                     self.emit(Op::Binary(test, Bin::Eq, x, y), s);
                     fail.push(self.emit(Op::JumpIfFalse(test, 0), s));
@@ -107,5 +158,17 @@ impl Builder<'_> {
             self.patch(branch);
         }
         Ok(())
+    }
+}
+
+pub(super) fn not_comparable(types: &Registry, ty: Type, span: Span) -> Diagnostic {
+    Diagnostic {
+        code: "E202",
+        span,
+        message: format!(
+            "operator requires comparable operands, found {}",
+            types.name(ty)
+        )
+        .into(),
     }
 }

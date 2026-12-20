@@ -100,9 +100,9 @@ impl Interfaces {
         for (&t, &span) in &self.receivers {
             if !matches!(
                 types.descriptor(t).map(|d| &d.kind),
-                Some(Kind::Struct(_) | Kind::Enum(_))
+                Some(Kind::Struct(_) | Kind::Enum(_) | Kind::Opaque)
             ) {
-                return Err(error(span, "impl requires a struct or enum"));
+                return Err(error(span, "impl requires a struct, enum or opaque type"));
             }
         }
         // Bound inherited signature comparisons, including the number of
@@ -125,6 +125,9 @@ impl Interfaces {
                 for b in bases {
                     spend(self.methods[b].len(), *s)?;
                     for (name, sig) in self.methods[b].clone() {
+                        types
+                            .inherit_method(t, *b, &name)
+                            .map_err(|m| error(*s, m))?;
                         if let Some(old) =
                             self.methods.get_mut(&t).unwrap().insert(name, sig.clone())
                             && old != sig
@@ -244,6 +247,12 @@ impl<'a> Builder<'a> {
             self.require(r, target, s)
         }
     }
+    pub(super) fn check_write(&self, reg: Reg, span: Span) -> Result<()> {
+        if let Some((_, outer)) = self.pending_receivers.iter().find(|(r, _)| *r == reg) {
+            return Err(Diagnostic{code:"E265",span,message:format!("cannot write the receiver while evaluating arguments of the mutable method at byte {}. Bind the argument first",outer.start).into()});
+        }
+        Ok(())
+    }
     pub(super) fn method(
         &mut self,
         source: &Expr<'a>,
@@ -266,6 +275,37 @@ impl<'a> Builder<'a> {
             None
         };
         self.receiver_method(r, n, args, s, target)
+    }
+
+    pub(super) fn method_inputs(
+        &mut self,
+        r: Reg,
+        name: &str,
+        args: &[Expr<'a>],
+        s: Span,
+    ) -> Result<Vec<Reg>> {
+        let sig = self
+            .generics
+            .interfaces
+            .methods
+            .get(&self.regs[r])
+            .and_then(|m| m.get(name))
+            .ok_or_else(|| error(s, "unknown receiver method"))?;
+        let defaults = sig.default_id.map(|id| &self.generics.method_defaults[id]);
+        let mut inputs = self.bind_inputs(
+            arguments::actuals(args),
+            sig.inputs.len(),
+            |i| arguments::Formal {
+                name: &sig.labels[i],
+                annotation: sig.inputs[i],
+                default: defaults.and_then(|d| d.get(&i)).map(|(_, e)| e),
+            },
+            arguments::Site::Call { trailing: false },
+            None,
+            s,
+        )?;
+        inputs.insert(0, r);
+        Ok(inputs)
     }
 
     pub(super) fn receiver_method(
@@ -302,20 +342,17 @@ impl<'a> Builder<'a> {
                 self.effects.forbidden = Some(s);
             }
         }
-        let defaults = sig.default_id.map(|id| &self.generics.method_defaults[id]);
-        let mut inputs = self.bind_inputs(
-            arguments::actuals(args),
-            sig.inputs.len(),
-            |i| arguments::Formal {
-                name: &sig.labels[i],
-                annotation: sig.inputs[i],
-                default: defaults.and_then(|d| d.get(&i)).map(|(_, e)| e),
-            },
-            arguments::Site::Call { trailing: false },
-            None,
-            s,
-        )?;
-        inputs.insert(0, r);
+        if sig.mutable {
+            let dest = target.ok_or_else(|| {
+                diag("E254", "method requires a mutable receiver binding", n.span)
+            })?;
+            self.check_write(dest, n.span)?;
+            self.pending_receivers.push((dest, n.span));
+        }
+        let mut inputs = self.method_inputs(r, n.text, args, s)?;
+        if sig.mutable {
+            self.pending_receivers.pop();
+        }
         self.dispatch(r, sig.result, s, |b, x| {
             *b.work = b.work.checked_sub(inputs.len()).ok_or_else(|| limit(s))?;
             let key = format!("{}${}", b.types.name(b.regs[x]), n.text);

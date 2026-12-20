@@ -97,7 +97,8 @@ pub(super) fn prefix_with(
                 ));
             }
         } else if attr == Attribute::Suspend
-            || attr == Attribute::Trailing && src.get(*i).is_some_and(|t| t.text == "import")
+            || matches!(attr, Attribute::Trailing | Attribute::NoSuspend)
+                && src.get(*i).is_some_and(|t| t.text == "import")
         {
             if src.get(*i).is_none_or(|t| t.text != "import") {
                 return Err(misplaced(hash.span));
@@ -156,14 +157,44 @@ pub(super) fn parameters(item: &mut Vec<Token>) -> Result<()> {
 
 pub(super) struct FieldAttribute<'a> {
     rule: JsonField,
+    use_field_default: bool,
     default: Option<(bool, Token<'a>)>,
 }
 fn invalid_field(s: Span) -> Diagnostic {
     diag("E242", "invalid or duplicate JSON field rule", s)
 }
 impl FieldAttribute<'_> {
-    pub(super) fn resolve(mut self, ty: Type) -> Result<JsonField> {
+    pub(super) fn resolve(mut self, ty: Type, field: Option<&Expr>) -> Result<JsonField> {
+        if self.use_field_default {
+            let err = || {
+                diag(
+                    "E242",
+                    "#[json(default)] requires a numeric, bool or str field default",
+                    self.rule.span,
+                )
+            };
+            let expr = field.ok_or_else(err)?;
+            self.rule.default = Some(match &expr.kind {
+                Expression::Literal(Value::Bool(b)) if ty == Type::Bool => {
+                    JsonDefault::Scalar(Value::Bool(*b))
+                }
+                Expression::Number(n) if ty.is_numeric() => {
+                    JsonDefault::Scalar(n.value(Some(ty), expr.span)?)
+                }
+                Expression::Data(Type::Str, data) if ty == Type::Str => {
+                    JsonDefault::Text(String::from_utf8(data.to_vec()).map_err(|_| err())?)
+                }
+                _ => return Err(err()),
+            });
+        }
         if let Some((negative, t)) = self.default {
+            if field.is_some() {
+                return Err(diag(
+                    "E242",
+                    "use #[json(default)] to reuse the field default",
+                    t.span,
+                ));
+            }
             let d = match t.text {
                 "true" | "false" if !negative && ty == Type::Bool => {
                     JsonDefault::Scalar(Value::Bool(t.text == "true"))
@@ -196,11 +227,14 @@ impl<'a> Parser<'a> {
                 span,
                 ..Default::default()
             },
+            use_field_default: false,
             default: None,
         };
         loop {
             let key = self.take()?;
-            self.expect("=")?;
+            if key.text != "default" {
+                self.expect("=")?;
+            }
             match key.text {
                 "rename" if attr.rule.rename.is_none() => {
                     attr.rule.rename = Some(
@@ -211,8 +245,12 @@ impl<'a> Parser<'a> {
                 "validate" if attr.rule.validate.is_none() => {
                     attr.rule.validate = Some(self.name()?.text.into())
                 }
-                "default" if attr.default.is_none() => {
-                    attr.default = Some((self.eat("-"), self.take()?))
+                "default" if attr.default.is_none() && !attr.use_field_default => {
+                    if self.eat("=") {
+                        attr.default = Some((self.eat("-"), self.take()?));
+                    } else {
+                        attr.use_field_default = true;
+                    }
                 }
                 _ => return Err(invalid_field(key.span)),
             }

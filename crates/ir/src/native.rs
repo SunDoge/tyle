@@ -33,6 +33,7 @@ pub enum Native {
     ValueAt,
     Fields,
     Variants,
+    Methods,
     Name,
     Decode(Type, Type),
     Encode(Type),
@@ -137,7 +138,7 @@ impl Native {
             (Keys(out), [t]) if matches!((container(types,*t),container(types,*out)),(Some(Kind::Map(k,_)),Some(Kind::Array(e)))if e==k) => {
                 Some(*out)
             }
-            (Fields | Variants | Name, [Type::Type]) => Some(Str),
+            (Fields | Variants | Methods | Name, [Type::Type]) => Some(Str),
             (Encode(out), [arg]) if types.valid(*arg) && is_result(types, *out, Str) => Some(*out),
             (Decode(t, out), [Type::Type, Str]) | (Provider(t, out), [Type::Type])
                 if types.valid(*t) && is_result(types, *out, *t) =>

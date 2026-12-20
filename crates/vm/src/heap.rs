@@ -8,6 +8,7 @@ mod json;
 mod library;
 
 mod log;
+mod map;
 mod pointer;
 mod roots;
 use log::Log;
@@ -61,9 +62,9 @@ enum Stored<'a> {
     Collect(Range<usize>, usize),
     // Private array or aggregate storage. Never a script value.
     Buffer(Range<usize>, usize, buffer::Lookup),
-    External(u64),
-    Shared(std::sync::Arc<dyn std::any::Any + Send + Sync>),
-    Pointer(Option<&'a (dyn std::any::Any + Send + Sync)>),
+    External(Type, u64),
+    Shared(Type, std::sync::Arc<dyn std::any::Any + Send + Sync>),
+    Pointer(Type, Option<&'a (dyn std::any::Any + Send + Sync)>),
     Borrowed(&'a str),
     Owned(String),
 }
@@ -197,6 +198,7 @@ pub struct Heap<'a> {
     roots: Vec<(u32, std::sync::Weak<Value>)>,
     collections: usize,
     pub(crate) profile: Option<Profile>,
+    host_index: Pool<'a, pointer::Entry>,
     owner: HandleOwner,
     limits: Limits,
     actions: Log<'a, Action>,
@@ -217,7 +219,7 @@ pub struct Heap<'a> {
     incremental: Option<Incremental>,
     step_limit: usize,
     step_time: Option<std::time::Duration>,
-    map_hints: [u32; 64],
+    map_index: map::Index<'a>,
     last_live: usize,
     last_payload: usize,
 }
@@ -235,6 +237,7 @@ impl<'a> Heap<'a> {
         let owner = HandleOwner::fresh();
         Self {
             owner,
+            host_index: Vec::new_in(alloc),
             undo: None,
             roots: vec![],
             collections: 0,
@@ -255,7 +258,7 @@ impl<'a> Heap<'a> {
             incremental: Some(Incremental::default()),
             step_limit: incremental::MAX_WINDOW,
             step_time: None,
-            map_hints: [0; 64],
+            map_index: map::Index::new(alloc),
             last_live: 0,
             last_payload: 0,
         }
@@ -300,6 +303,8 @@ impl<'a> Heap<'a> {
     }
     pub fn reserved(&self) -> usize {
         self.owned_capacity
+            + self.map_index.reserved()
+            + self.host_index.capacity() * size_of::<pointer::Entry>()
             + self.actions.data.capacity()
             + self.records.data.capacity()
             + self.bytes.capacity()
@@ -813,12 +818,12 @@ impl<'a> Heap<'a> {
                 View::Bytes(b.bytes(&self.bytes)?)
             }
             Stored::Values(r) => View::Values(&self.values[r.clone()]),
-            Stored::External(k) => View::External(*k),
-            Stored::Shared(_) | Stored::Pointer(Some(_)) => View::Pointer,
+            Stored::External(_, k) => View::External(*k),
+            Stored::Shared(..) | Stored::Pointer(_, Some(_)) => View::Pointer,
             // The host recorder can inspect the initialized prefix. validate()
             // rejects this internal handle at every public argument boundary.
             Stored::Buffer(r, len, _) => View::Values(&self.values[r.start..r.start + len]),
-            Stored::Pointer(None) | Stored::Collect(..) => {
+            Stored::Pointer(_, None) | Stored::Collect(..) => {
                 return Err(Trap::InvalidHandle);
             }
         })
@@ -962,7 +967,7 @@ impl<'a> Heap<'a> {
     // The current heap owns every live frame. Callbacks that change its
     // identity abort before dispatch can resume.
     #[inline]
-    pub(crate) fn array_get(&self, bits: u64, index: usize) -> Result<Value, Trap> {
+    fn frame_values(&self, bits: u64) -> Result<&[Value], Trap> {
         let cell = self
             .cells
             .get(bits as u32 as usize)
@@ -973,7 +978,11 @@ impl<'a> Heap<'a> {
         let Some(Stored::Values(r)) = &cell.data else {
             return Err(Trap::InvalidHandle);
         };
-        self.values[r.clone()]
+        Ok(&self.values[r.clone()])
+    }
+    #[inline]
+    pub(crate) fn array_get(&self, bits: u64, index: usize) -> Result<Value, Trap> {
+        self.frame_values(bits)?
             .get(index)
             .copied()
             .ok_or(Trap::Bounds)
@@ -988,38 +997,13 @@ impl<'a> Heap<'a> {
         if !matches!(types.descriptor(ty).map(|d| &d.kind), Some(Kind::Opaque)) {
             return Err(Trap::SignatureMismatch);
         }
-        self.prepare_cell()?;
-        Ok(self.publish(ty, Stored::External(key)))
+        self.register_host(Stored::External(ty, key))
     }
     pub fn host_key(&self, v: Value) -> Result<u64, Trap> {
         match self.get(v)? {
             View::External(n) => Ok(n),
             _ => Err(Trap::InvalidHandle),
         }
-    }
-    // Immutable maps have unique keys. A hint owns no handle and is always
-    // checked against the current map, including after compaction and reuse.
-    pub(crate) fn map_find(&mut self, map: Value, key: Value) -> Result<Option<usize>, Trap> {
-        let values = self.values(map)?;
-        if values.len() < 32 {
-            return crate::native::find(self, values, key);
-        }
-        let hash = match key {
-            Value::Ref(h) => h.bits(),
-            _ => key.number_bits().unwrap_or_default(),
-        };
-        let bucket = hash.wrapping_mul(0x9e3779b97f4a7c15) as usize >> (usize::BITS - 6);
-        let at = self.map_hints[bucket] as usize;
-        if let Some(&candidate) = values.get(at)
-            && self.equal(candidate, key)?
-        {
-            return Ok(Some(at));
-        }
-        let pos = crate::native::find(self, values, key)?;
-        if let Some(i) = pos {
-            self.map_hints[bucket] = i as u32;
-        }
-        Ok(pos)
     }
     pub fn equal(&self, a: Value, b: Value) -> Result<bool, Trap> {
         if a.ty() != b.ty() {
@@ -1037,7 +1021,7 @@ impl<'a> Heap<'a> {
         }
         if matches!(v, Value::Ref(h) if h.generation() != 0) {
             return match self.stored(v)? {
-                Stored::Pointer(None) | Stored::Buffer(..) => Err(Trap::InvalidHandle),
+                Stored::Pointer(_, None) | Stored::Buffer(..) => Err(Trap::InvalidHandle),
                 // A collector travels in an array register. Only CollectFinish
                 // can materialize it as a contiguous array.
                 Stored::Collect(..)
@@ -1080,7 +1064,14 @@ impl<'a> Heap<'a> {
                 if self.step_time.is_some() {
                     16
                 } else {
-                    96.min(self.step_limit / 2)
+                    // Once survivors span a full sweep window, spread reclamation
+                    // across smaller bursts to reduce long pauses.
+                    let burst = if self.last_live >= incremental::MAX_WINDOW {
+                        64
+                    } else {
+                        96
+                    };
+                    burst.min(self.step_limit / 2)
                 },
                 16384,
             )
@@ -1215,6 +1206,8 @@ impl<'a> Heap<'a> {
             }
             c.marked = false;
         }
+        self.host_index
+            .retain(|e| self.cells[e.index as usize].data.is_some());
         self.last_live = self.live();
         if self.last_live == 0 {
             self.bytes.clear();

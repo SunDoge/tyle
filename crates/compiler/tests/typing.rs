@@ -17,7 +17,7 @@ fn contexts_and_literal_precision() {
         let pt=Point{x:4};
         let xs=Vec<f64>(5,6).push(7);
         let m=Map<i64,f64>().put(1,8);
-        return v+pt.x+xs.iter().sum()+take(9)+m.get(1);
+        return v+pt.x+xs.iter().sum()+take(9)+m[1];
     }"#;
     assert_eq!(run(src), Value::F64(41.0));
     assert_eq!(
@@ -75,7 +75,7 @@ fn infer_instantiations_from_types_not_tokens() {
     let src = r#"
     fn id<T>(x:T)->T{return x;}
     fn second<A,B>(x:A,y:B)->B{return y;}
-    fn first<T>(xs:Vec<T>)->T{return xs.get(0);}
+    fn first<T>(xs:Vec<T>)->T{return xs[0];}
     fn schema<T>(t:Type<T>)->type{return T;}
     fn main()->f64{
         let i=id(2);
@@ -112,7 +112,7 @@ fn recursive_specialization_and_iterator_callbacks() {
         if n<1{return a;}
         return repeat(a,n-1);
     }
-    fn lookup<K,V>(m:Map<K,Vec<V>>,k:K)->V{return m.get(k).get(0);}
+    fn lookup<K,V>(m:Map<K,Vec<V>>,k:K)->V{return m[k][0];}
     fn main()->i64{
         let m=Map<str,Vec<i64>>().put("k",Vec<i64>(5));
         let v=lookup(m,"k");

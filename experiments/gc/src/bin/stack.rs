@@ -15,7 +15,7 @@ fn main() {
             if depth > 0 {{ return walk(depth - 1, s{args}); }}
             for i in 0..4000 {{
                 let parts = "abcdefgh,ijklmnop".split(",");
-                let _ = parts.get(0) + parts.get(1);
+                let _ = parts[0] + parts[1];
             }}
             s
         }}"#

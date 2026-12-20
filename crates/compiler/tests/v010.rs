@@ -111,8 +111,8 @@ fn frozen_data_and_scoped_names() {
         "const N=M+1; const M=41; fn main()->i64{N}",
         "module a{const N:i64=42;} fn main()->i64{a::N}",
         r#"struct A{n:i64} struct B{a:A,s:str} const X=B{a:A{n:42},s:"abc"};fn main()->i64{X.a.n}"#,
-        r#"const M=Map<str,i64>().put("a",42);fn main()->i64{M.get("a")}"#,
-        "const A=Vec<i64>(42,0); fn main()->i64{A.get(0)}",
+        r#"const M=Map<str,i64>().put("a",42);fn main()->i64{M["a"]}"#,
+        "const A=Vec<i64>(42,0); fn main()->i64{A[0]}",
         "const X=if true {42} else {1/0};fn main()->i64{X}",
     ] {
         assert_eq!(run(src), Value::I64(42), "{src}");

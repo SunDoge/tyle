@@ -2,7 +2,7 @@
 
 `tyle check .` 和 `tyle run .` 编译目录项目。传入文件路径仍按单文件处理。可运行的本地项目见 [examples/project](examples/project)，执行 `cargo run -q -p tyle-cli -- run examples/project` 得到 42。
 
-项目支持包间 `pub const`、`pub fn`、`pub struct`、`pub enum`、`pub interface` 和 `pub opaque`。结构体字段和固有方法分别写 pub。枚举变体跟随枚举可见性。导入依赖包不会将其中的函数加入根包的强类型宿主导出表。签名检查和字段访问检查见[项目测试](crates/compiler/)tests/project.rs)。私有字段属于源码访问规则，不适合存放依靠字段隐藏保护的秘密。反射和 JSON 仍会处理结构体字段。
+项目支持包间 `pub const`、`pub fn`、`pub struct`、`pub enum`、`pub interface` 和 `pub opaque`。结构体字段和固有方法分别写 pub。枚举变体跟随枚举可见性。导入依赖包不会将其中的函数加入根包的强类型宿主导出表。签名检查和字段访问检查见[项目测试](crates/compiler/tests/project.rs)。私有字段属于源码访问规则，不适合存放依靠字段隐藏保护的秘密。反射和 JSON 仍会处理结构体字段。
 
 ## 最小项目
 
@@ -65,7 +65,7 @@ fn main() -> i64 {
 - `import "specifier";` 默认用路径最后一段作为文件内的包名。遇到重名或末段无法作为标识符时，用 `import "specifier" as alias;` 指定别名。模块标识是非空字符串字面量，支持普通字符串转义，禁止插值和控制字符。用 `alias::name` 访问公开声明。
 - CLI 的 Loader 按 `/` 分割模块标识。`local` 指当前模块根，其他首段是当前清单中的直接依赖别名。`import "ui";` 引入清单选定的包，`import "ui/widgets";` 引入该目录下的子包。禁止通配导入、越过模块根、未声明的传递依赖和重名绑定。
 - 声明默认包内可见，`pub` 显式导出。公开签名不得泄露私有类型。既有内联 module 保持原样。包别名、内联模块和顶层声明发生冲突时给出诊断。类型身份取决于模块路径、包路径和声明名，局部别名不产生新类型。
-- `import fn` 继续只声明宿主能力。引入代码不会自动授予权限，链接时仍由宿主逐项授权。
+- `import fn` 继续只声明宿主能力。在 `pub opaque Window;` 的 impl 内写 `pub import fn close(self);` 可让其他包调用，省略 pub 时仅在本包可用。直接调用和 defer 适用相同的可见性。引入代码不会自动授予权限，链接时仍由宿主逐项授权。
 
 ## 获取与锁定
 

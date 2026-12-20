@@ -6,10 +6,12 @@ use tyle_vm::{Frame, Slot, Value as V, Vm};
 fn main() {
     let case = std::env::args().nth(1).unwrap();
     let n: i64 = std::env::args().nth(2).unwrap().parse().unwrap();
-    let src = std::fs::read(format!("workloads/{case}.tyl")).unwrap();
+    let workload = if case == "hot" { "lookup" } else { &case };
+    let src = std::fs::read(format!("workloads/{workload}.tyl")).unwrap();
     let args = match case.as_str() {
-        "branch" => [V::I64(n), V::I64(13), V::I64(127)],
-        "sum" => [V::I64(n), V::I64(13), V::I64(1)],
+        "hot" => [V::I64(n), V::I64(13), V::I64(15)],
+        "branch" | "mixed" | "lookup" => [V::I64(n), V::I64(13), V::I64(127)],
+        "sum" | "calls" => [V::I64(n), V::I64(13), V::I64(1)],
         "affine" => [V::I64(n), V::F64(0.25), V::F64(0.999_999)],
         _ => panic!("unknown workload"),
     };
@@ -20,8 +22,8 @@ fn main() {
         #[cfg(feature = "jit")]
         let native = tyle_jit::cranelift::Program::compile(&m, "run").unwrap();
         let total = start.elapsed().as_nanos();
-        let mut slots = vec![Slot::default(); m.slots_for_depth(1).unwrap()];
-        let mut frames = [Frame::default()];
+        let mut slots = vec![Slot::default(); m.slots_for_depth(4).unwrap()];
+        let mut frames = [Frame::default(); 4];
         let mut vm = Vm::new(&m, &mut slots, &mut frames);
         let bytes = m.instruction_bytes();
         #[cfg(feature = "jit")]

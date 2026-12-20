@@ -37,7 +37,7 @@ pub fn case() -> Case {
             Value::Bool(true),
         ),
         "map_arg" => (
-            r#"fn main(key:str)->i64{let m=Map<str,i64>().put("one",1).put("two",2);return m.get(key);}"#,
+            r#"fn main(key:str)->i64{let m=Map<str,i64>().put("one",1).put("two",2);return m[key];}"#,
             Value::I64(2),
         ),
         "short" => ("fn main()->i64{return 42;}", Value::I64(42)),
@@ -76,11 +76,11 @@ pub fn case() -> Case {
             Value::I64(144),
         ),
         "array_get_arg" => (
-            "fn main(i:i64)->i64{let a=Vec<i64>(i,20,30,40,50,60);return a.get(i);}",
+            "fn main(i:i64)->i64{let a=Vec<i64>(i,20,30,40,50,60);return a[i];}",
             Value::I64(0),
         ),
         "array_arg" => (
-            "fn main(w:i64)->i64{let a=Vec<i64>(w,1,2,3,4,5);return a.get(0)+a.get(5);}",
+            "fn main(w:i64)->i64{let a=Vec<i64>(w,1,2,3,4,5);return a[0]+a[5];}",
             Value::I64(325),
         ),
         "branch" => (
@@ -128,7 +128,7 @@ pub fn case() -> Case {
             Value::I64(2),
         ),
         "map" => (
-            r#"fn main()->i64{let m=Map<str,i64>().put("one",1).put("two",2);return m.get("two");}"#,
+            r#"fn main()->i64{let m=Map<str,i64>().put("one",1).put("two",2);return m["two"];}"#,
             Value::I64(2),
         ),
         _ => panic!(),

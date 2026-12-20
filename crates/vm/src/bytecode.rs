@@ -30,9 +30,13 @@ macro_rules! opcodes {
 }
 opcodes!(
     Reduce,
+    Recurrence,
     Imm,
     ImmLtBranch,
     ImmSub,
+    ImmAddMove,
+    MoveLtBranch,
+    MoveTriple,
     LoadBlock,
     Constant,
     Move,
@@ -72,6 +76,7 @@ opcodes!(
     Return,
     Pack,
     Is,
+    ReadSlot,
     Read,
     Invalid,
     Literal,
@@ -79,9 +84,14 @@ opcodes!(
     Indexed,
     FixedGet,
     ArrayGet,
+    MapGetI64,
+    BitAnd,
+    BitOr,
+    BitXor,
     ScalarArray,
     SmallArray,
     IntegerSlice,
+    CellPlain,
     CellGet,
     CellSet,
     ClosureIs,
@@ -109,9 +119,11 @@ const _: () =
 pub(crate) struct Stream {
     pub read_only_provider: bool,
     pub return_below: Option<i16>,
+    pub recurrences: Box<[reduction::Recurrence]>,
     pub reductions: Box<[reduction::Reduction]>,
     words: Words,
     pub leaf: Option<Leaf>,
+    pub pair: Option<Bin>,
     pub constants: Box<[Slot]>,
 }
 
@@ -217,7 +229,10 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
     for (start, end, r) in intervals {
         let active = &mut classes[usize::from(types.references(f.regs[r]))];
         let slot = if let Some(&Reverse((last, slot))) = active.peek()
-            && last < start
+            // Scalar ALU instructions read both operands before writing.
+            // A dying temporary may share its slot with the new result.
+            && (last < start || last==start && !types.references(f.regs[r]) &&
+                matches!(f.code[start].op, Op::Binary(..)|Op::Neg(..)|Op::Convert(..)))
         {
             active.pop();
             slot
@@ -458,6 +473,16 @@ impl Stream {
                 Op::Yield(_) => Word(Yield, 0, 0, 0),
                 Op::Return(r) => Word(Return, at(r), types.width(f.result) as u16, 0),
                 Op::Is(d, r, t) => Word(Is, at(d), at(r), t as u16),
+                // Precompute the field offset once. Keep the expected tag
+                // in the high byte so every access still checks the variant.
+                Op::Read(d, r, t, k) if t <= 255 && types.width(f.regs[d]) == 1 => {
+                    let offset = types.field(f.regs[r], t, k).unwrap().0;
+                    if offset <= 255 {
+                        Word(ReadSlot, at(d), at(r), ((t as u16) << 8) | offset as u16)
+                    } else {
+                        Word(Read, at(d), at(r), t as u16)
+                    }
+                }
                 Op::Read(d, r, t, _) => Word(Read, at(d), at(r), t as u16),
                 Op::Pack(d, t, _) => Word(Pack, at(d), t as u16, types.width(f.regs[d]) as u16),
                 Op::Call(d, id, ref args)
@@ -466,6 +491,42 @@ impl Stream {
                     Word(CallOne, at(d), id as u16, at(args[0]))
                 }
                 Op::Call(d, id, _) => Word(Call, at(d), id as u16, 0),
+                Op::Native(
+                    d,
+                    crate::Native::Library(
+                        op @ (Library::BitAnd | Library::BitOr | Library::BitXor),
+                    ),
+                    ref args,
+                ) => {
+                    let code = match op {
+                        Library::BitAnd => BitAnd,
+                        Library::BitOr => BitOr,
+                        _ => BitXor,
+                    };
+                    Word(code, at(d), at(args[0]), at(args[1]))
+                }
+                Op::Native(d, crate::Native::Get, ref args)
+                    if f.regs[args[1]] == Type::I64
+                        && !types.inline(f.regs[d])
+                        && matches!(
+                            types.descriptor(f.regs[args[0]]).map(|t| &t.kind),
+                            Some(Kind::Map(..))
+                        ) =>
+                {
+                    Word(MapGetI64, at(d), at(args[0]), at(args[1]))
+                }
+                Op::Native(d, crate::Native::CellGet, ref args)
+                    if types.inline(f.regs[d])
+                        || f.regs[d].is_numeric()
+                        || f.regs[d] == Type::Bool =>
+                {
+                    Word(
+                        CellPlain,
+                        at(d),
+                        at(args[0]),
+                        Registry::encode_type(f.regs[d]),
+                    )
+                }
                 Op::Native(d, crate::Native::CellGet, ref args) => {
                     Word(CellGet, at(d), at(args[0]), types.width(f.regs[d]) as u16)
                 }
@@ -535,6 +596,7 @@ impl Stream {
             };
             words.push(word);
         }
+        let mut recurrences = vec![];
         let mut reductions = vec![];
         for (end, i) in f.code.iter().enumerate() {
             if let Op::Jump(start) = i.op
@@ -543,6 +605,12 @@ impl Stream {
             {
                 words[start] = Word(Code::Reduce, reductions.len() as u16, 0, 0);
                 reductions.push(r);
+            } else if let Op::Jump(start) = i.op
+                && let Some(r) =
+                    reduction::Recurrence::detect(f, layout, pinned, start, end, words[start])
+            {
+                words[start] = Word(Code::Recurrence, recurrences.len() as u16, 0, 0);
+                recurrences.push(r);
             }
         }
         use Code::*;
@@ -550,6 +618,17 @@ impl Stream {
         // instruction of a fused range needs a different dispatch tag.
         let mut pc = 0;
         while pc < words.len() {
+            if let Word(Move, d, src, 1) = words[pc] {
+                match words.get(pc + 1..pc + 3) {
+                    Some([Word(LtBranch, _, lhs, rhs), Word(Branch, ..)]) if *lhs == d => {
+                        words[pc] = Word(MoveLtBranch, d, src, *rhs);
+                    }
+                    Some([Word(Move, _, _, 1), Word(Move, _, _, 1)]) => {
+                        words[pc] = Word(MoveTriple, d, src, 1);
+                    }
+                    _ => {}
+                }
+            }
             let Word(Imm, d, n, _) = words[pc] else {
                 pc += 1;
                 continue;
@@ -573,6 +652,9 @@ impl Stream {
             match words.get(pc + 1) {
                 Some(&Word(LtBranch, _, x, y)) if y == d && x != d => {
                     words[pc] = Word(ImmLtBranch, d, n, x)
+                }
+                Some(&Word(AddMove, _, x, y)) if y == d && x != d => {
+                    words[pc] = Word(ImmAddMove, d, n, x)
                 }
                 Some(&Word(Sub, _, x, y)) if y == d && x != d => words[pc] = Word(ImmSub, d, n, x),
                 _ => (),
@@ -601,11 +683,25 @@ impl Stream {
             ] if t == s && *t != 0 && d == r => Some(Leaf::Offset(*k as i16 as i64)),
             _ => None,
         };
+        let pair = match &*f.code {
+            [
+                Instruction {
+                    op: Op::Binary(d, op @ (Bin::Add | Bin::Sub | Bin::Mul), 0, 1),
+                    ..
+                },
+                Instruction {
+                    op: Op::Return(r), ..
+                },
+            ] if d == r && f.params == 2 && f.result == Type::I64 => Some(*op),
+            _ => None,
+        };
         Self {
+            pair,
             leaf,
             return_below,
             read_only_provider: provider::eligible(f),
             reductions: reductions.into(),
+            recurrences: recurrences.into(),
             words: Words::new(words),
             constants: constants.into(),
         }

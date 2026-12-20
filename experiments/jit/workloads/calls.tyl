@@ -1,0 +1,11 @@
+fn add(x: i64, step: i64) -> i64 { x + step }
+
+fn run(n: i64, seed: i64, step: i64) -> i64 {
+    let mut x = seed;
+    let mut i = 0;
+    while i < n {
+        x = add(x, step);
+        i = i + 1;
+    }
+    x
+}

@@ -444,18 +444,58 @@ impl<'a, T: Read<'a>, E: Read<'a>> Read<'a> for Result<T, E> {
         }
     }
 }
-impl<T: Tyle + Send + Sync + 'static> Tyle for Arc<T> {
-    generic_type!("ptr", T);
+/// Host types declared with `#[derive(Tyle)] #[tyle(opaque)]`.
+/// Ordinary records use value conversion and cannot be passed as Arc handles.
+///
+/// ```compile_fail
+/// use std::sync::Arc;
+/// use tyle::Tyle;
+/// #[derive(Tyle)]
+/// struct Record { n: i64 }
+/// fn argument<T: Tyle>() {}
+/// argument::<Arc<Record>>();
+/// ```
+///
+/// The object itself and its borrowed form cannot cross the high-level boundary.
+///
+/// ```compile_fail
+/// use tyle::Tyle;
+/// #[derive(Tyle)]
+/// #[tyle(opaque)]
+/// struct Window;
+/// fn argument<T: Tyle>() {}
+/// argument::<Window>();
+/// ```
+///
+/// ```compile_fail
+/// use tyle::Tyle;
+/// #[derive(Tyle)]
+/// #[tyle(opaque)]
+/// struct Window;
+/// fn argument<T: Tyle>() {}
+/// argument::<&Window>();
+/// ```
+pub trait Opaque: Send + Sync + 'static {
+    const NAME: &'static str;
+}
+
+impl<T: Opaque> Tyle for Arc<T> {
+    fn name() -> String {
+        T::NAME.into()
+    }
+    fn declaration() -> String {
+        format!("opaque {};", T::NAME)
+    }
     fn ty(r: &Registry) -> Result<Type, Trap> {
-        Ok(HostPtr::<T>::bind(r, &Self::name())?.ty())
+        Ok(vm::HostPtr::<T>::bind(r, T::NAME)?.ty())
     }
     fn write(self, m: &Module, h: &mut Heap) -> Result<Value, Trap> {
-        HostPtr::bind(m.registry(), &Self::name())?.share(h, self)
+        vm::HostPtr::bind(m.registry(), T::NAME)?.share(h, self)
     }
 }
-impl<T: Tyle + Send + Sync + 'static> Read<'_> for Arc<T> {
+impl<T: Opaque> Read<'_> for Arc<T> {
     fn read(i: Input) -> Result<Self, Trap> {
-        HostPtr::bind(i.module.registry(), &Self::name())?.shared(i.heap, i.scalar()?)
+        vm::HostPtr::bind(i.module.registry(), T::NAME)?.shared(i.heap, i.scalar()?)
     }
 }
 impl<A: Arguments, R: Tyle> Tyle for Callback<A, R> {

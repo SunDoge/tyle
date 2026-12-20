@@ -176,6 +176,22 @@ pub(super) fn lower(f: &Function, func: &mut ir::Function, config: TargetFronten
                     let y = b.use_var(vars[r]);
                     (d, binary(&mut b, op, x, y, pc))
                 }
+                Native(d, tyle_ir::Native::Library(op), ref args) => {
+                    use tyle_ir::Library;
+                    let x = b.use_var(vars[args[0]]);
+                    let value = if matches!(op, Library::BitNot) {
+                        b.ins().bnot(x)
+                    } else {
+                        let y = b.use_var(vars[args[1]]);
+                        match op {
+                            Library::BitAnd => b.ins().band(x, y),
+                            Library::BitOr => b.ins().bor(x, y),
+                            Library::BitXor => b.ins().bxor(x, y),
+                            _ => unreachable!(),
+                        }
+                    };
+                    (d, value)
+                }
                 Jump(t) => {
                     b.ins().jump(label(t), &[]);
                     continue;
