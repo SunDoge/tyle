@@ -26,7 +26,7 @@ jobs:
           tool: release-plz@0.4.3
       - name: Test the workspace
         run: cargo test --workspace --all-features --locked
-      - name: Tag a merged release PR
+      - name: Publish the merged version on GitHub
         env:
           GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,7 +49,8 @@ jobs:
           commit-message: "chore: release Tyle"
           body: |
             Review CHANGELOG.md and the workspace versions before merging.
-            Merging creates one Git tag. No GitHub Release or packages are published.
+            Merging creates a shared Git tag and a GitHub Release with notes from CHANGELOG.md.
+            No registry packages or binary assets are uploaded.
           add-paths: |
             Cargo.toml
             Cargo.lock

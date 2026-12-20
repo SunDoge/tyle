@@ -51,7 +51,7 @@ RUNS=10000 ./scripts/fuzz.sh
 
 ## 对外分发前
 
-维护者需确认项目许可证、第三方分发声明、发布渠道与仓库地址。公开发布 Rust 包前还需确认包名和账号权限。当前只生成本地候选包，没有创建版本标签、签名或上传制品。
+维护者需确认项目许可证、第三方分发声明、发布渠道与仓库地址。公开发布 Rust 包前还需确认包名和账号权限。当前运行 `scripts/release.sh` 只生成本地候选包。版本标签和 GitHub Release 由下方的工作流创建。
 
 ## Web 预览
 
@@ -63,5 +63,5 @@ RUNS=10000 ./scripts/fuzz.sh
 
 - 首次合并版本 PR 生成 `v0.1.0`。后续根据 Conventional Commits 更新共享版本、精确依赖、锁文件和根目录 CHANGELOG.md。九个 crate 由 tyle-cli 统一创建一个标签。
 - 合并前检查版本、变更记录和发布说明。独立的 Web、GUI、fuzz、GC 和 JIT 实验项目只同步路径依赖锁文件，单独修改这些项目不会触发根工作区升版。
-- 不创建 GitHub Release，不上传制品，不需要 crates.io 或 npm 令牌。手动构建候选包仍使用 `./scripts/release.sh`。
+- 合并版本 PR 后，tyle-cli 为工作区创建一个 GitHub Release，名称与标签均为 `vX.Y.Z`，发布说明来自根目录 CHANGELOG.md。不发布到 crates.io，也不上传二进制附件。手动构建候选包仍使用 `./scripts/release.sh`。
 - 在带完整标签的干净临时克隆中运行 `./scripts/prepare-release.sh` 可预览文件变化。脚本依赖 jq 和 release-plz 0.4.3。上次共享标签中缺少的 crate 在本轮按首次发布处理，下一次共享标签包含这些 crate 后自动恢复常规比较。
