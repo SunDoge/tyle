@@ -38,11 +38,8 @@ jobs:
       # Prepare the PR locally so all independent lockfiles land in the same commit.
       - name: Prepare the next release
         run: |
-          release-plz update
+          ./scripts/prepare-release.sh
           if ! git diff --quiet -- Cargo.toml; then
-            for project in web gui fuzz; do
-              cargo update --workspace --manifest-path "$project/Cargo.toml"
-            done
             cargo test --workspace --all-features --locked
           fi
       - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
@@ -60,3 +57,5 @@ jobs:
             web/Cargo.lock
             gui/Cargo.lock
             fuzz/Cargo.lock
+            experiments/gc/Cargo.lock
+            experiments/jit/Cargo.lock

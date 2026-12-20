@@ -61,7 +61,7 @@ RUNS=10000 ./scripts/fuzz.sh
 
 [release-plz 配置](release-plz.toml) 使用 Git-only 模式。推送到 main 后，[工作流](https://github.com/SunDoge/tyle/blob/main/.github/workflows/release-plz.yml) 测试根工作区并维护 `release-plz-tyle` 分支的版本 PR。需在 GitHub Actions 设置中允许工作流创建 PR，并允许工作流写入版本标签。保留 `release-plz-` 分支前缀给版本 PR 使用。
 
-- 首次合并版本 PR 生成 `v0.1.0`。后续根据 Conventional Commits 更新共享版本、精确依赖、锁文件和根目录 CHANGELOG.md。七个 crate 由 tyle-cli 统一创建一个标签。
-- 合并前检查版本、变更记录和发布说明。独立的 Web、GUI 和 fuzz 项目只同步路径依赖锁文件，单独修改这些项目不会触发根工作区升版。
+- 首次合并版本 PR 生成 `v0.1.0`。后续根据 Conventional Commits 更新共享版本、精确依赖、锁文件和根目录 CHANGELOG.md。九个 crate 由 tyle-cli 统一创建一个标签。
+- 合并前检查版本、变更记录和发布说明。独立的 Web、GUI、fuzz、GC 和 JIT 实验项目只同步路径依赖锁文件，单独修改这些项目不会触发根工作区升版。
 - 不创建 GitHub Release，不上传制品，不需要 crates.io 或 npm 令牌。手动构建候选包仍使用 `./scripts/release.sh`。
-- 在干净的临时克隆中运行 `release-plz update` 可预览文件变化。工作流固定使用 0.4.3。
+- 在带完整标签的干净临时克隆中运行 `./scripts/prepare-release.sh` 可预览文件变化。脚本依赖 jq 和 release-plz 0.4.3。上次共享标签中缺少的 crate 在本轮按首次发布处理，下一次共享标签包含这些 crate 后自动恢复常规比较。
