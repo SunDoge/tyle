@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/SunDoge/tyle/compare/v0.2.0...v0.2.1) - 2026-12-19
+
+### Added
+
+- *(vm)* support select, metered incremental GC and compact execution
+- *(plico)* integrate host command batches and method blocks with the latest VM
+- *(tyle)* support trailing closures, call-site identity and batched host commands
+
+### Fixed
+
+- *(compiler)* keep method blocks off recursive parser frames
+
+### Other
+
+- *(compiler)* reuse the current frame for direct tail recursion
+
 ## [0.2.0](https://github.com/SunDoge/tyle/compare/v0.1.0...v0.2.0) - 2026-12-19
 
 ### Added
