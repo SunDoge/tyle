@@ -9,6 +9,13 @@ mod library;
 
 mod log;
 mod map;
+mod message;
+pub use message::{MessageLimits, MessagePayload};
+
+enum AtomSource<'a> {
+    Local(Value),
+    Incoming(&'a [u8]),
+}
 mod pointer;
 mod roots;
 use log::Log;
@@ -900,8 +907,18 @@ impl<'a> Heap<'a> {
         self.bytes.extend_from_slice(b);
         Ok(self.publish(t, Stored::Bytes(r)))
     }
+    /// Intern UTF-8 from a host buffer under the normal atom limits.
+    pub fn atom(&mut self, text: &str) -> Result<Value, Trap> {
+        self.intern_from(AtomSource::Incoming(text.as_bytes()))
+    }
     pub(crate) fn intern(&mut self, src: Value) -> Result<Value, Trap> {
-        let b = self.as_bytes(src)?;
+        self.intern_from(AtomSource::Local(src))
+    }
+    fn intern_from(&mut self, src: AtomSource<'_>) -> Result<Value, Trap> {
+        let b = match src {
+            AtomSource::Local(v) => self.as_bytes(v)?,
+            AtomSource::Incoming(data) => data,
+        };
         for &a in &self.atoms {
             if self.as_bytes(a)? == b {
                 return Ok(a);
@@ -922,7 +939,10 @@ impl<'a> Heap<'a> {
             let target = self.atoms.len() + 1;
             reserve(&mut self.atoms, target, &mut self.profile)?;
         }
-        let v = self.copy_bytes(Type::Atom, &[src])?;
+        let v = match src {
+            AtomSource::Local(v) => self.copy_bytes(Type::Atom, &[v])?,
+            AtomSource::Incoming(data) => self.bytes_value(Type::Atom, data)?,
+        };
         self.atoms.push(v);
         self.atom_bytes = bytes;
         Ok(v)

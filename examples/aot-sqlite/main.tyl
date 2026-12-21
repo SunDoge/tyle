@@ -1,0 +1,22 @@
+import fn sqlite_version() -> i32;
+opaque Database;
+import fn open_db() -> Result<Database, i32>;
+import fn execute(db: Database, sql: str) -> Result<void, i32>;
+import fn changes(db: Database) -> i32;
+import fn query(db: Database, sql: str) -> Result<i64, i32>;
+
+fn report() -> Result<i64, i32> {
+    let db = open_db()?;
+    execute(db, "CREATE TABLE items (amount INTEGER)")?;
+    execute(db, "INSERT INTO items VALUES (10), (12), (20)")?;
+    if changes(db) != 3i32 { return Result<i64, i32>::Err(-1i32); }
+    query(db, "SELECT sum(amount) FROM items")
+}
+
+fn main() -> i64 {
+    if sqlite_version() < 3000000i32 { return -1; }
+    match report() {
+        .Ok(total) => total,
+        .Err(code) => -i64(code),
+    }
+}

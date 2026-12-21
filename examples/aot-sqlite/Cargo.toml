@@ -1,0 +1,10 @@
+[package]
+name = "tyle-aot-sqlite"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tyle-build = { path = "../../crates/build" }

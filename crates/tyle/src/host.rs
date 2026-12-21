@@ -391,7 +391,7 @@ pub struct Script {
     limits: vm::Limits,
     step_limit: usize,
     tasks: usize,
-    fuel: u64,
+    pub(crate) fuel: u64,
 }
 fn buffer<T: Default + Clone>(len: usize) -> Result<Vec<T>, Failure> {
     let mut buf = Vec::new();
@@ -536,22 +536,46 @@ impl Workspace {
         std::mem::size_of_val(self.slots.as_slice()) + std::mem::size_of_val(self.frames.as_slice())
     }
 
+    /// Start an isolated VM with no imports granted. Use session() when
+    /// intentionally installing this script's configured host bindings.
+    pub fn isolate(&mut self) -> Result<Isolate<'_>, Failure> {
+        let mut runtime = Runtime::new(self.script.limits);
+        runtime.heap.set_gc_step_limit(self.script.step_limit);
+        runtime.check_links(&self.script.module)?;
+        let mut vm = Vm::with_runtime(
+            &self.script.module,
+            &mut self.slots,
+            &mut self.frames,
+            runtime,
+        );
+        vm.set_task_limit(self.script.tasks).map_err(failure)?;
+        Ok(Isolate {
+            script: &self.script,
+            vm,
+            message_limits: MessageLimits::default(),
+        })
+    }
+
     /// A new session resets heap and host closures without reallocating the stack.
     pub fn session(&mut self) -> Result<Session<'_>, Failure> {
         let vm = self.script.vm(&mut self.slots, &mut self.frames)?;
         Ok(Session {
             script: &self.script,
+            message_limits: MessageLimits::default(),
             vm,
         })
     }
 }
 
 /// Calls within a session share a VM. Each still has its own fuel budget.
-pub struct Session<'a> {
+pub struct Isolate<'a> {
+    pub(crate) message_limits: MessageLimits,
     pub(crate) script: &'a Script,
     pub(crate) vm: Vm<'a, 'static>,
 }
-impl Session<'_> {
+/// An isolate with the host bindings selected by Workspace::session.
+pub use Isolate as Session;
+impl Isolate<'_> {
     pub fn set_profiling(&mut self, enabled: bool) {
         self.vm.set_profiling(enabled);
     }

@@ -334,6 +334,30 @@ fn main() -> i64 {
 
 见[退出与故障测试](crates/compiler/tests/defer.rs)和[两后端的 fuel 对照](crates/wasm/tests/differential.rs)。
 
+## Sendable
+
+编译器为每个类型自动推导能否在同一模块的不同 Isolate 间按值传递。Rust 宿主通过 `Registry::is_sendable` 查询，通过 [消息路由](docs/embedding.md#isolate-与消息传递) 连接公开函数。普通函数和同堆的 `task` 不需要标注。
+
+```tyl
+struct Update { label: str, rows: Vec<i64> }
+
+#[sendable]
+pub fn prepare(n: i64) -> Update {
+    Update { label: "rows", rows: Vec<i64>(n, n + 2) }
+}
+
+#[sendable]
+pub fn apply(update: Update) -> i64 {
+    update.rows[0] + update.rows[1]
+}
+```
+
+`#[sendable]` 是可选的函数签名断言。它在编译期检查具体函数的每个参数和返回类型，失败报 E266。它不授权调用、不启动线程，也不保证函数纯度。没有断言时，宿主建立路由仍会检查实际跨堆的消息类型。脚本不能手动覆盖推导。
+
+- 数字、bool 和本模块的 type 值直接复制。type 只传递类型身份。str、bytes 和 atom 复制内容，atom 在接收堆重新驻留。
+- 结构体、元组、枚举、Array、Vec 和 Map 按组成类型递归推导。所有字段、变体、键和值都必须可传递，即使实际值为空或只用到一个变体。Option 与 Result 遵守枚举规则。
+- Cell、opaque、接口值与闭包不可传递。Signal 和持有宿主句柄的组件也受此限制。共享 Rust 对象的 Arc 绑定不提供跨堆传递权限。
+
 ## task 并发语句
 
 ```tyle
@@ -398,6 +422,7 @@ fn sum(a: str, b: str) -> Result<i64, str> {
 ```
 
 - 末尾值类型决定 T，正常结束自动构造 Ok。末尾本身是 Result 时保留嵌套，写 `value?` 才会传播其中的 Err。
+- 当成功值为 void 时，允许直接写 `execute()?;`。对 `Result<void, E>` 会传播 Err，对 `Option<void>` 会传播 None。其他成功值仍须使用或写 `let _ = execute()?;` 显式丢弃。
 - `expr?` 对 expr 求值一次。Ok 解出成功值，Err 保留原错误载荷并立即结束最近的 try，跳过剩余表达式和语句。若没有 try，向最近的函数或尾随块传播。尾随回调拥有独立的返回边界。
 - 同一 try 内所有传播的错误必须同型，成功值可以不同型。上下文可提供 `Result<T,E>` 标注。没有上下文也没有 `?` 时，编译器要求标注错误类型，例如 `let r: Result<u8,str> = try { 42 };`。
 - `return` 仍退出函数或尾随块，`break` 和 `continue` 仍按循环标签规则跳转。try 局部声明不会泄漏。已发生的写入和宿主调用不会因 Err 自动回滚。
@@ -525,6 +550,7 @@ NamedParam   = Identifier, ":", Type, [ "=", DefaultValue ] ;
 MethodHead   = [ NoSuspend ], "fn", Identifier, "(", [ "mut" ], "self", { ",", NamedParam }, ")", [ "->", Type ] ;
 Assertion    = "#", "[", "implements", "(", Bound, ")", "]" ;
 SuspendImport = "#", "[", "suspend", "]", ImportDefinition ;
+Sendable     = "#", "[", "sendable", "]" ;
 NoSuspend    = "#", "[", "no_suspend", "]" ;
 Label        = "'", Identifier ;
 LoopExpr     = [ Label, ":" ], "loop", Block ;

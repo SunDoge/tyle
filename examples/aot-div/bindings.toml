@@ -1,0 +1,8 @@
+headers = ["stdlib.h"]
+
+[imports]
+divide = "div"
+
+[records.Division]
+name = "div_t"
+fields = { quotient = "quot", remainder = "rem" }

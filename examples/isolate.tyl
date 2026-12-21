@@ -1,0 +1,37 @@
+struct Update {
+    name: str,
+    rows: Vec<i64>,
+    weights: Map<str, i64>,
+}
+
+fn pause() {
+    yield;
+}
+
+fn bump(total: Cell<i64>) {
+    pause();
+    total.set(total.get() + 1);
+}
+
+#[sendable]
+pub fn prepare(n: i64) -> Update {
+    let total = Cell<i64>(n);
+    task bump(total);
+    task bump(total);
+    yield;
+    yield;
+    Update {
+        name: "rows",
+        rows: Vec<i64>(total.get(), 20),
+        weights: Map<str, i64>().put("rows", 2),
+    }
+}
+
+#[sendable]
+pub fn apply(update: Update) -> i64 {
+    update.rows[0] + update.rows[1] + update.weights[update.name]
+}
+
+fn main() -> i64 {
+    apply(prepare(18))
+}

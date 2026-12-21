@@ -1,0 +1,23 @@
+struct Node { key: str, children: Vec<Node> }
+struct Page<T> { items: Vec<T>, total: i64 }
+enum Reply<T> { Data(T), Failed(str) }
+enum Tree { Leaf(i64), Branch(Map<str, Tree>) }
+import fn visit(nodes: Vec<Node>) -> Vec<Node>;
+import fn process(page: Page<str>) -> Reply<Page<str>>;
+
+pub fn transform(nodes: Vec<Node>) -> Vec<Node> { visit(nodes) }
+pub fn relay(page: Page<str>) -> Reply<Page<str>> { process(page) }
+pub fn numbers(page: Page<i64>) -> i64 { page.items[0] + page.total }
+pub fn tree(x: Tree) -> Tree { x }
+pub fn nested(n: i64) -> Node {
+    let mut root = Node { key: "leaf", children: Vec<Node>() };
+    let mut i = 0;
+    while i < n {
+        root = Node { key: "node", children: Vec<Node>(root) };
+        i = i + 1;
+    }
+    root
+}
+
+pub fn load(input: str) -> Result<Node, str> { json::decode(Node, input) }
+pub fn save(node: Node) -> Result<str, str> { json::encode(node) }

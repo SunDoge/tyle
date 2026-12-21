@@ -147,6 +147,25 @@ impl<'mem> Task<'_, '_, 'mem> {
             .runtime
             .import_inline(self.vm.module.registry(), t, read)
     }
+    /// Restore an owned reply from another heap without exposing suspended
+    /// registers. Check liveness before allocating anything in the target.
+    pub fn complete_message(
+        &mut self,
+        id: RequestId,
+        reply: Result<MessagePayload, Trap>,
+        limits: MessageLimits,
+    ) -> Result<(), Failure> {
+        if !self.pending().any(|p| p == id) {
+            return Err(Failure {
+                trap: Trap::InvalidHandle,
+                span: Span::default(),
+            });
+        }
+        let result = reply.and_then(|message| {
+            message.restore(self.vm.module.registry(), &mut self.vm.runtime.heap, limits)
+        });
+        self.complete(id, result)
+    }
     /// A stale ID cannot affect a live task. An error from a known request
     /// terminates the entire group at the original import location.
     pub fn complete(&mut self, id: RequestId, result: Result<Value, Trap>) -> Result<(), Failure> {

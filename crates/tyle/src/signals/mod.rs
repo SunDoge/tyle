@@ -194,6 +194,7 @@ impl ReactiveWorkspace {
         vm.set_task_limit(1).map_err(failure)?;
         vm.runtime.heap.begin_cell_edits().map_err(failure)?;
         let mut session = Session {
+            message_limits: MessageLimits::default(),
             script: &self.script,
             vm,
         };

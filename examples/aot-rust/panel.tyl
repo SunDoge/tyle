@@ -1,0 +1,68 @@
+import fn lookup(key: str) -> str;
+import fn save(data: bytes) -> bytes;
+import fn notify(enabled: bool);
+
+pub fn title(key: str) -> str {
+    "Editor: " + lookup(key)
+}
+
+pub fn store(data: bytes) -> bytes {
+    notify(true);
+    save(data)
+}
+
+pub fn scale(n: i64, divisor: i64) -> i64 {
+    n / divisor
+}
+
+#[pure]
+fn valid_theme(theme: str) -> bool {
+    !theme.trim().is_empty()
+}
+
+struct Settings {
+    #[json(default = "system", validate = valid_theme)] theme: str,
+    #[json(rename = "fontSize")] font_size: Option<u8>,
+}
+
+enum Edit {
+    Reset,
+    Apply(Settings),
+}
+
+import fn persist(settings: Settings) -> Result<Settings, str>;
+
+pub fn update(edit: Edit) -> Result<Settings, str> {
+    let next = match edit {
+        .Reset => Settings { theme: "system", font_size: .None },
+        .Apply(s) => s,
+    };
+    persist(next)
+}
+
+#[suspend]
+import fn preview(settings: Settings) -> str;
+
+pub fn preview_label(settings: Settings) -> str {
+    "Preview: " + preview(settings)
+}
+
+pub fn load_settings(data: str) -> Result<Settings, str> {
+    json::decode(Settings, data)
+}
+
+pub fn save_settings(settings: Settings) -> Result<str, str> {
+    json::encode(settings)
+}
+
+// Only publish a change to the shared editor state after persistence succeeds.
+pub fn apply_edit(current: Cell<Settings>, edit: Edit) -> Result<Settings, str> {
+    let saved = update(edit)?;
+    current.set(saved);
+    Result<Settings, str>::Ok(saved)
+}
+
+// The editor keeps this handler between UI events.
+pub fn on_apply(current: Cell<Settings>) -> fn(Edit) -> Result<Settings, str> {
+    [current] |edit| apply_edit(current, edit)
+}

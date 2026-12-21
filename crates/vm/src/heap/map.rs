@@ -32,6 +32,46 @@ impl<'a> Index<'a> {
 }
 
 impl Heap<'_> {
+    /// Construct a map from alternating keys and values in iteration order.
+    /// Sort a temporary key index, never the caller's entries.
+    pub fn map(&mut self, types: &Registry, ty: Type, entries: &[Value]) -> Result<Value, Trap> {
+        let Some(Kind::Map(k, v)) = types.descriptor(ty).map(|d| &d.kind) else {
+            return Err(Trap::SignatureMismatch);
+        };
+        if !entries.len().is_multiple_of(2) {
+            return Err(Trap::SignatureMismatch);
+        }
+        let n = entries.len() / 2;
+        if n > self.remaining()? / size_of::<(u64, &[u8])>() {
+            return Err(Trap::HeapLimit);
+        }
+        let mut keys = Vec::new_in(self.allocator());
+        keys.try_reserve_exact(n).map_err(|_| Trap::OutOfMemory)?;
+        for pair in entries.as_chunks::<2>().0 {
+            if pair[0].ty() != *k || pair[1].ty() != *v {
+                return Err(Trap::SignatureMismatch);
+            }
+            self.validate(types, pair[0])?;
+            self.validate(types, pair[1])?;
+            let empty = &[][..];
+            keys.push(match pair[0] {
+                Value::Bool(b) => (b as u64, empty),
+                Value::Type(t) => (u64::from(Registry::encode_type(t)), empty),
+                key if key.ty().is_integer() => (key.number_bits().unwrap(), empty),
+                key if matches!(k, Type::Str | Type::Bytes | Type::Atom) => {
+                    (0, self.as_bytes(key)?)
+                }
+                _ => return Err(Trap::SignatureMismatch),
+            });
+        }
+        keys.sort_unstable();
+        if keys.windows(2).any(|p| p[0] == p[1]) {
+            return Err(Trap::SignatureMismatch);
+        }
+        drop(keys);
+        self.insert_values(ty, entries)
+    }
+
     // Bound work even for very long text keys. Equality resolves all hash
     // collisions, including equal text held by distinct string handles.
     #[inline]
@@ -47,6 +87,7 @@ impl Heap<'_> {
             }
             Value::Ref(h) => h.bits(),
             Value::Bool(b) => b as u64,
+            Value::Type(t) => u64::from(Registry::encode_type(t)),
             _ => key.number_bits().ok_or(Trap::SignatureMismatch)?,
         };
         let hash = bits.wrapping_mul(0x9e3779b97f4a7c15);

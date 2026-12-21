@@ -1,0 +1,11 @@
+struct Division {
+    remainder: i32,
+    quotient: i32,
+}
+
+import fn divide(n: i32, divisor: i32) -> Division;
+
+fn main() -> i32 {
+    let parts = divide(83i32, 2i32);
+    parts.quotient + parts.remainder
+}

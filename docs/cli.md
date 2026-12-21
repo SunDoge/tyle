@@ -6,6 +6,8 @@
 
 使用 Rust 2024 edition 和 Rust 1.100 或以上工具链，实测 rustc 1.100.1。编译器和 VM 等核心 crate 禁止 unsafe Rust，独立的 tyle-ffi 在 C ABI 边界处理裸指针。Cargo.lock 固定依赖版本。
 
+使用可选的 [C AOT 后端](aot.md) 可通过 `tyle aot` 生成 C 源码或调用 Zig CC 构建原生程序。
+
 原生 CLI 默认按需自动增量回收，无需配置。运行 `tyle run --profile 文件.tyl` 可以在 stderr 的 JSON 中查看总回收次数 `collections`、增量回收步数 `incremental_steps` 和回收耗时 `collection_ns`。
 
 `max_collection_ns` 是最长单次回收耗时，`full_collections` 是完整回收次数。`incremental_cells`、`incremental_edges`、`max_incremental_cells` 和 `interrupted_steps` 分别记录增量扫描的对象数、处理的边槽数、单步最多扫描对象数和软时限中断次数。`stack_scan_units` 是栈扫描计费量，`gc_fuel` 是自动回收预扣总量。`dispatch_bytes` 只统计模块的指令流及宽指令表。
@@ -38,7 +40,7 @@ cargo run -q -p tyle-cli -- run examples/closures.tyl  # 42
 cargo run -q -p tyle-cli --features wasm -- run --wasm examples/build.tyl
 ```
 
-[构建规则](../examples/rule.tyl) 要求 CppInfo 和声明动作的权限。普通 CLI 会拒绝它。[Rust 示例宿主](../crates/compiler/examples/build_rule.rs) 提供两项授权，调用后打印 `compile sdk/include/input.cpp`，不会执行命令。
+[构建规则](../examples/rule.tyl) 要求 CppInfo 和声明动作的权限。普通 CLI 会拒绝它。[Rust 示例宿主](../crates/compiler/examples/build_rule.rs) 提供两项授权，调用后打印 `compile sdk/include/input.cpp`，不会执行命令。也可用 [AOT Rust 宿主](aot.md#rust-构建规则宿主)链接同一份规则。
 
 [开发工具](../TOOLING.md)包含 `tyle fmt`、`tyle test` 和 `tyle lsp`。用 `tyle test examples/schema.tyl` 运行[编译期构造 User 和纯函数校验](../SCHEMA.md)的示例。
 

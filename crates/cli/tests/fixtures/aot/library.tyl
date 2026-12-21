@@ -1,0 +1,64 @@
+pub fn normalize(s: str) -> str {
+    let tokens = s.trim().replace(",", ":").to_uppercase().split(":");
+    let edited = tokens.reverse().insert(1, "B").remove(2);
+    edited.join("-")
+}
+
+pub fn lower(s: str) -> str { s.to_lowercase() }
+
+pub fn patch(b: bytes, at: i64, n: i64) -> bytes {
+    b.write_i64_be(at, n)
+}
+pub fn read(b: bytes, at: i64) -> i64 { b.read_i64_be(at) }
+pub fn search(b: bytes, pattern: bytes) -> i64 { b.find(pattern) }
+pub fn parts(s: str, sep: str) -> Vec<str> { s.split(sep) }
+pub fn change(s: str, sep: str, value: str) -> str { s.replace(sep, value) }
+pub fn drop_at(xs: Vec<i64>, i: i64) -> Vec<i64> { xs.remove(i) }
+
+pub fn main() -> str {
+    let xs = Vec<i64>(1, 4).insert(2, 9).remove(0);
+    let m = Map<str,i64>().put("x",3).put("y",5).remove("x").remove("absent");
+    let a = m.entry("x").unwrap_or(7);
+    let b = m.entry("y").unwrap_or(8);
+    let c = xs.first().unwrap_or(0) + xs.last().unwrap_or(0);
+    let old = b"abcd";
+    let data = old.write_i16_le(1,-2);
+    if data.read_i16_le(1) != -2 { return "signed"; }
+    if data.read_u16_be(1) != 65279 { return "endian"; }
+    if old.last() != b"abcd".last() { return "mutation"; }
+    if data.starts_with(b"a") == false { return "start"; }
+    if old.ends_with(b"cd") == false { return "end"; }
+    if "αβ".find("β") != 2 { return "utf8"; }
+    if "αβ".contains("β") == false { return "contains"; }
+    if Vec<f64>(0.0).contains(-0.0) == false { return "zero"; }
+    let name = normalize("  一,A,ß  ");
+    let word = lower("İΣ");
+    "${name} ${word} ${a} ${b} ${c} ${xs.contains(9)} ${describe(12.345)}"
+}
+
+pub fn abs_i(n: i64) -> i64 { math::abs(n) }
+pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 { math::clamp(x, lo, hi) }
+pub fn decimal(x: f64) -> str { "${x}" }
+pub fn quote(x: str) -> str { fmt::debug(x) }
+pub fn trig(x: f32) -> f32 {
+    math::sin(x) + math::cos(x) + math::trunc(x) + math::round(x)
+}
+pub fn describe(x: f64) -> str {
+    let n = math::clamp(abs_i(-42), 1, 40);
+    let c: i16 = -2;
+    let a = math::pow(2.0,3.0) + math::sqrt(9.0);
+    let b = math::min(math::floor(x), math::ceil(x));
+    "${n} ${c:08x} ${type_of(c)} ${x:.2} ${a} ${math::max(b, 0.0)}"
+}
+
+pub fn literal(key: str) -> i64 {
+    Map<str,i64>().put("left",-1).put("right",9)[key]
+}
+pub fn predicate(key: str) -> bool { "pre" + key + "end" == "pre分end" }
+pub fn tracked() -> Vec<i64> {
+    let c = Cell<Vec<i64>>(Vec<i64>(3, 5, 3));
+    let old = c.get();
+    if c.insert_unique(3) || !c.remove_value(3) || c.remove_value(4) { return Vec<i64>(); }
+    if !c.insert_unique(7) || old.len() != 3 || old[0] != 3 { return Vec<i64>(); }
+    c.get()
+}

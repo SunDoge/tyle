@@ -24,7 +24,7 @@ find Cargo.toml Cargo.lock .gitignore ./*.md docs crates gui web scripts example
     fuzz/Cargo.toml fuzz/Cargo.lock fuzz/.gitignore fuzz/fuzz_targets fuzz/seeds \
     \( -name target -o -name node_modules -o -path web/dist -o -name .tyle-cache -o -name .git \) -prune -o \
     -type f \( -name '*.rs' -o -name '*.tyl' -o -name '*.toml' -o -name '*.lock' -o -name '*.md' \
-    -o -name '*.png' -o -name '*.sh' -o -name '*.py' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' \
+    -o -name '*.png' -o -name '*.sh' -o -name '*.py' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name '*.inc' -o -name '*.rs.in' \
     -o -path 'web/playground/*' -o -path 'web/sdk/*' -o -path 'web/tests/*' \
     -o -path 'experiments/jit/workloads/*.luau' -o -path 'experiments/jit/results*.txt' \
     -o -path 'experiments/plico/*.csv' -o -path 'experiments/plico/memo-events.patch' \
@@ -39,6 +39,12 @@ tar -xzf "$stage/$src.tar.gz" -C "$stage/check"
     cargo build --offline --locked --release --target "$host" -p tyle-cli
     mkdir "$stage/$bin"
     strip -o "$stage/$bin/tyle" "$CARGO_TARGET_DIR/$host/release/tyle"
+    # Exercise both generated languages from the archive, after copying the default CLI.
+    cargo build --offline --locked --release --target "$host" -p tyle-cli --features aot
+    "$CARGO_TARGET_DIR/$host/release/tyle" aot examples/rule.tyl --rust-out "$stage/rule.rs" > "$stage/rule.c"
+    cc -std=c11 -ffp-contract=off -c "$stage/rule.c" -o "$stage/rule.o"
+    OUT_DIR="$stage" rustc --edition=2024 examples/aot-rule.rs -C link-arg="$stage/rule.o" -o "$stage/rule"
+    test "$("$stage/rule")" = "compile sdk/include/input.cpp"
     cp -r LICENSE examples LANGUAGE.md TOOLING.md MODULES.md RELEASE.md "$stage/$bin/"
 )
 (

@@ -1,0 +1,7 @@
+// zlib's uLong matches usize on LP64 Linux.
+import fn checksum(seed: usize, data: Vec<u8>) -> usize;
+
+fn main() -> usize {
+    let payload: Vec<u8> = [84, 121, 108, 101, 0, 255];
+    checksum(usize(1), payload)
+}

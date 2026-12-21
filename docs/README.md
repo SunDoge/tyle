@@ -9,6 +9,8 @@
 - [模块与依赖](../MODULES.md)介绍多文件项目、`tyle.toml` 和 Git 子包。
 - [开发工具](../TOOLING.md)介绍格式化、脚本测试和编辑器支持。
 
+- [C AOT 后端](aot.md)生成独立 C 程序或通过 tyle-build 嵌入 Rust 项目，支持 STC 容器、协作式任务和 Isolate 消息。
+
 ## 嵌入应用
 
 - [嵌入指南](embedding.md)介绍 VM 调用、热重载、协作式任务、内存和授权。

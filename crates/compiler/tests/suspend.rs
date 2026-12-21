@@ -174,3 +174,47 @@ fn names_and_effects() {
         Trap::SignatureMismatch
     );
 }
+
+#[test]
+fn message_replies_are_bound_to_live_requests_and_their_module() {
+    let src = b"#[suspend] import fn read()->str; fn main()->str{read()}";
+    let m = compile(src).unwrap();
+    let other = compile(src).unwrap();
+    let limits = MessageLimits::default();
+    let reply = |module: &VerifiedModule| {
+        let mut heap = Heap::new(Limits::default());
+        let v = heap.text("owned").unwrap();
+        MessagePayload::capture(module.registry(), &heap, v, limits).unwrap()
+    };
+    let mut slots = [Slot::default(); 32];
+    let mut frames = [Frame::default(); 4];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    vm.runtime
+        .grant_suspend("read", &[], Type::Str, 0, |_, _, _| Ok(HostResult::Pending));
+    let stale = {
+        let mut task = vm.task("main", &[], 100);
+        let id = request(&mut task);
+        let failure = task
+            .complete_message(id, Ok(reply(&other)), limits)
+            .unwrap_err();
+        assert_eq!(failure.trap, Trap::InvalidHandle);
+        assert!(failure.span.end > failure.span.start);
+        id
+    };
+    let mut task = vm.task("main", &[], 100);
+    let id = request(&mut task);
+    assert_ne!(id.get(), stale.get());
+    let before = task.runtime().heap.live();
+    assert_eq!(
+        task.complete_message(stale, Ok(reply(&m)), limits)
+            .unwrap_err()
+            .trap,
+        Trap::InvalidHandle
+    );
+    assert_eq!(task.runtime().heap.live(), before);
+    task.complete_message(id, Ok(reply(&m)), limits).unwrap();
+    let Step::Returned(v) = task.next().unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(task.runtime().heap.as_str(v).unwrap(), "owned");
+}

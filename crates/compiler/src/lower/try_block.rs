@@ -15,15 +15,6 @@ impl<'a> Builder<'a> {
     pub(super) fn result_type(&self, ok: Type, err: Type, s: Span) -> Result<Type> {
         self.specialization("Result", &[ok, err], s)
     }
-    pub(super) fn result_parts(&self, t: Type) -> Option<(Type, Type)> {
-        if !self.types.name(t).starts_with("Result<") {
-            return None;
-        }
-        Some((
-            self.types.variant(t, 0)?.fields.first()?.1,
-            self.types.variant(t, 1)?.fields.first()?.1,
-        ))
-    }
     pub(super) fn try_block(
         &mut self,
         body: &[Stmt<'a>],
@@ -33,7 +24,8 @@ impl<'a> Builder<'a> {
     ) -> Result<Reg> {
         let hint = expected
             .map(|a| {
-                self.result_parts(a.ty)
+                self.types
+                    .result_parts(a.ty)
                     .ok_or_else(|| diag("E233", "try produces Result<T,E>", s))
             })
             .transpose()?;
@@ -94,8 +86,10 @@ impl<'a> Builder<'a> {
             }
             (inner, None)
         } else {
-            let (ok, err) = self.result_parts(ty).ok_or_else(invalid)?;
-            if self.tries.is_empty() && self.result_parts(self.result).map(|p| p.1) != Some(err) {
+            let (ok, err) = self.types.result_parts(ty).ok_or_else(invalid)?;
+            if self.tries.is_empty()
+                && self.types.result_parts(self.result).map(|p| p.1) != Some(err)
+            {
                 return Err(invalid());
             }
             (ok, Some(err))

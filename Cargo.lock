@@ -946,13 +946,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "tyle-cli"
+name = "tyle-build"
 version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
  "sha2",
  "toml",
+ "tyle-compiler",
+ "tyle-ir",
+]
+
+[[package]]
+name = "tyle-cli"
+version = "0.3.0"
+dependencies = [
+ "serde_json",
+ "tyle-build",
  "tyle-compiler",
  "tyle-vm",
  "tyle-wasm",

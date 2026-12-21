@@ -1,0 +1,109 @@
+#[suspend]
+import fn get(key: str) -> str;
+#[suspend]
+import fn tick(n: i64) -> i64;
+import fn log(n: i64);
+fn worker() {
+    log(1);
+    log(tick(2));
+}
+pub fn fetch(key: str) -> str {
+    task worker();
+    let result = get(key);
+    log(3);
+    "hi " + result
+}
+pub fn race() -> i64 {
+    let h = task tick(5);
+    let first = select {
+        x = h => x,
+        y = tick(1) => y
+    };
+    let second = select {
+        x = h => x
+    };
+    first + second
+}
+pub fn fallback() -> i64 {
+    select {
+        x = tick(5) => x,
+        else => 42
+    }
+}
+
+pub fn reused() -> i64 {
+    let h = task tick(1);
+    let a = select {
+        x = h => x
+    };
+    select {
+        y = h => y + a
+    }
+}
+
+pub fn rotate() -> i64 {
+    let mut n = 0;
+    let mut total = 0;
+    while n < 4 {
+        total = total * 10 + select {
+            x = tick(1) => 1,
+            y = tick(1) => 2
+        };
+        n = n + 1;
+    }
+    total
+}
+
+pub fn parent() -> str {
+    task worker();
+    "parent"
+}
+
+pub fn trap() -> i64 {
+    task worker();
+    yield;
+    1 / 0
+}
+
+import fn release(id: i64);
+pub fn cleanup(id: i64) -> str {
+    defer release(1);
+    defer release(id);
+    get("done")
+}
+
+pub fn cleanup_error() -> i64 {
+    defer release(1);
+    defer release(9);
+    1 / 0
+}
+
+pub fn depth(n: i64) -> i64 {
+    defer release(1);
+    if n == 0 {
+        return 42;
+    }
+    depth(n - 1)
+}
+
+fn child() {
+    defer release(2);
+    log(tick(2));
+}
+
+pub fn group() -> i64 {
+    defer release(1);
+    task child();
+    yield;
+    42
+}
+
+pub fn plan() -> Result<i64, str> {
+    let n = dep::get(i64)?;
+    let ok = build::action("fetch", "manifest");
+    Result<i64, str>::Ok(tick(n))
+}
+
+pub fn delayed(delta:i64) -> fn(i64)->i64 {
+    [delta] |value| tick(value + delta)
+}

@@ -63,3 +63,46 @@ fn forged_container_equality_is_rejected_even_in_dead_code() {
     fs[0].result = Type::Bool;
     assert!(tyle_ir::verify_with(types, fs).is_err());
 }
+
+#[test]
+fn result_recognition_checks_descriptors_before_extracting_payloads() {
+    use tyle_ir::{Kind, Registry, Shape, Variant};
+    let variant = |name: &str, t| Variant {
+        name: name.into(),
+        shape: Shape::Tuple,
+        fields: vec![(String::new(), t)],
+    };
+    let ok = variant("Ok", Type::I64);
+    let err = variant("Err", Type::I32);
+    let parts = |cases| {
+        let mut types = Registry::default();
+        let ty = types.declare("Result<i64,i32>").unwrap();
+        types.define(ty, Kind::Enum(cases)).unwrap();
+        types.result_parts(ty)
+    };
+    assert_eq!(
+        parts(vec![ok.clone(), err.clone()]),
+        Some((Type::I64, Type::I32))
+    );
+    assert_eq!(parts(vec![err.clone(), ok.clone()]), None);
+    assert_eq!(
+        parts(vec![
+            ok.clone(),
+            Variant {
+                fields: vec![],
+                ..err.clone()
+            }
+        ]),
+        None
+    );
+    assert_eq!(
+        parts(vec![
+            ok,
+            Variant {
+                shape: Shape::Named,
+                ..err
+            }
+        ]),
+        None
+    );
+}

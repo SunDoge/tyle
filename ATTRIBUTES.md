@@ -1,6 +1,6 @@
 # 接口属性设计草案
 
-结构体和枚举支持 [`#[derive(Eq)]`](LANGUAGE.md#默认值与派生比较)。当前已支持 [`#[test]`](TOOLING.md)、函数属性 `#[pure]`、`#[trailing]`、`#[no_suspend]`、临时回调参数属性 `#[noescape]`、导入属性 `#[suspend]` 以及结构体和枚举上的 [`#[implements(Draw)]`](LANGUAGE.md#结构化接口)。可选的 [`#[state]`](LANGUAGE.md#可选状态) 用于宿主热重载。数据校验支持 [#[json(...)] 和 #[validate(name)]](LANGUAGE.md#数据校验)。以下着色器属性仍为设计草案。
+结构体和枚举支持 [`#[derive(Eq)]`](LANGUAGE.md#默认值与派生比较)。当前已支持 [`#[test]`](TOOLING.md)、函数属性 [`#[sendable]`](LANGUAGE.md#sendable)、`#[pure]`、`#[trailing]`、`#[no_suspend]`、临时回调参数属性 `#[noescape]`、导入属性 `#[suspend]` 以及结构体和枚举上的 [`#[implements(Draw)]`](LANGUAGE.md#结构化接口)。可选的 [`#[state]`](LANGUAGE.md#可选状态) 用于宿主热重载。数据校验支持 [#[json(...)] 和 #[validate(name)]](LANGUAGE.md#数据校验)。以下着色器属性仍为设计草案。
 
 ## 宿主注册函数属性
 

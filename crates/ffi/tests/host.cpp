@@ -15,6 +15,10 @@ static int32_t offset(uint64_t user, const TyleValue *args, size_t n,
 
 int main() {
     constexpr std::string_view src = R"(
+        pub fn checked(x:i64)->Result<Option<i64>,str> {
+            if x<0 {return Result<Option<i64>,str>::Err("negative");}
+            Result<Option<i64>,str>::Ok(Option<i64>::Some(x))
+        }
         import fn offset(x: i64) -> i64;
         pub fn compute(x: i64) -> i64 { offset(x) }
     )";
@@ -34,6 +38,24 @@ int main() {
     const uint32_t params[] = {TYLE_I64};
     check(tyle_grant(vm.get(), "offset", 6, params, 1, TYLE_I64, 5,
                      offset, 2, &err));
+    auto tag = [&](std::string_view name) {
+        uint32_t result{};
+        check(tyle_type(vm.get(),name.data(),name.size(),&result,&err));
+        return result;
+    };
+    auto option = tag("Option<i64>");
+    auto result = tag("Result<Option<i64>,str>");
+    auto payload = [](const TyleValue& v) -> const TyleValue& {
+        assert(v.len == 1);
+        return *reinterpret_cast<const TyleValue *>(v.data);
+    };
+    check(tyle_call(vm.get(),"checked",7,&arg,1,100,&out,&err));
+    assert(out.tag==result && out.bits==0 && payload(out).tag==option);
+    assert(payload(payload(out)).bits==arg.bits);
+    TyleValue neg{TYLE_I64,UINT64_MAX,nullptr,0};
+    check(tyle_call(vm.get(),"checked",7,&neg,1,100,&out,&err));
+    assert(out.bits==1 && payload(out).tag==TYLE_STR && payload(out).len==8);
+
     assert(run(1) == TYLE_TRAP);
     assert(std::string_view(err.message) == "OutOfFuel");
     check(run(100));

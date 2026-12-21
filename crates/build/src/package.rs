@@ -125,7 +125,7 @@ fn parse(src: &str, local: bool) -> Result<Manifest> {
     }
     Ok(m)
 }
-pub(crate) fn read_file(path: &Path, max: usize) -> Result<Vec<u8>> {
+pub fn read_file(path: &Path, max: usize) -> Result<Vec<u8>> {
     if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
         return Err(format!("expected regular file {}", path.display()));
     }

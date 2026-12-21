@@ -585,6 +585,7 @@ fn parse_tokens<'a>(
     // the same identity, regardless of source spans or declaration order.
     let mut default_ids = std::collections::BTreeMap::new();
     let mut imported_receivers = Vec::new();
+    let mut transfer_checks = Vec::new();
     while !p.peek().text.is_empty() {
         if owner.is_some() && p.eat("}") {
             owner = None;
@@ -729,6 +730,13 @@ fn parse_tokens<'a>(
             ));
         }
         let result = p.annotation()?;
+        if marker == Some(Attribute::Sendable) {
+            if callback.is_some() {
+                return Err(diag("E266", "callbacks are not Sendable", name.span));
+            }
+            transfer_checks.extend(params.iter().map(|(param, a)| (a.ty, param.span)));
+            transfer_checks.push((result.ty, name.span));
+        }
         let test = marker == Some(Attribute::Test);
         if test && (!params.is_empty() || callback.is_some() || result.ty != Type::Bool) {
             return Err(diag("E256", "#[test] expects fn() -> bool", name.span));
@@ -848,6 +856,15 @@ fn parse_tokens<'a>(
     p.types
         .validate()
         .map_err(|m| diag("E210", m, Span::default()))?;
+    for (ty, span) in transfer_checks {
+        if !p.types.is_sendable(ty) {
+            return Err(Diagnostic {
+                code: "E266",
+                message: format!("{} is not Sendable across isolates", p.types.name(ty)).into(),
+                span,
+            });
+        }
+    }
     generics.fields.extend(p.fields);
     generics.equality.extend(p.equality);
     *nodes = p.nodes;

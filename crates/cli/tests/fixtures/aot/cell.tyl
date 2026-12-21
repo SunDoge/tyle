@@ -1,0 +1,33 @@
+import fn revise(cell: Cell<i64>) -> Cell<i64>;
+pub fn update(x: Cell<i64>, y: Cell<i64>) -> Cell<i64> {
+    let _ = x.set(42);
+    let z = revise(y);
+    let _ = z.set(x.get()+1);
+    z
+}
+pub fn fresh(n:i64) -> Cell<i64> { Cell<i64>(n) }
+pub fn read(c:Cell<i64>) -> i64 { c.get() }
+pub fn write(c:Cell<i64>, n:i64) { c.set(n); }
+pub fn fail(c:Cell<i64>) -> i64 {
+    let _ = c.set(9);
+    1 / 0
+}
+pub fn track(c:Cell<Vec<i64>>) -> Vec<i64> {
+    let old = c.get();
+    let _ = c.push(5);
+    let _ = c.remove_value(2);
+    let _ = c.insert_unique(5);
+    let _ = c.insert_unique(9);
+    old
+}
+struct State { name:str, flags:Vec<bool> }
+pub fn rename(s:Cell<State>, name:str) -> State {
+    let before = s.get();
+    let _ = s.set(State { name: name, flags: before.flags });
+    before
+}
+
+#[suspend]
+import fn wait_for_edit(c:Cell<i64>) -> i64;
+pub fn watch(c:Cell<i64>) -> i64 { wait_for_edit(c) }
+pub fn scan(c:Cell<Vec<i64>>) -> bool { c.remove_value(99) }

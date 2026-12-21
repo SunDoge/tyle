@@ -9,6 +9,11 @@ fn container(types: &Registry, t: Type) -> Option<&Kind> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(usize);
 impl RequestId {
+    /// Process-unique token for host event queues. Keep the original ID to
+    /// complete a request, since arbitrary integers are not request handles.
+    pub fn get(self) -> usize {
+        self.0
+    }
     fn fresh() -> Result<Self, Trap> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(1);

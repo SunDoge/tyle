@@ -65,6 +65,7 @@ impl Compiler {
                     | "noescape"
                     | "trailing"
                     | "no_suspend"
+                    | "sendable"
                     | "suspend"
                     | "validate"
                     | "implements"

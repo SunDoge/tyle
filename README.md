@@ -1,8 +1,8 @@
-# Tyle 0.1.0 · 发布候选
+# Tyle
 
 Tyle 是用 Rust 实现的静态强类型嵌入式脚本语言。源码使用 `.tyl` 扩展名。编译器先检查类型，再由独立验证器检查指令，默认在寄存器 VM 上执行。宿主决定可调用的能力、内存和执行预算。
 
-[网站开发](website/README.md) · [文档目录](docs/README.md) · [语言约定](LANGUAGE.md) · [Rust 绑定](BINDINGS.md) · [版本说明](RELEASE.md)
+[网站开发](website/README.md) · [文档目录](docs/README.md) · [语言约定](LANGUAGE.md) · [Rust 绑定](BINDINGS.md) · [AOT 与 Rust 互调](docs/aot.md) · [C/C++ 嵌入](crates/ffi/README.md) · [版本说明](RELEASE.md)
 
 ## 快速上手
 

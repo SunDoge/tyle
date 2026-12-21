@@ -6,7 +6,9 @@
 
 Rust 嵌入可直接使用 [tyle 强类型绑定](../BINDINGS.md)，支持 `pub fn` 入口、Rust 函数和 trait 的自动绑定、结构体与枚举派生、具名事件回调和 Future。
 
-[C 与 C++ 嵌入](../crates/ffi/README.md)提供头文件、静态库和动态库。用 `./scripts/test-ffi.sh` 验证两个宿主。
+可信脚本可以用 [tyle-build](aot.md#用-cargo-构建) 在 Cargo 构建脚本中直接生成 Rust 函数、宿主 trait 和静态库。支持本地 Future、select、defer 和 Isolate 复用。
+
+[C 与 C++ 嵌入](../crates/ffi/README.md)提供头文件、静态库和动态库。用 `./scripts/test-ffi.sh` 验证 C、C++、聚合值回调和[异步事件循环](../crates/ffi/README.md#由宿主驱动异步任务)。
 
 [浏览器 Playground 和 Node.js SDK](../web/README.md) 将编译器和寄存器 VM 一起编译到 WebAssembly。运行 `./web/build.sh` 生成静态站点和本地 npm 包目录。
 
@@ -93,6 +95,29 @@ fn main() -> i64 { return load(); }
 ```
 
 运行 `cargo run -q -p tyle-compiler --example suspend` 输出 42。[Rust 示例](../crates/compiler/examples/suspend.rs) 展示授权、提交请求和恢复协程。详见[宿主协议](../RUNTIME.md#可挂起的宿主调用)。
+
+## Isolate 与消息传递
+
+运行 `cargo run -q -p tyle --example isolate`，输出 `42`。[完整示例](../crates/tyle/examples/isolate.rs) 在工作线程生成包含字符串和向量的更新消息。工作线程退出后，主线程仍可使用消息。
+
+```rust
+let route = script.module().route("prepare", "apply")?;
+let mut ui = script.workspace()?;
+let mut receiver = ui.isolate()?;
+let worker = std::thread::spawn(move || {
+    let mut workspace = script.workspace()?;
+    workspace.isolate()?.send(&route, (20i64,))
+});
+let update = worker.join().expect("worker panicked")?;
+let total = receiver.receive::<i64>(update)?;
+```
+
+- 编译一次，在每个线程分别创建 Workspace 和 Isolate。各实例共享只读模块，各自拥有栈、堆、GC 和宿主状态。一个 Workspace 同时借给一个 Isolate，调用需要独占可变借用。实例内的 `task` 仍共享堆。
+- `workspace.isolate()` 不安装导入，模块需要未授权导入时链接失败。选择 `workspace.session()` 会安装该 Script 配置的全部绑定。Session 是 Isolate 的兼容名称。Rust 回调自行捕获的共享状态仍由宿主管理。
+- `Module::route` 在运行前检查两个公开函数。生产者的返回类型必须与处理函数的唯一参数完全相同，并满足 [Sendable](../LANGUAGE.md#sendable)。每个消息固定目标处理函数，仅供同一次编译产生的模块实例使用。重新编译或热重载后要重新绑定，旧消息会被拒绝。
+- `send` 同步运行生产者并返回拥有数据的 Message。宿主决定使用线程返回值、通道或自己的事件循环。`receive::<R>` 消耗该消息并同步调用处理函数，执行前核对 Rust 返回类型。两端各用一次 Host 配置的 fuel。P0 没有内置邮箱、后台线程、异步挂起或跨进程序列化。
+- 用 `isolate.set_message_limits(tyle::MessageLimits { nodes: 4096, bytes: 65536 })` 分别限制每端。默认每条消息 65,536 个节点、1 MiB 字符串和字节内容，遍历深度上限为 64 层。容器、标量、标签和内联填充槽都计入节点。重复引用按展开次数计费。接收端另受本地堆和 atom 配额限制。
+- 消息复制使用宿主分配的临时存储，按节点及内容限额约束，不计入指令 fuel 和 VM 堆预算。达到消息限额返回 HeapLimit。宿主需另行限制在途消息总量。发送失败不撤销已执行的生产者副作用。恢复失败时先前分配的普通对象可由后续 GC 回收，已驻留的 atom 会保留。
 
 ## 启动子任务
 

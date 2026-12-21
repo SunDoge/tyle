@@ -1,0 +1,24 @@
+import fn register(key: str, handler: fn(i64) -> i64);
+pub fn install(total: Cell<i64>) {
+    register("click", [total] |delta| {
+        total.set(total.get() + delta);
+        total.get()
+    });
+}
+pub fn adder(offset:i64) -> fn(i64)->i64 {
+    [offset] |x| x + offset
+}
+pub fn apply(handler:fn(i64)->i64, value:i64) -> i64 { handler(value) }
+pub fn compose(f:fn(i64)->i64) -> fn(i64)->i64 {
+    [f] |x| f(x) + 1
+}
+pub fn label(prefix:str) -> fn(str)->str {
+    [prefix] |suffix| prefix + suffix
+}
+pub fn echo(f:fn(str)->str) -> fn(str)->str { f }
+pub fn run(f:fn()->void) { f(); }
+
+pub fn pass(f:fn(bool)->bool) -> fn(bool)->bool { f }
+
+fn double(n:i64) -> i64 { n * 2 }
+pub fn named() -> fn(i64) -> i64 { double }

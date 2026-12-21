@@ -1,6 +1,6 @@
-# Tyle 0.1.0 · 发布候选
+# Tyle · 构建与发布
 
-面向嵌入式规则、配置处理和插件开发的首个预览版。版本号为 0.1.0，尚未公开发布。此版本采用 Rust 2024，最低工具链声明为 Rust 1.100。验证平台为 Linux x86_64，rustc 1.100.1。
+版本号取自工作区 Cargo.toml。此版本采用 Rust 2024，最低工具链声明为 Rust 1.100。验证平台为 Linux x86_64，rustc 1.100.1。
 
 ## 快速体验
 
@@ -18,7 +18,7 @@
 
 ## 源码约定
 
-[语言手册](LANGUAGE.md)记录 0.1.0 的语法。重点是静态类型、明确的求值顺序、可恢复错误与宿主 Trap 分离。本文列出默认交付面。
+[语言手册](LANGUAGE.md)记录当前语法。重点是静态类型、明确的求值顺序、可恢复错误与宿主 Trap 分离。本文列出默认交付面。
 
 - `fn`、`let mut`、`pub`、`impl`、结构化 `interface`。局部类型可推导，函数返回类型省略时为 void。无隐式数值转换或真值转换。
 - 定宽整数和浮点、不可变 UTF-8 文本、元素为 u8 的 bytes、结构体、元组、封闭枚举和穷尽匹配。枚举可按预期类型构造，例如 `.Ok(user)`。支持短路逻辑、整数位运算、复合赋值、Option、Result、try、显式捕获闭包、迭代器和标记的尾随块。
@@ -28,7 +28,7 @@
 
 ## 兼容性和限制
 
-这是 0.x 源码基线。建议固定工具链与依赖版本。Rust 绑定、C ABI、内部 IR、计费细节和诊断文本仍可能调整。没有可加载的磁盘字节码。C/C++ 接口、Wasmi 后端和 Plico 示例各自独立验证。Wasm 后端不支持协作任务。完整 Schema DSL、运行时创建类型、增量 GC、调试器和性能分析器不属于本次发布。
+这是 0.x 源码基线。建议固定工具链与依赖版本。Rust 绑定、C ABI、内部 IR、计费细节和诊断文本仍可能调整。没有可加载的磁盘字节码。C/C++ 接口、Wasmi 后端和 Plico 示例各自独立验证。Wasm 后端不支持协作任务。寄存器 VM 默认启用增量 GC。完整 Schema DSL、运行时创建类型、调试器和性能分析器不属于本次发布。
 
 类型检查、验证器和 fuel 无法保证生产级隔离。宿主需控制外部操作和系统资源，编译 OOM、宿主崩溃与进程级超时未覆盖。恶意代码需要额外进程隔离。尚未完成独立安全审计、远程 Git 传输实测或 GUI 数小时稳定性测试。
 
@@ -47,7 +47,7 @@ RUNS=10000 ./scripts/fuzz.sh
 (cd target/dist && sha256sum -c SHA256SUMS)
 ```
 
-脚本针对 Linux、GNU tar、Python 3 和已缓存的 Rust 依赖。先制作源码归档，再解压构建本机 CLI，执行示例并生成校验和。源码包包含工作区级集成测试和示例，独立 crate 不附依赖上级目录的测试夹具。模糊测试还需要 nightly 与 cargo-fuzz。
+脚本针对 Linux、GNU tar、C11 编译器、Python 3 和已缓存的 Rust 依赖。先制作源码归档，再解压构建本机 CLI，执行示例并生成校验和。额外构建带 aot 功能的 CLI，生成 C 和 Rust 绑定并运行规则宿主。分发的 CLI 仍使用默认功能。源码包包含工作区级集成测试和示例，独立 crate 不附依赖上级目录的测试夹具。模糊测试还需要 nightly 与 cargo-fuzz。
 
 ## 对外分发前
 
@@ -61,7 +61,7 @@ RUNS=10000 ./scripts/fuzz.sh
 
 [release-plz 配置](release-plz.toml) 使用 Git-only 模式。推送到 main 后，[工作流](https://github.com/SunDoge/tyle/blob/main/.github/workflows/release-plz.yml) 测试根工作区并维护 `release-plz-tyle` 分支的版本 PR。需在 GitHub Actions 设置中允许工作流创建 PR，并允许工作流写入版本标签。保留 `release-plz-` 分支前缀给版本 PR 使用。
 
-- 首次合并版本 PR 生成 `v0.1.0`。后续根据 Conventional Commits 更新共享版本、精确依赖、锁文件和根目录 CHANGELOG.md。九个 crate 由 tyle-cli 统一创建一个标签。
+- 首次合并版本 PR 生成 `v0.1.0`。后续根据 Conventional Commits 更新共享版本、精确依赖、锁文件和根目录 CHANGELOG.md。所有 crate 由 tyle-cli 统一创建一个标签。
 - 合并前检查版本、变更记录和发布说明。独立的 Web、GUI、fuzz、GC 和 JIT 实验项目只同步路径依赖锁文件，单独修改这些项目不会触发根工作区升版。
 - 合并版本 PR 后，tyle-cli 为工作区创建一个 GitHub Release，名称与标签均为 `vX.Y.Z`，发布说明来自根目录 CHANGELOG.md。不发布到 crates.io，也不上传二进制附件。手动构建候选包仍使用 `./scripts/release.sh`。
 - 在带完整标签的干净临时克隆中运行 `./scripts/prepare-release.sh` 可预览文件变化。脚本依赖 jq 和 release-plz 0.4.3。上次共享标签中缺少的 crate 在本轮按首次发布处理，下一次共享标签包含这些 crate 后自动恢复常规比较。

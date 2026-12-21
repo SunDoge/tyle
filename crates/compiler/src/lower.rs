@@ -1011,6 +1011,7 @@ impl<'a> Builder<'a> {
                                 | Expression::Trailing(..)
                                 | Expression::Invoke(..)
                                 | Expression::EscapingTrailing(..)
+                                | Expression::Try(..)
                         )
                     {
                         return Err(diag("E232", "use let _ = ...; to discard a result", s));

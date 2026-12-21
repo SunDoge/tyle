@@ -281,7 +281,7 @@ impl<'a> Builder<'a> {
         let t = self.regs[x];
         let (ok, err) = if let Some(a) = self.types.option_element(t) {
             (a, None)
-        } else if let Some((a, b)) = self.result_parts(t) {
+        } else if let Some((a, b)) = self.types.result_parts(t) {
             (a, Some(b))
         } else {
             return Ok(None);
@@ -339,6 +339,7 @@ impl<'a> Builder<'a> {
                 let valid = match err {
                     None => self.types.option_element(mapped).is_some(),
                     Some(e) => self
+                        .types
                         .result_parts(mapped)
                         .is_some_and(|(_, other)| e == other),
                 };

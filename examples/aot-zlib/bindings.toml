@@ -1,0 +1,5 @@
+headers = ["zlib.h"]
+libraries = ["z"]
+
+[imports]
+checksum = "adler32_z"

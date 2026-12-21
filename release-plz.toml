@@ -7,7 +7,7 @@ git_release_enable = false
 changelog_update = false
 semver_check = false
 
-# All nine crates inherit workspace.package.version. One release per version.
+# All crates inherit workspace.package.version. One release per version.
 [[package]]
 name = "tyle-cli"
 git_tag_enable = true
@@ -15,4 +15,4 @@ git_release_enable = true
 git_release_name = "v{{ version }}"
 changelog_update = true
 changelog_path = "CHANGELOG.md"
-changelog_include = ["tyle", "tyle-compiler", "tyle-vm", "tyle-ir", "tyle-macros", "tyle-ffi", "tyle-wasm", "tyle-jit"]
+changelog_include = ["tyle", "tyle-build", "tyle-compiler", "tyle-vm", "tyle-ir", "tyle-macros", "tyle-ffi", "tyle-wasm", "tyle-jit"]

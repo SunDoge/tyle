@@ -45,6 +45,7 @@ pub struct Descriptor {
     pub kind: Kind,
     width: usize,
     references: bool,
+    sendable: bool,
 }
 impl Descriptor {
     fn fixed_array(&self) -> Option<(Type, usize)> {
@@ -250,6 +251,7 @@ impl Registry {
             kind: Kind::Opaque,
             width: 0,
             references: false,
+            sendable: false,
         });
         Ok(ty)
     }
@@ -276,6 +278,49 @@ impl Registry {
     pub fn inline(&self, ty: Type) -> bool {
         self.descriptor(ty).is_some_and(Descriptor::inline)
     }
+    /// Structural, module-local transfer eligibility after layout validation.
+    pub fn is_sendable(&self, ty: Type) -> bool {
+        match ty {
+            Type::Named(_) => self.descriptor(ty).is_some_and(|d| d.sendable),
+            _ => true,
+        }
+    }
+
+    // Start with all data types eligible. Propagate exclusions to a fixed
+    // point, including through cycles such as Node { children: Vec<Node> }.
+    fn infer_sendable(&mut self) {
+        for d in &mut self.types {
+            d.sendable = matches!(
+                d.kind,
+                Kind::Struct(_) | Kind::Enum(_) | Kind::Array(_) | Kind::Map(..)
+            );
+        }
+        loop {
+            let mut changed = false;
+            for i in 0..self.types.len() {
+                let d = &self.types[i];
+                if !d.sendable {
+                    continue;
+                }
+                let ok = match d.kind {
+                    Kind::Array(t) => self.is_sendable(t),
+                    Kind::Map(k, v) => self.is_sendable(k) && self.is_sendable(v),
+                    _ => d
+                        .variants()
+                        .iter()
+                        .all(|v| v.fields.iter().all(|&(_, t)| self.is_sendable(t))),
+                };
+                if !ok {
+                    self.types[i].sendable = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     pub fn references(&self, ty: Type) -> bool {
         match ty {
             Type::Str | Type::Bytes | Type::Atom => true,
@@ -305,6 +350,28 @@ impl Registry {
             return None;
         }
         Some(some.fields[0].1)
+    }
+    /// Payloads in the canonical prelude Result layout. The name alone
+    /// cannot establish the tag order or the shape of a foreign descriptor.
+    pub fn result_parts(&self, ty: Type) -> Option<(Type, Type)> {
+        let d = self.descriptor(ty)?;
+        let Kind::Enum(variants) = &d.kind else {
+            return None;
+        };
+        let [ok, err] = variants.as_slice() else {
+            return None;
+        };
+        if !d.name.starts_with("Result<")
+            || ok.name != "Ok"
+            || ok.shape != Shape::Tuple
+            || ok.fields.len() != 1
+            || err.name != "Err"
+            || err.shape != Shape::Tuple
+            || err.fields.len() != 1
+        {
+            return None;
+        }
+        Some((ok.fields[0].1, err.fields[0].1))
     }
     pub fn variant(&self, ty: Type, tag: usize) -> Option<&Variant> {
         self.descriptor(ty)?.variants().get(tag)
@@ -555,6 +622,7 @@ impl Registry {
                 changed = true;
             }
             if !pending {
+                self.infer_sendable();
                 return Ok(());
             }
             if !changed {

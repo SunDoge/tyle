@@ -1,11 +1,25 @@
 mod format;
 mod lsp;
-mod package;
 use std::{env, fs::File, io::Read, path::PathBuf, process::ExitCode};
+use tyle_build::package;
 use tyle_compiler::{Diagnostic, MAX_BYTES};
 use tyle_vm::*;
 
 struct Options {
+    #[cfg(feature = "aot")]
+    routes: Option<Vec<String>>,
+    #[cfg(feature = "aot")]
+    binary: Option<PathBuf>,
+    #[cfg(feature = "aot")]
+    target: Option<String>,
+    #[cfg(feature = "aot")]
+    ffi: Option<PathBuf>,
+    #[cfg(feature = "aot")]
+    rust_out: Option<PathBuf>,
+    #[cfg(feature = "aot")]
+    exports: Vec<String>,
+    #[cfg(feature = "aot")]
+    rust_types: Vec<(String, String)>,
     run: bool,
     test: bool,
     #[cfg(feature = "wasm")]
@@ -20,13 +34,30 @@ fn options() -> Option<Options> {
     let mut args = env::args_os().skip(1);
     let command = args.next()?;
     let test = command == "test";
+    let emit = cfg!(feature = "aot") && command == "aot";
+    #[cfg(feature = "aot")]
+    let mut routes = emit.then(Vec::new);
+    #[cfg(feature = "aot")]
+    let mut binary = None;
+    #[cfg(feature = "aot")]
+    let mut target = None;
+    #[cfg(feature = "aot")]
+    let mut ffi = None;
+    #[cfg(feature = "aot")]
+    let mut rust_out = None;
+    #[cfg(feature = "aot")]
+    let mut exports = Vec::new();
+    #[cfg(feature = "aot")]
+    let mut rust_types = Vec::new();
     let run = match command.to_str()? {
         "run" => true,
+        "aot" if emit => false,
         "check" | "test" => false,
         _ => return None,
     };
     #[cfg(feature = "wasm")]
     let mut wasm = false;
+    let mut width = None;
     let mut json = false;
     let mut fuel = None;
     let mut profile = false;
@@ -35,9 +66,38 @@ fn options() -> Option<Options> {
         match arg.to_str() {
             #[cfg(feature = "wasm")]
             Some("--wasm") if run && !wasm => wasm = true,
-            Some("--json") if !run && !test && !json => json = true,
+            Some("--pointer-width") if emit && width.is_none() => {
+                width = Some(match args.next()?.to_str()? {
+                    "32" => tyle_compiler::Width::W32,
+                    "64" => tyle_compiler::Width::W64,
+                    _ => return None,
+                });
+            }
+            #[cfg(feature = "aot")]
+            Some("--target") if emit && target.is_none() => {
+                target = Some(args.next()?.into_string().ok()?)
+            }
+            #[cfg(feature = "aot")]
+            Some("--rust-out") if emit && rust_out.is_none() => {
+                rust_out = Some(PathBuf::from(args.next()?))
+            }
+            #[cfg(feature = "aot")]
+            Some("--rust-type") if emit => {
+                let mapping = args.next()?.into_string().ok()?;
+                let (ty, path) = mapping.split_once('=')?;
+                rust_types.push((ty.to_owned(), path.to_owned()));
+            }
+            #[cfg(feature = "aot")]
+            Some("--export") if emit => exports.push(args.next()?.into_string().ok()?),
+            #[cfg(feature = "aot")]
+            Some("--ffi") if emit && ffi.is_none() => ffi = Some(PathBuf::from(args.next()?)),
+            #[cfg(feature = "aot")]
+            Some("-o") if emit && binary.is_none() => binary = Some(PathBuf::from(args.next()?)),
+            #[cfg(feature = "aot")]
+            Some("--route") if emit => routes.as_mut()?.push(args.next()?.into_string().ok()?),
+            Some("--json") if !emit && !run && !test && !json => json = true,
             Some("--profile") if (run || test) && !profile => profile = true,
-            Some("--fuel") if (run || test) && fuel.is_none() => {
+            Some("--fuel") if (run || test || emit) && fuel.is_none() => {
                 fuel = Some(args.next()?.to_str()?.parse().ok()?)
             }
             Some(s) if s.starts_with('-') => return None,
@@ -49,7 +109,51 @@ fn options() -> Option<Options> {
     if profile && wasm {
         return None;
     }
+    #[cfg(feature = "aot")]
+    if let Some(rs) = &rust_out {
+        if rs.extension()? != "rs"
+            || !routes.as_ref()?.is_empty()
+            || binary
+                .as_ref()
+                .is_some_and(|p| !p.extension().is_some_and(|e| e == "o" || e == "obj"))
+            || path.as_ref() == Some(rs)
+        {
+            return None;
+        }
+    } else if !exports.is_empty() || !rust_types.is_empty() {
+        return None;
+    }
+    #[cfg(feature = "aot")]
+    if binary.is_some() || target.is_some() {
+        binary.as_ref()?;
+        let pointer = match target.as_deref() {
+            Some(triple) => tyle_build::target_width(triple)?,
+            None => tyle_compiler::Target::HOST.pointer,
+        };
+        if width.is_some_and(|w| w != pointer) {
+            return None;
+        }
+        width = Some(pointer);
+    }
+    let mut project = tyle_compiler::Project::default();
+    if let Some(pointer) = width {
+        project.set_target(tyle_compiler::Target { pointer });
+    }
     Some(Options {
+        #[cfg(feature = "aot")]
+        routes,
+        #[cfg(feature = "aot")]
+        binary,
+        #[cfg(feature = "aot")]
+        target,
+        #[cfg(feature = "aot")]
+        ffi,
+        #[cfg(feature = "aot")]
+        rust_out,
+        #[cfg(feature = "aot")]
+        exports,
+        #[cfg(feature = "aot")]
+        rust_types,
         run,
         test,
         #[cfg(feature = "wasm")]
@@ -62,7 +166,7 @@ fn options() -> Option<Options> {
         } else {
             path?
         },
-        project: Default::default(),
+        project,
     })
 }
 
@@ -124,6 +228,11 @@ fn workspace<T: Default + Clone>(n: usize) -> Option<Vec<T>> {
 }
 const VERSION: &str = concat!("tyle ", env!("CARGO_PKG_VERSION"));
 fn help() {
+    let aot = if cfg!(feature = "aot") {
+        "  tyle aot [-o EXECUTABLE [--target TRIPLE]] [--fuel N] [--pointer-width 32|64] [--ffi BINDINGS.toml] [--rust-out FILE.rs [--export NAME] [--rust-type TYPE=crate::PATH]] [--route PRODUCER:HANDLER] FILE_OR_PROJECT\n"
+    } else {
+        ""
+    };
     let backend = if cfg!(feature = "wasm") {
         " [--wasm]"
     } else {
@@ -133,7 +242,7 @@ fn help() {
         "{VERSION}
 
 Usage:
-  tyle check [--json] FILE_OR_PROJECT
+{aot}  tyle check [--json] FILE_OR_PROJECT
   tyle run [--fuel N] [--profile]{backend} FILE_OR_PROJECT
   tyle test [--fuel N] [--profile] [FILE_OR_PROJECT]
   tyle fmt [--check] [PATH ... | -]
@@ -224,6 +333,22 @@ fn main() -> ExitCode {
         Ok(m) => m,
         Err(e) => return report(&opt, &bytes, e),
     };
+    #[cfg(feature = "aot")]
+    if let Some(routes) = &opt.routes {
+        let native = tyle_build::Native {
+            output: opt.binary.as_deref(),
+            target: opt.target.as_deref(),
+            fuel: opt.fuel,
+            routes,
+            ffi: opt.ffi.as_deref(),
+            rust_out: opt.rust_out.as_deref(),
+            exports: &opt.exports,
+        };
+        return match native.compile_with_types(&module, &opt.rust_types) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(d) => report(&opt, &bytes, d),
+        };
+    }
     if opt.test {
         return run_tests(&opt, &bytes, &module);
     }

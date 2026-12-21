@@ -1,0 +1,15 @@
+include_dirs = ["../../crates/build/src/aot"]
+headers = ["sqlite3.h", "query.h"]
+sources = ["query.c"]
+libraries = ["sqlite3"]
+
+[imports]
+sqlite_version = "sqlite3_libversion_number"
+query = "query_i64"
+open_db = "open_memory"
+execute = "exec_one"
+changes = "sqlite3_changes"
+
+[handles.Database]
+name = "sqlite3"
+drop = "sqlite3_close_v2"

@@ -196,3 +196,27 @@ fn language_guide_example() {
         Value::I64(42)
     );
 }
+
+#[test]
+fn propagation_statements_must_yield_void() {
+    let src = r#"
+        fn done() {}
+        fn step(ok: bool) -> Result<void, i64> {
+            if ok { return Result<void, i64>::Ok(done()); }
+            Result<void, i64>::Err(19)
+        }
+        fn compute(ok: bool) -> Result<i64, i64> {
+            step(ok)?;
+            Result<i64, i64>::Ok(23)
+        }
+        fn number(ok: bool) -> i64 {
+            match compute(ok) { .Ok(v) => v, .Err(code) => code }
+        }
+        fn main() -> i64 { number(true) + number(false) }
+    "#;
+    assert_eq!(run(src), Value::I64(42));
+    reject(
+        "fn bad()->Result<i64,i64>{Result<i64,i64>::Ok(1)?; Result<i64,i64>::Ok(2)}",
+        "E232",
+    );
+}

@@ -7,7 +7,7 @@ fn structural(types: &Registry, t: Type) -> bool {
         && (types.option_element(t).is_some()
             || types.fixed_array(t).is_some()
             || types.name(t).starts_with("Tuple<")
-            || types.name(t).starts_with("Result<"))
+            || types.result_parts(t).is_some())
 }
 pub(super) fn validate(types: &Registry, generics: &generic::Generics) -> Result<()> {
     // Option, Result, tuples and fixed arrays carry their elements inline.

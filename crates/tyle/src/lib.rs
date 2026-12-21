@@ -17,6 +17,9 @@ macro_rules! exports {
 }
 mod convert;
 mod host;
+mod isolate;
+pub use isolate::{Message, Route};
+pub use vm::MessageLimits;
 #[cfg(feature = "jit")]
 mod host_jit;
 pub use host::*;
@@ -76,7 +79,7 @@ impl Module {
         convert()
     }
 
-    pub fn function<A: Arguments, R: Tyle>(&self, name: &str) -> Result<Callback<A, R>, Trap> {
+    fn public_entry(&self, name: &str) -> Result<usize, Trap> {
         let name_at = |i| self.signature(i).unwrap().0;
         let index = &self.0.by_name;
         let id = if index.is_empty() {
@@ -92,6 +95,11 @@ impl Module {
         if !self.registry().is_public(name) {
             return Err(Trap::PermissionDenied);
         }
+        Ok(id)
+    }
+
+    pub fn function<A: Arguments, R: Tyle>(&self, name: &str) -> Result<Callback<A, R>, Trap> {
+        let id = self.public_entry(name)?;
         let (_, params, result) = self.signature(id).unwrap();
         A::check(self.registry(), params)?;
         if result != R::ty(self.registry())? {

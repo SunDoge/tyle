@@ -1,0 +1,22 @@
+interface Draw { fn draw(self, scale:i64) -> i64; }
+interface Widget: Draw { fn visible(self) -> bool; }
+struct Label { width: i64 }
+impl Label {
+    fn draw(self, scale: i64) -> i64 { self.width * scale }
+    fn visible(self) -> bool { true }
+}
+opaque Window;
+impl Window {
+    import fn draw(self, scale: i64) -> i64;
+    import fn visible(self) -> bool;
+}
+import fn pick(a:Widget, b:Widget) -> Widget;
+pub fn choose(a:Widget,b:Widget) -> Draw { pick(a,b) }
+pub fn native(w:Window) -> Widget { w }
+pub fn measure(items:Vec<Widget>) -> i64 {
+    let mut total = 0;
+    for item in items {
+        if item.visible() { total = total + item.draw(2); }
+    }
+    total
+}

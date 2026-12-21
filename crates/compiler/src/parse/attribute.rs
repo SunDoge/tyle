@@ -9,6 +9,7 @@ pub(super) enum Attribute {
     TupleType,
     NoEscape,
     NoSuspend,
+    Sendable,
     Suspend,
     State,
     DeriveEq,
@@ -60,6 +61,7 @@ pub(super) fn prefix_with(
             return Err(malformed());
         }
         let attr = match name.text {
+            "sendable" => Attribute::Sendable,
             "no_suspend" => Attribute::NoSuspend,
             "suspend" => Attribute::Suspend,
             "state" => Attribute::State,

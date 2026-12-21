@@ -94,7 +94,7 @@ fn group_with<'a>(
             i += 1;
         }
         let first = src[i];
-        if matches!(marker, Some(Attribute::Extension(_)))
+        if matches!(marker, Some(Attribute::Extension(_) | Attribute::Sendable))
             && (first.text != "fn" || src.get(i + 2).is_none_or(|t| t.text != "("))
         {
             return Err(attribute::misplaced(first.span));
