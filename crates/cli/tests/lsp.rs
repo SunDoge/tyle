@@ -292,3 +292,45 @@ fn receiver_methods_include_sdk_docs_and_resolve_script_definitions() {
         json!([{"label":"area","kind":2},{"label":"width","kind":2}])
     );
 }
+
+#[test]
+fn closing_unsaved_dependency_restores_disk_and_clears_callers_error() {
+    let dir = std::env::temp_dir().join(format!("tyle lsp close {}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let src = "import \"local/lib\";fn main()->i64{lib::value()}";
+    let main = dir.join("app.tyl");
+    let lib = dir.join("lib/value.tyl");
+    std::fs::write(dir.join("tyle.toml"), "[package]\nname='app'").unwrap();
+    std::fs::write(&main, src).unwrap();
+    std::fs::write(&lib, "pub fn value()->i64{1}").unwrap();
+    let uri = url::Url::from_file_path(&main).unwrap().to_string();
+    let dependency = url::Url::from_file_path(&lib).unwrap().to_string();
+    let out = session_in(
+        &dir,
+        &[
+            json!({"id":1,"method":"initialize","params":{}}),
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":src}}}),
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":dependency,"version":1,"text":"pub fn value()->bool{true}"}}}),
+            json!({"id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":0,"character":src.find("value").unwrap()}}}),
+            json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":dependency}}}),
+            json!({"id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":0,"character":src.find("value").unwrap()}}}),
+            json!({"id":4,"method":"shutdown"}),
+            json!({"method":"exit"}),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    let main_diagnostics: Vec<_> = out
+        .iter()
+        .filter(|m| m["params"]["uri"] == uri)
+        .map(|m| m["params"]["diagnostics"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(main_diagnostics, [0, 1, 0]);
+    for (id, ty) in [(2, "bool"), (3, "i64")] {
+        let hover = out.iter().find(|msg| msg["id"] == id).unwrap();
+        assert_eq!(
+            hover["result"]["contents"]["value"],
+            format!("fn value()->{ty}")
+        );
+    }
+}

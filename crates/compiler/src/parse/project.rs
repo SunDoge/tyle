@@ -276,6 +276,18 @@ impl Project {
         self.index = Some(ProjectIndex::default());
     }
 
+    /// Move the latest analysis (including source locations and the index)
+    /// out of this project, retaining its target and syntax cache for reuse.
+    pub fn take_analysis(&mut self) -> Self {
+        let mut result = std::mem::take(self);
+        self.target = result.target;
+        self.syntax_cache = result.syntax_cache.take();
+        if result.index.is_some() {
+            self.enable_index();
+        }
+        result
+    }
+
     pub fn index(&self) -> Option<&ProjectIndex> {
         self.index.as_ref()
     }

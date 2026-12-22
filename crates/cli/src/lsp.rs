@@ -1,4 +1,5 @@
 //! Incremental stdio server with in-memory overlays for read-only project loading.
+mod cache;
 mod editor;
 mod project;
 use serde_json::{Value as Json, json};
@@ -140,7 +141,7 @@ fn preludes(value: &Json) -> Result<BTreeMap<String, String>, String> {
     Ok(entries)
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum AnalysisKey {
     Package(PathBuf, bool),
     Buffer(String),
@@ -148,8 +149,7 @@ enum AnalysisKey {
 
 #[derive(Default)]
 struct Server {
-    project: tyle_compiler::Project,
-    analyzed: Option<AnalysisKey>,
+    cache: cache::Cache,
     preludes: BTreeMap<String, String>,
     docs: BTreeMap<String, (i64, String)>,
     cwd: PathBuf,
@@ -169,44 +169,55 @@ impl Server {
         &mut self,
         root: &Path,
         host: bool,
-    ) -> Result<Option<tyle_compiler::Diagnostic>, String> {
-        self.analyzed = None;
-        let diagnostic = project::analyze(
-            &mut self.project,
+    ) -> Result<std::sync::Arc<cache::Snapshot>, String> {
+        self.cache.package(
             &self.cwd,
             root,
             self.host.as_ref().filter(|_| host),
             &self.docs,
-        )?;
-        self.analyzed = Some(AnalysisKey::Package(root.to_owned(), host));
-        Ok(diagnostic)
+        )
+    }
+    fn standalone(&mut self, uri: &str) -> std::sync::Arc<cache::Snapshot> {
+        self.cache
+            .single(uri, &self.docs[uri].1, editor::prefix(&self.preludes, uri))
     }
 
-    fn standalone(&mut self, uri: &str) -> Option<tyle_compiler::Diagnostic> {
-        let text = &self.docs.get(uri)?.1;
-        let prefix = editor::prefix(&self.preludes, uri);
-        let source = format!("{prefix}{text}");
-        let error = self.project.compile_file(source.as_bytes(), false).err();
-        self.analyzed = Some(AnalysisKey::Buffer(uri.into()));
-        error
+    fn refresh_projects(&mut self) {
+        let mut roots = BTreeMap::new();
+        for uri in self.docs.keys() {
+            if let Some(key) = self.entrypoint(uri) {
+                roots.entry(key).or_insert_with(|| uri.clone());
+            }
+        }
+        // A manifest or the last buffer of a project may have disappeared.
+        let active: std::collections::BTreeSet<_> = roots.keys().map(|(root, _)| root).collect();
+        for (_, previous) in self
+            .project_errors
+            .extract_if(.., |root, _| !active.contains(root))
+        {
+            self.queued.push(publish(&previous, vec![]));
+        }
+        for ((root, host), uri) in roots {
+            let messages = self.diagnostics(root, host, &uri);
+            self.queued.push(publish(&uri, messages));
+        }
     }
 
     fn diagnostics(&mut self, root: PathBuf, host: bool, uri: &str) -> Vec<Json> {
         let failure = match self.analyze(&root, host) {
-            Ok(Some(diagnostic)) => {
-                let location = project::location(&self.project, diagnostic.span);
+            Ok(snapshot) => snapshot.error.as_ref().map(|diagnostic| {
+                let location = project::location(&snapshot.project, diagnostic.span);
                 let target = location
                     .as_ref()
                     .and_then(|loc| loc["uri"].as_str())
                     .unwrap_or(uri)
                     .to_owned();
                 let range = location.map_or_else(|| range("", 0, 0), |loc| loc["range"].clone());
-                Some((
+                (
                     target,
                     json!({"range":range,"severity":1,"source":"tyle","code":diagnostic.code,"message":diagnostic.message}),
-                ))
-            }
-            Ok(None) => None,
+                )
+            }),
             Err(message) => Some((
                 uri.to_owned(),
                 json!({"range":range("",0,0),"severity":1,"source":"tyle","code":"E401","message":message}),
@@ -238,27 +249,33 @@ impl Server {
             return empty;
         }
         let entry = self.entrypoint(uri);
-        let (file, shift) = if let Some((root, host)) = entry {
+        let (file, shift, snapshot) = if let Some((root, host)) = entry {
             let Some(path) = project::path(&self.cwd, uri) else {
                 return empty;
             };
-            if self.analyzed != Some(AnalysisKey::Package(root.clone(), host))
-                && self.analyze(&root, host).is_err()
-            {
+            let Ok(snapshot) = self
+                .cache
+                .current(&AnalysisKey::Package(root.clone(), host))
+                .unwrap_or_else(|| self.analyze(&root, host))
+            else {
                 return empty;
-            }
-            (Some(path), 0)
+            };
+            (Some(path), 0, snapshot)
         } else {
-            if self.analyzed != Some(AnalysisKey::Buffer(uri.into())) {
-                self.standalone(uri);
-            }
-            (None, editor::prefix(&self.preludes, uri).len())
+            (
+                None,
+                editor::prefix(&self.preludes, uri).len(),
+                self.cache
+                    .current(&AnalysisKey::Buffer(uri.into()))
+                    .and_then(Result::ok)
+                    .unwrap_or_else(|| self.standalone(uri)),
+            )
         };
         let text = &self.docs[uri].1;
         let Some((scope, start, prefix, member)) = project::context(text, position) else {
             return empty;
         };
-        let project = &self.project;
+        let project = &snapshot.project;
         let path = file.as_ref().and_then(|path| path.to_str());
         let plain = matches!(scope, project::Scope::Prelude);
         if plain
@@ -449,15 +466,17 @@ impl Server {
                 Json::Null
             }
             "workspace/didChangeWatchedFiles" | "textDocument/didSave" if !request => {
-                self.analyzed = None;
+                self.cache.invalidate_disk();
+                self.refresh_projects();
                 return None;
             }
             "textDocument/didClose" if !request => {
-                self.analyzed = None;
                 let root = self.entrypoint(uri);
                 self.docs.remove(uri)?;
-                if let Some((root, host)) = root {
-                    self.diagnostics(root, host, uri);
+                self.cache.reset();
+                if root.is_some() {
+                    self.project_errors.retain(|_, target| target != uri);
+                    self.refresh_projects();
                 }
                 return Some(publish(uri, vec![]));
             }
@@ -471,7 +490,6 @@ impl Server {
                     }
                     editor::changes(&self.docs.get(uri)?.1, p["contentChanges"].as_array()?)?
                 };
-                self.analyzed = None;
                 let mut diagnostics = vec![];
                 let total: usize = self
                     .docs
@@ -488,12 +506,13 @@ impl Server {
                     || self.docs.len() >= 256 && !self.docs.contains_key(uri)
                 {
                     self.docs.remove(uri);
+                    self.cache.reset();
                     diagnostics.push(json!({"range":range("",0,0),"severity":1,"source":"tyle","code":"E002","message":"language server document limit exceeded"}))
                 } else {
                     self.docs.insert(uri.into(), (version, text));
                     if let Some((root, host)) = self.entrypoint(uri) {
                         diagnostics = self.diagnostics(root, host, uri);
-                    } else if let Some(d) = self.standalone(uri) {
+                    } else if let Some(d) = &self.standalone(uri).error {
                         let text = &self.docs[uri].1;
                         let start = d.span.start.saturating_sub(shift);
                         let end = d.span.end.saturating_sub(shift);
@@ -532,10 +551,7 @@ fn publish(uri: &str, diagnostics: Vec<Json>) -> Json {
     json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"diagnostics":diagnostics}})
 }
 fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
-    let mut project = tyle_compiler::Project::with_syntax_cache();
-    project.enable_index();
     let mut server = Server {
-        project,
         cwd: std::env::current_dir()?.canonicalize()?,
         ..Server::default()
     };
@@ -549,6 +565,9 @@ fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
         }
         if let Some(response) = server.respond(&msg) {
             send(&mut output, response)?
+        }
+        for notification in server.queued.drain(..) {
+            send(&mut output, notification)?;
         }
     }
     Ok(server.shutdown)

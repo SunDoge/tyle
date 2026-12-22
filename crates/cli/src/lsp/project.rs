@@ -7,6 +7,7 @@ use url::Url;
 
 const SDK: &str = "editor-sdk";
 
+#[derive(Clone)]
 pub(super) struct HostPrelude {
     pub(super) entry: String,
     specifier: String,
@@ -81,7 +82,8 @@ pub(super) fn entrypoint(
 
 struct Overlay<'a> {
     packages: Packages,
-    buffers: BTreeMap<PathBuf, &'a str>,
+    db: &'a dyn salsa::Database,
+    buffers: &'a BTreeMap<PathBuf, cache::Buffer>,
     host: Option<(&'a HostPrelude, PathBuf)>,
 }
 
@@ -107,7 +109,7 @@ impl Loader for Overlay<'_> {
             }
             if id == self.packages.entry {
                 let bytes = match self.buffers.get(entry) {
-                    Some(text) => text.as_bytes().to_vec(),
+                    Some(text) => text.text(self.db).as_bytes().to_vec(),
                     None => crate::package::read_file(entry, MAX_BYTES)?,
                 };
                 return Ok(vec![(entry.display().to_string(), bytes)]);
@@ -118,18 +120,19 @@ impl Loader for Overlay<'_> {
             let mut remaining = MAX_BYTES;
             for (path, bytes) in &mut sources {
                 if let Some(text) = self.buffers.get(Path::new(path)) {
-                    *bytes = text.as_bytes().to_vec();
+                    *bytes = text.text(self.db).as_bytes().to_vec();
                 }
                 remaining = remaining
                     .checked_sub(bytes.len())
                     .ok_or("editor package exceeds source limit")?;
             }
-            for (path, text) in &self.buffers {
+            for (path, buffer) in self.buffers {
                 if path.parent() != Some(dir.as_path())
                     || sources.iter().any(|(file, _)| Path::new(file) == path)
                 {
                     continue;
                 }
+                let text = buffer.text(self.db);
                 remaining = remaining
                     .checked_sub(text.len())
                     .ok_or("editor package exceeds source limit")?;
@@ -142,10 +145,10 @@ impl Loader for Overlay<'_> {
 
 pub(super) fn analyze(
     project: &mut Project,
-    cwd: &Path,
+    db: &dyn salsa::Database,
     root: &Path,
     host: Option<&HostPrelude>,
-    docs: &BTreeMap<String, (i64, String)>,
+    buffers: &BTreeMap<PathBuf, cache::Buffer>,
 ) -> Result<Option<Diagnostic>, String> {
     let packages = match host {
         Some(_) => Packages::local(root),
@@ -154,13 +157,8 @@ pub(super) fn analyze(
     let entry = packages.entry.clone();
     let mut overlay = Overlay {
         packages,
-        buffers: docs
-            .iter()
-            .filter_map(|(key, (_, text))| {
-                let path = path(cwd, key)?;
-                path.starts_with(root).then_some((path, text.as_str()))
-            })
-            .collect(),
+        db,
+        buffers,
         host: host.map(|host| (host, root.join(&host.entry))),
     };
     let checked = if host.is_some() {
