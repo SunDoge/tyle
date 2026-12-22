@@ -347,3 +347,106 @@ fn collector_keeps_links_and_elements_alive_during_gc() {
     assert!(vm.runtime.heap.collections() > 0);
     assert_eq!(vm.runtime.heap.as_str(value).unwrap(), "name0name249");
 }
+
+#[test]
+fn option_recovery_filter_and_conversion() {
+    let src = r#"
+        fn fail()->i64 { 1/0 }
+        fn fallback()->Option<i64> { .Some(9) }
+        fn main()->str {
+            let a:Option<i64> = .Some(42);
+            let b:Option<i64> = .None;
+            let keep = a.filter(|n| n > 10).unwrap_or_else(fail);
+            let drop = a.filter(|n| n < 10).or_else(fallback);
+            let empty = b.filter(|x| x/0 == 0).unwrap_or_else(|| 7);
+            let good = a.ok_or_else(|| 1/0);
+            let bad = b.ok_or("missing");
+            let lazy = b.ok_or_else(|| "fallback");
+            let first = a.or_else(|| .Some(1/0));
+            "${keep} ${drop.unwrap_or(0)} ${empty} ${good.ok().unwrap_or(0)} ${bad.err().unwrap_or("")} ${lazy.err().unwrap_or("")} ${first.unwrap_or(0)}"
+        }"#;
+    assert_eq!(run(src, 10000).unwrap(), "42 9 7 42 missing fallback 42");
+}
+
+#[test]
+fn result_recovery_can_change_error_type() {
+    let src = r#"
+        fn recover(e:str)->Result<i64,bool> { .Ok(e.len()) }
+        fn main()->str {
+            let a:Result<i64,str> = .Ok(42);
+            let b:Result<i64,str> = .Err("bad");
+            let c = b.or_else(recover);
+            let d = a.or_else(|e| Result<i64,bool>::Err(1/0 == 1));
+            let f = b.or_else(|e| Result<i64,i64>::Err(e.len()+1));
+            "${a.err().is_none()} ${b.ok().is_none()} ${a.unwrap_or_else(|_| 1/0)} ${b.unwrap_or_else(|e| e.len())} ${c.unwrap_or(0)} ${d.unwrap_or(0)} ${f.err().unwrap_or(0)}"
+        }"#;
+    assert_eq!(run(src, 10000).unwrap(), "true true 42 3 3 42 4");
+}
+
+#[test]
+fn flatten_preserves_both_failure_paths() {
+    let src = r#"fn main()->str {
+        let a:Option<Option<i64>> = .Some(.Some(1));
+        let b:Option<Option<i64>> = .Some(.None);
+        let c:Option<Option<i64>> = .None;
+        let x:Result<Result<i64,str>,str> = .Ok(.Ok(2));
+        let y:Result<Result<i64,str>,str> = .Ok(.Err("inner"));
+        let z:Result<Result<i64,str>,str> = .Err("outer");
+        "${a.flatten().unwrap_or(0)} ${b.flatten().is_none()} ${c.flatten().is_none()} ${x.flatten().unwrap_or(0)} ${y.flatten().err().unwrap_or("")} ${z.flatten().err().unwrap_or("")}"
+    }"#;
+    assert_eq!(run(src, 10000).unwrap(), "1 true true 2 inner outer");
+}
+
+#[test]
+fn transpose_swaps_option_and_result_in_both_directions() {
+    let src = r#"fn main()->str {
+        let a:Option<Result<i64,str>> = .Some(.Ok(42));
+        let b:Option<Result<i64,str>> = .Some(.Err("bad"));
+        let c:Option<Result<i64,str>> = .None;
+        let x:Result<Option<i64>,str> = a.transpose();
+        let y = b.transpose();
+        let z = c.transpose();
+        "${x.ok().flatten().unwrap_or(0)} ${y.err().unwrap_or("")} ${z.is_ok()} ${x.transpose().ok_or("absent").flatten().unwrap_or(0)} ${y.transpose().ok_or("absent").flatten().err().unwrap_or("")} ${z.transpose().is_none()}"
+    }"#;
+    assert_eq!(run(src, 10000).unwrap(), "42 bad true 42 bad true");
+}
+
+#[test]
+fn eager_errors_and_selected_callbacks_propagate_traps() {
+    for expr in [
+        "Option<i64>::Some(1).ok_or(1/0)",
+        "Option<i64>::None.ok_or_else(|| 1/0)",
+        "Option<i64>::None.unwrap_or_else(|| 1/0)",
+        "Result<i64,str>::Err(\"err\").or_else(|_| Result<i64,str>::Ok(1/0))",
+    ] {
+        assert_eq!(
+            run(&format!("fn main()->str{{let _={expr}; \"\"}}"), 1000),
+            Err(Trap::DivisionByZero)
+        );
+    }
+}
+
+#[test]
+fn invalid_combinators_are_rejected_even_on_unselected_paths() {
+    for expr in [
+        "a.filter(|x| x)",
+        "a.unwrap_or_else(|x| x)",
+        "a.or_else(|| Option<str>::None)",
+        "a.ok_or_else(|x| x)",
+        "a.err()",
+        "a.flatten()",
+        "a.transpose()",
+        "b.unwrap_or_else(|| 1)",
+        "b.unwrap_or_else(|x| x)",
+        "b.or_else(|_| Result<bool,str>::Ok(true))",
+        "b.ok(1)",
+        "b.ok_or(2)",
+        "b.filter(|_| true)",
+        "b.flatten()",
+        "b.transpose()",
+        "Result<Result<i64,bool>,str>::Err(\"e\").flatten()",
+    ] {
+        let src = format!("fn f(a:Option<i64>,b:Result<i64,str>){{let _={expr};}}");
+        assert!(compile(src.as_bytes()).is_err(), "{expr}");
+    }
+}

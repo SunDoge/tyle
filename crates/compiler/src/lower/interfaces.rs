@@ -258,6 +258,7 @@ impl<'a> Builder<'a> {
         source: &Expr<'a>,
         n: Token,
         args: &[Expr<'a>],
+        expected: Option<Annotation>,
         s: Span,
     ) -> Result<Reg> {
         if matches!(source.kind, Expression::Literal(Value::Type(Type::Str)))
@@ -274,7 +275,7 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
-        self.receiver_method(r, n, args, s, target)
+        self.receiver_method(r, n, args, s, target, expected)
     }
 
     pub(super) fn method_inputs(
@@ -315,11 +316,12 @@ impl<'a> Builder<'a> {
         args: &[Expr<'a>],
         s: Span,
         target: Option<Reg>,
+        expected: Option<Annotation>,
     ) -> Result<Reg> {
         if let Some(result) = self.explicit_method_block(r, n, args, s)? {
             return Ok(result);
         }
-        if let Some(result) = self.combinator(r, n, args, s)? {
+        if let Some(result) = self.combinator(r, n, args, expected, s)? {
             return Ok(result);
         }
         if let Some(result) = self.library_method(r, n, args, s)? {

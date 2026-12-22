@@ -161,7 +161,7 @@ impl<'a> Builder<'a> {
                             chars = true;
                             receiver
                         } else {
-                            self.receiver_method(receiver, *name, args, base.span, None)?
+                            self.receiver_method(receiver, *name, args, base.span, None, None)?
                         }
                     }
                     _ => self.infer(base)?,
@@ -331,7 +331,8 @@ impl<'a> Builder<'a> {
             }
         }
         let (branch, mut value) = if let Some(element) = custom {
-            let next = self.receiver_method(cursor, Token::new("next", s), &[], s, Some(cursor))?;
+            let next =
+                self.receiver_method(cursor, Token::new("next", s), &[], s, Some(cursor), None)?;
             self.emit(Op::Is(test, next, 0), s);
             let branch = self.emit(Op::JumpIfFalse(test, 0), s);
             let value = self.reg(element, s)?;

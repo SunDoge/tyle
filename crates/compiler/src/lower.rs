@@ -1,5 +1,6 @@
 mod arguments;
 mod closures;
+mod combinators;
 mod equality;
 mod extensions;
 pub(crate) mod generic;
@@ -541,7 +542,7 @@ impl<'a> Builder<'a> {
                 };
                 return self.iterate(source, iter::Consumer::Fold(init, reducer, expected), s);
             }
-            Method(source, method, args) => return self.method(source, *method, args, s),
+            Method(source, method, args) => return self.method(source, *method, args, expected, s),
             MethodTrailing(block) => {
                 return self.trailing_method(
                     &block.receiver,

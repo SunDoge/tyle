@@ -261,3 +261,24 @@ fn suspend_import_needs_register_vm() {
             .contains("suspending imports")
     );
 }
+
+#[test]
+fn optional_results_preserve_payloads_and_fuel() {
+    check(
+        r#"fn main()->i64 {
+            let value:Result<i64,u8> = Option<i64>::Some(42).ok_or_else(|| 1);
+            let next:Result<i64,str> = value.or_else(|_| .Err("bad"));
+            let nested:Option<Result<i64,str>> = .Some(next);
+            let recovered = nested.transpose().transpose().ok_or("missing").flatten();
+            recovered.ok().filter(|n| n > 0).unwrap_or_else(|| 1/0)
+        }"#,
+        Ok(Value::I64(42)),
+    );
+    check(
+        r#"fn main()->i64 {
+            let a:Result<i64,u8> = Option<i64>::None.ok_or(7);
+            a.err().or_else(|| .Some(0)).map(|e| i64(e)).unwrap_or(0)
+        }"#,
+        Ok(Value::I64(7)),
+    );
+}
