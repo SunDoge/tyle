@@ -6,7 +6,21 @@ Tyle 是用 Rust 实现的静态强类型嵌入式脚本语言。源码使用 `.
 
 ## 快速上手
 
-需要 Rust 1.100 或更高版本。在仓库根目录运行以下命令。
+Tyle 通过 Git 标签分发，需要 Rust 1.100 或更高版本。安装已发布的 CLI 并查看版本。
+
+```sh
+cargo install --locked --git https://github.com/SunDoge/tyle.git --tag v0.3.0 tyle-cli
+tyle --version
+```
+
+Rust 宿主可以在 Cargo.toml 中固定同一个标签。
+
+```toml
+[dependencies]
+tyle = { git = "https://github.com/SunDoge/tyle.git", tag = "v0.3.0" }
+```
+
+体验当前开发版的 [Anvix 路径依赖与单文件分发](MODULES.md#打包离线源码)时，在本仓库根目录构建。
 
 ```sh
 cargo build --release --locked -p tyle-cli

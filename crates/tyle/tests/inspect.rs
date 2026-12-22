@@ -23,3 +23,31 @@ fn generated_bindings_link_only_the_pruned_module() {
     let script = host().link(VerifiedModule::from_ir(pruned)).unwrap();
     assert_eq!(script.call::<i64>("main", (), 1000).unwrap(), 42);
 }
+
+#[test]
+fn bundle_recompiles_before_host_linking() {
+    use tyle::{Bundle, Project};
+    let mut project = Project::default();
+    let bytes = Bundle::file(
+        &mut project,
+        include_bytes!("../../../examples/inspect.tyl"),
+    )
+    .unwrap()
+    .encode()
+    .unwrap();
+    let module = Bundle::decode(&bytes)
+        .unwrap()
+        .compile(&mut Project::default(), false)
+        .unwrap();
+    assert!(Host::new().link(module).is_err());
+    let module = Bundle::decode(&bytes)
+        .unwrap()
+        .compile(&mut Project::default(), false)
+        .unwrap();
+    let pruned = prune(module.into_verified_ir(), &["main"]).unwrap();
+    let script = Host::new()
+        .exports(include!("fixtures/inspect.rs"))
+        .link(VerifiedModule::from_ir(pruned))
+        .unwrap();
+    assert_eq!(script.call::<i64>("main", (), 1000).unwrap(), 42);
+}

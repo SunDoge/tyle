@@ -86,9 +86,71 @@ tyle run .
 
 设计参考 [Go Modules 官方文档](https://go.dev/ref/mod)。借鉴模块路径、包目录和直接访问版本库的方式。Tyle 首版采用精确提交锁定，暂缓自动版本选择、公共代理和中心索引。
 
+## 路径依赖与 Anvix
+
+开发版支持直接读取本地模块。已有 Git 依赖可以继续用 `tyle fetch`，使用 Anvix 的项目也可以让它负责检出和锁定版本。两种来源可以共存，每个模块只选择一个来源。
+
+在 Anvix 的 WORKSPACE.ts 声明仓库。下面的 URL 是示例。
+
+```ts
+import { workspace } from "anvix/workspace";
+import { git } from "anvix/git";
+
+workspace({ name: "demo" });
+git.repository({
+  name: "toolkit",
+  url: "https://git.example.com/team/toolkit.git",
+  branch: "main",
+});
+```
+
+```sh
+anvix repo edit toolkit
+tyle add ui --path repos/toolkit --package packages/ui
+tyle check .
+```
+
+等价的 tyle.toml 声明如下。
+
+```toml
+[dependencies]
+ui = { path = "repos/toolkit", package = "packages/ui" }
+```
+
+- `path` 相对根清单所在目录，指向包含 tyle.toml 的模块，也可以写 `../toolkit`。可选的 `package` 选择模块中的包。使用 `import "ui";`，包内的 `local/` 相对其自己的模块解析。
+- 路径依赖只允许在根清单中声明，拒绝符号链接和绝对路径。打开第三方项目之前检查清单指定的本地目录。传递依赖仍可通过 Git 引入，修改后运行 `tyle fetch`。
+- 本地源码直接生效。tyle.lock 只记录 Git 依赖。把 `/repos/toolkit/` 加入 .gitignore，提交 Anvix 声明和 anvix.lock。交付前确认工作副本与锁定提交一致，未提交的源码也会进入打包结果。Tyle 不会自动启动 Anvix。
+
+## 打包离线源码
+
+开发版可以把单个文件或多包项目打成一个 UTF-8 JSON 源码包。使用同一版本的 Tyle 加载。
+
+```sh
+tyle bundle examples/project -o app.tylb
+tyle check app.tylb
+tyle inspect app.tylb --json
+tyle run app.tylb                  # 42
+tyle bundle examples/quickstart.tyl -o quickstart.tylb
+tyle test quickstart.tylb
+```
+
+打包先通过静态检查和 IR 验证，再原子替换输出。项目包记录入口、编译器加载的每个包的全部 .tyl 文件及导入解析结果。文件名使用虚拟模块路径。未导入的包、Git 历史、依赖缓存、图片和宿主实现都不会写进包。已加载包中的注释和未调用函数仍是明文，分发前检查敏感内容。
+
+接收方不需要原项目、Git 或 Anvix。加载时完全在内存中解析包内导入，缺项即失败，重新编译并验证代码。宿主仍须授权导入并设置执行预算。当前格式版本为 1，上限 8 MiB，实际源码仍受编译器 1 MiB 限制。格式处于预览期，不提供签名、加密或长期兼容保证。
+
+Rust 宿主可用开发版 `tyle` 的默认特性加载已有声明的脚本。
+
+```rust
+let bundle = tyle::Bundle::decode(include_bytes!("app.tylb"))?;
+let module = bundle.compile(&mut tyle::Project::default(), false)?;
+let script = tyle::Host::new().link(module)?;
+```
+
+最后一行适用于无需额外授权的模块。需要宿主函数时在 link 前注册对应绑定。还可结合[静态扫描与按需绑定](docs/inspect.md)裁剪 IR。
+
 ## 嵌入和诊断
 
-宿主实现 `tyle_compiler::Loader` 的 resolve 和 load。前者依据当前包和 use 分段返回规范包名，后者返回文件名和原始字节列表。相同包名只加载一次。传给 `Project::compile(entry, &mut loader, require_main)`，保留 Project 供 `locate(span)` 查回原路径、源文件和文件内半开字节区间。重新编译会替换源映射，保留旧模块时也应保留对应的 Project。[内存加载器示例](crates/compiler/)tests/project.rs) 不访问文件系统。
+宿主实现 `tyle_compiler::Loader` 的 resolve 和 load。前者依据当前包和 use 分段返回规范包名，后者返回文件名和原始字节列表。相同包名只加载一次。传给 `Project::compile(entry, &mut loader, require_main)`，保留 Project 供 `locate(span)` 查回原路径、源文件和文件内半开字节区间。重新编译会替换源映射，保留旧模块时也应保留对应的 Project。[内存加载器示例](crates/compiler/tests/project.rs) 不访问文件系统。
 
 ## 获取边界
 

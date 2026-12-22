@@ -20,12 +20,48 @@ const MANIFEST_LIMIT: usize = 256 * 1024;
 struct Manifest {
     package: Package,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    dependencies: BTreeMap<String, Dependency>,
+    dependencies: BTreeMap<String, Source>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Package {
     name: String,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Source {
+    Git(Dependency),
+    Path {
+        path: String,
+        package: Option<String>,
+    },
+}
+fn check_package(package: Option<&str>) -> Result<()> {
+    if package.is_some_and(|p| p.len() > 160 || !p.split('/').all(ident)) {
+        return Err("invalid dependency package path".into());
+    }
+    Ok(())
+}
+impl Source {
+    fn validate(&self, local: bool) -> Result<()> {
+        match self {
+            Self::Git(d) => d.validate(local),
+            Self::Path { path, package } => {
+                if !local {
+                    return Err("only the root manifest may select local paths".into());
+                }
+                if path.is_empty()
+                    || path.len() > 1024
+                    || path.starts_with('/')
+                    || path.contains(['\\', ':'])
+                    || path.chars().any(char::is_control)
+                {
+                    return Err("expected a relative dependency path".into());
+                }
+                check_package(package.as_deref())
+            }
+        }
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -99,14 +135,7 @@ impl Dependency {
             (None, Some(r)) if hex(r, 40) => {}
             _ => return Err("expected exactly one Git tag or full 40-digit rev".into()),
         }
-        if self
-            .package
-            .as_deref()
-            .is_some_and(|p| p.len() > 160 || !p.split('/').all(ident))
-        {
-            return Err("invalid dependency package path".into());
-        }
-        Ok(())
+        check_package(self.package.as_deref())
     }
     fn same_request(&self, other: &Self) -> bool {
         self.git == other.git && self.tag == other.tag && self.rev == other.rev
@@ -155,7 +184,7 @@ fn directory(root: &Path, part: &str) -> Result<PathBuf> {
     }
     Ok(p)
 }
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
     let mut f = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
     let result = f
@@ -199,15 +228,20 @@ fn selected<'a>(
         .filter(move |(p, _)| p.ends_with(".tyl") && p.rsplit_once('/').map_or("", |x| x.0) == dir)
 }
 
+enum Tree {
+    Local(PathBuf),
+    Snapshot(Snapshot),
+}
 struct Repository {
     manifest: Manifest,
-    files: Option<Snapshot>,
+    tree: Tree,
     origin: Option<(String, String, String)>,
 }
 pub struct Packages {
     root: PathBuf,
     pub entry: String,
     repos: BTreeMap<String, Repository>,
+    routes: BTreeMap<(String, String), (String, String)>,
     edges: BTreeMap<(String, String), Locked>,
     old: Lock,
     fetch: bool,
@@ -230,10 +264,11 @@ impl Packages {
                         package: Package { name: name.into() },
                         dependencies: BTreeMap::new(),
                     },
-                    files: None,
+                    tree: Tree::Local(root.to_owned()),
                     origin: None,
                 },
             )]),
+            routes: BTreeMap::new(),
             edges: BTreeMap::new(),
             old: Lock::default(),
             fetch: false,
@@ -244,10 +279,10 @@ impl Packages {
     pub fn local_dir(&self, id: &str) -> Result<Option<PathBuf>> {
         let (owner, dir) = id.split_once("//").ok_or("invalid package identity")?;
         let repo = self.repos.get(owner).ok_or("unknown module")?;
-        if repo.files.is_some() {
-            return Ok(None);
+        match &repo.tree {
+            Tree::Local(root) => directory(root, dir).map(Some),
+            Tree::Snapshot(_) => Ok(None),
         }
-        directory(&self.root, dir).map(Some)
     }
     fn build(root: &Path, manifest: Manifest, fetch: bool) -> Result<Self> {
         let lock = root.join("tyle.lock");
@@ -271,7 +306,7 @@ impl Packages {
             entry.clone(),
             Repository {
                 manifest,
-                files: None,
+                tree: Tree::Local(root.to_owned()),
                 origin: None,
             },
         )]);
@@ -279,6 +314,7 @@ impl Packages {
             root: root.to_owned(),
             entry: format!("{entry}//"),
             repos,
+            routes: BTreeMap::new(),
             edges: BTreeMap::new(),
             old,
             fetch,
@@ -296,20 +332,65 @@ impl Packages {
         }
         let deps = self.repos[owner].manifest.dependencies.clone();
         for (alias, dep) in deps {
-            if self.edges.len() >= 128 {
+            if self.routes.len() >= 128 {
                 return Err("too many dependencies".into());
             }
             let context = format!("{owner} -> {alias}");
-            let (edge, new) = self
-                .resolve_edge(owner, &alias, dep)
-                .map_err(|e| format!("{context}: {e}"))?;
-            let module = edge.module.clone();
-            self.edges.insert((owner.into(), alias), edge);
+            let key = (owner.to_owned(), alias.clone());
+            let (module, base, new) = match dep {
+                Source::Git(source) => {
+                    let (edge, new) = self
+                        .resolve_edge(owner, &alias, source)
+                        .map_err(|e| format!("{context}: {e}"))?;
+                    let module = edge.module.clone();
+                    let base = edge.source.package.clone().unwrap_or_default();
+                    self.edges.insert(key.clone(), edge);
+                    (module, base, new)
+                }
+                Source::Path { path, package } => {
+                    let base = package.unwrap_or_default();
+                    let (module, new) = self
+                        .local_dependency(&path, &base)
+                        .map_err(|e| format!("{context}: {e}"))?;
+                    (module, base, new)
+                }
+            };
+            self.routes.insert(key, (module.clone(), base));
             if new {
                 self.visit(&module, depth + 1)?;
             }
         }
         Ok(())
+    }
+    fn local_dependency(&mut self, path: &str, base: &str) -> Result<(String, bool)> {
+        let mut root = self.root.clone();
+        for part in Path::new(path).components() {
+            root.push(part);
+            if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+                return Err(format!("missing directory or symlink {}", root.display()));
+            }
+        }
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        directory(&root, base)?;
+        let manifest = parse(&text(&root.join("tyle.toml"))?, false)?;
+        let module = manifest.package.name.clone();
+        if let Some(repo) = self.repos.get(&module) {
+            if self.entry != format!("{module}//")
+                && matches!(&repo.tree,Tree::Local(existing) if existing==&root)
+            {
+                return Ok((module, false));
+            }
+            return Err(format!("conflicting module {module}"));
+        }
+        self.repos.insert(
+            module.clone(),
+            Repository {
+                manifest,
+                tree: Tree::Local(root),
+                origin: None,
+            },
+        );
+        Ok((module, true))
     }
     fn resolve_edge(
         &mut self,
@@ -388,7 +469,7 @@ impl Packages {
                 module.clone(),
                 Repository {
                     manifest,
-                    files: Some(files),
+                    tree: Tree::Snapshot(files),
                     origin: Some(origin),
                 },
             );
@@ -422,14 +503,11 @@ impl Loader for Packages {
         let (module, base) = if alias == "local" {
             (owner, "")
         } else {
-            let edge = self
-                .edges
+            let (module, base) = self
+                .routes
                 .get(&(owner.into(), alias.into()))
                 .ok_or_else(|| format!("undeclared dependency {alias}"))?;
-            (
-                edge.module.as_str(),
-                edge.source.package.as_deref().unwrap_or(""),
-            )
+            (module.as_str(), base.as_str())
         };
         let dir = std::iter::once(base)
             .chain(segments)
@@ -441,14 +519,16 @@ impl Loader for Packages {
     fn load(&mut self, id: &str) -> Result<Sources> {
         let (owner, dir) = id.split_once("//").ok_or("invalid package identity")?;
         let repo = self.repos.get(owner).ok_or("unknown module")?;
-        if let Some(files) = &repo.files {
+        if let Tree::Snapshot(files) = &repo.tree {
             return Ok(selected(files, dir)
                 .map(|(p, s)| (format!("{owner}/{p}"), s.as_bytes().into()))
                 .collect());
         }
         let mut sources = vec![];
         let mut remaining = MAX_BYTES;
-        for item in fs::read_dir(directory(&self.root, dir)?).map_err(|e| e.to_string())? {
+        for item in fs::read_dir(self.local_dir(id)?.ok_or("expected local directory")?)
+            .map_err(|e| e.to_string())?
+        {
             let path = item.map_err(|e| e.to_string())?.path();
             if path.extension().is_some_and(|e| e == "tyl") {
                 if sources.len() >= 1024 {
@@ -486,17 +566,31 @@ pub fn manage(args: &[String]) -> Result<()> {
         let mut opts = BTreeMap::new();
         for pair in args[2..].chunks(2) {
             if pair.len() != 2
-                || !matches!(pair[0].as_str(), "--git" | "--tag" | "--rev" | "--package")
+                || !matches!(
+                    pair[0].as_str(),
+                    "--path" | "--git" | "--tag" | "--rev" | "--package"
+                )
                 || opts.insert(pair[0].as_str(), pair[1].clone()).is_some()
             {
-                return Err("expected --git URL (--tag TAG | --rev SHA) [--package PATH]".into());
+                return Err(
+                    "expected --path DIR or --git URL (--tag TAG | --rev SHA) [--package PATH]"
+                        .into(),
+                );
             }
         }
-        let dep = Dependency {
-            git: opts.remove("--git").ok_or("missing --git")?,
-            tag: opts.remove("--tag"),
-            rev: opts.remove("--rev"),
-            package: opts.remove("--package"),
+        let package = opts.remove("--package");
+        let dep = if let Some(path) = opts.remove("--path") {
+            if !opts.is_empty() {
+                return Err("--path cannot be combined with Git options".into());
+            }
+            Source::Path { path, package }
+        } else {
+            Source::Git(Dependency {
+                git: opts.remove("--git").ok_or("missing --git or --path")?,
+                tag: opts.remove("--tag"),
+                rev: opts.remove("--rev"),
+                package,
+            })
         };
         dep.validate(true)?;
         src.push_str(&format!(

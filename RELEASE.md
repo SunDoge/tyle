@@ -4,14 +4,16 @@
 
 ## 快速体验
 
-解压对应平台的 CLI 包，在解压目录执行以下命令。默认二进制使用寄存器 VM。
+Git 标签是 CLI 和 Rust crate 的共同版本。GitHub Release 提供版本说明。按 [README](README.md#快速上手) 从标签安装 CLI，或从同一标签检出示例并编译。升级时将 CLI 和各 Rust crate 的 tag 一起更新，提交宿主 Cargo.lock。需要未发布的功能时可在 Cargo.toml 固定完整 rev，安装 CLI 时也使用同一个 `--rev`。
+
+在源码目录中用已安装的 `tyle` 执行示例。
 
 ```sh
-./tyle --version
-./tyle run examples/quickstart.tyl
-./tyle test examples/quickstart.tyl
-./tyle run examples/project
-./tyle run --fuel 1 examples/sum.tyl
+tyle --version
+tyle run examples/quickstart.tyl
+tyle test examples/quickstart.tyl
+tyle run examples/project
+tyle run --fuel 1 examples/sum.tyl
 ```
 
 依次应显示版本、42、两项测试通过、42，最后一条以退出码 2 报 T001 OutOfFuel。CLI 默认仅授权标准输出和标准错误，依赖宿主的示例应从源码工作区运行。

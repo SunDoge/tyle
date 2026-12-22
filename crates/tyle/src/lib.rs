@@ -3,7 +3,9 @@ use std::{marker::PhantomData, sync::Arc};
 #[cfg(feature = "compiler")]
 pub use tyle_compiler::extension;
 #[cfg(feature = "compiler")]
-pub use tyle_compiler::{Diagnostic, Loader, MAX_BYTES, Project, Sources, Target, Width};
+pub use tyle_compiler::{
+    Diagnostic, Loader, MAX_BYTES, Project, Sources, Target, Width, bundle::Bundle,
+};
 mod imports;
 pub use imports::{ImportError, Imported, Imports};
 pub use tyle_macros::{Tyle, export, import};

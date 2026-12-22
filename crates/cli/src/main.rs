@@ -2,10 +2,14 @@ mod format;
 mod lsp;
 use std::{env, fs::File, io::Read, path::PathBuf, process::ExitCode};
 use tyle_build::package;
-use tyle_compiler::{Diagnostic, MAX_BYTES};
+use tyle_compiler::{
+    Diagnostic, MAX_BYTES,
+    bundle::{Bundle, MAX_BUNDLE_BYTES},
+};
 use tyle_vm::*;
 
 struct Options {
+    bundle_out: Option<PathBuf>,
     inspect: bool,
     entries: Vec<String>,
     rules: Option<PathBuf>,
@@ -37,6 +41,8 @@ struct Options {
 fn options() -> Option<Options> {
     let mut args = env::args_os().skip(1);
     let command = args.next()?;
+    let bundle = command == "bundle";
+    let mut bundle_out = None;
     let inspect = command == "inspect";
     let mut entries = vec![];
     let mut rules = None;
@@ -60,7 +66,7 @@ fn options() -> Option<Options> {
     let run = match command.to_str()? {
         "run" => true,
         "aot" if emit => false,
-        "check" | "test" | "inspect" => false,
+        "check" | "test" | "inspect" | "bundle" => false,
         _ => return None,
     };
     #[cfg(feature = "wasm")]
@@ -103,12 +109,15 @@ fn options() -> Option<Options> {
             Some("-o") if emit && binary.is_none() => binary = Some(PathBuf::from(args.next()?)),
             #[cfg(feature = "aot")]
             Some("--route") if emit => routes.as_mut()?.push(args.next()?.into_string().ok()?),
+            Some("-o") if bundle && bundle_out.is_none() => {
+                bundle_out = Some(PathBuf::from(args.next()?))
+            }
             Some("--entry") if inspect => entries.push(args.next()?.into_string().ok()?),
             Some("--rules") if inspect && rules.is_none() => {
                 rules = Some(PathBuf::from(args.next()?))
             }
             Some("--bindings") if inspect && !bindings => bindings = true,
-            Some("--json") if !emit && !run && !test && !json => json = true,
+            Some("--json") if !bundle && !emit && !run && !test && !json => json = true,
             Some("--profile") if (run || test) && !profile => profile = true,
             Some("--fuel") if (run || test || emit) && fuel.is_none() => {
                 fuel = Some(args.next()?.to_str()?.parse().ok()?)
@@ -155,7 +164,14 @@ fn options() -> Option<Options> {
     if bindings && (json || rules.is_none()) {
         return None;
     }
+    if bundle
+        && (bundle_out.as_ref()?.extension()? != "tylb"
+            || path.as_ref()?.extension().is_some_and(|s| s == "tylb"))
+    {
+        return None;
+    }
     Some(Options {
+        bundle_out,
         inspect,
         entries,
         rules,
@@ -191,9 +207,12 @@ fn options() -> Option<Options> {
 }
 
 fn read(path: &PathBuf) -> std::io::Result<Vec<u8>> {
+    read_limited(path, MAX_BYTES)
+}
+fn read_limited(path: &PathBuf, limit: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = vec![];
     File::open(path)?
-        .take(MAX_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
@@ -263,17 +282,20 @@ fn help() {
 
 Usage:
 {aot}  tyle check [--json] FILE_OR_PROJECT
+  tyle bundle FILE_OR_PROJECT -o OUTPUT.tylb
   tyle inspect [--entry NAME]... [--rules FILE] [--json | --bindings] FILE_OR_PROJECT
   tyle run [--fuel N] [--profile]{backend} FILE_OR_PROJECT
   tyle test [--fuel N] [--profile] [FILE_OR_PROJECT]
   tyle fmt [--check] [PATH ... | -]
   tyle lsp
   tyle init MODULE
+  tyle add ALIAS --path DIR [--package PATH]
   tyle add ALIAS --git URL (--tag TAG | --rev SHA) [--package PATH]
   tyle fetch
   tyle --version
   tyle --help
 
+FILE_OR_PROJECT accepts .tyl sources, project directories or .tylb bundles (except when bundling).
 run requires main(). test runs #[test] functions. Default fuel: 1000000.
 --profile reports VM statistics as JSON on stderr on the native backend.
 fmt writes files unless --check is set. Use - for stdin/stdout. lsp uses stdin and stdout."
@@ -337,30 +359,61 @@ fn main() -> ExitCode {
         return ExitCode::from(3);
     };
     let project = opt.path.is_dir();
-    let Ok(bytes) = (if project { Ok(vec![]) } else { read(&opt.path) }) else {
-        return report(
-            &opt,
-            &[],
-            Diagnostic {
-                code: "E003",
-                message: "cannot read file".into(),
-                span: Span::default(),
-            },
-        );
+    let bundled = !project && opt.path.extension().is_some_and(|s| s == "tylb");
+    let failure = |message: String| Diagnostic {
+        code: "E401",
+        message: message.into(),
+        span: Span::default(),
     };
-
-    let built = if project {
+    let mut bytes = Vec::new();
+    let mut loader = if project {
         match package::Packages::open(&opt.path) {
-            Ok(mut loader) => {
-                let entry = loader.entry.clone();
-                opt.project.compile(&entry, &mut loader, opt.run)
-            }
-            Err(e) => Err(Diagnostic {
-                code: "E401",
-                message: e.into(),
-                span: Span::default(),
-            }),
+            Ok(loader) => Some(loader),
+            Err(e) => return report(&opt, &[], failure(e)),
         }
+    } else {
+        let limit = if bundled { MAX_BUNDLE_BYTES } else { MAX_BYTES };
+        let Ok(data) = read_limited(&opt.path, limit) else {
+            return report(
+                &opt,
+                &[],
+                Diagnostic {
+                    code: "E003",
+                    message: "cannot read file".into(),
+                    span: Span::default(),
+                },
+            );
+        };
+        bytes = data;
+        None
+    };
+    if let Some(output) = &opt.bundle_out {
+        let bundle = match &mut loader {
+            Some(loader) => Bundle::project(&mut opt.project, &loader.entry.clone(), loader),
+            None => Bundle::file(&mut opt.project, &bytes),
+        };
+        return match bundle
+            .and_then(|b| b.encode())
+            .and_then(|b| package::atomic_write(output, &b).map_err(failure))
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => report(&opt, &bytes, e),
+        };
+    }
+    let built = if let Some(mut loader) = loader {
+        opt.project
+            .compile(&loader.entry.clone(), &mut loader, opt.run)
+    } else if bundled {
+        let bundle = match Bundle::decode(&bytes) {
+            Ok(b) => b,
+            Err(e) => return report(&opt, &[], e),
+        };
+        bytes = bundle
+            .single_source()
+            .unwrap_or_default()
+            .as_bytes()
+            .to_vec();
+        bundle.compile(&mut opt.project, opt.run)
     } else {
         opt.project.compile_file(&bytes, opt.run)
     };

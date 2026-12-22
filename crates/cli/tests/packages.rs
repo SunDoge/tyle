@@ -157,7 +157,9 @@ fn selected_packages_share_one_verified_offline_snapshot() {
     let mut files = fs::read_dir(app.join(".tyle-cache")).unwrap();
     let cache = files.next().unwrap().unwrap().path();
     assert!(files.next().is_none());
+    run(&app, &["bundle", ".", "-o", "locked.tylb"], 0);
     fs::write(cache, "{}").unwrap();
+    assert_eq!(run(&app, &["run", "locked.tylb"], 0).stdout, b"7\n");
     run(&app, &["run", "."], 1);
 }
 #[cfg(unix)]
@@ -280,4 +282,125 @@ fn examples_are_idempotent_and_still_compile() {
                 .unwrap_or_else(|e| panic!("{path:?}: {e}"));
         }
     }
+}
+
+#[test]
+fn path_repository_is_live_and_its_bundle_is_portable() {
+    let d = temp("bundled-path");
+    let app = d.0.join("app");
+    let repo = app.join("repos/toolkit");
+    fs::create_dir_all(repo.join("packages/ui")).unwrap();
+    fs::create_dir(repo.join("common")).unwrap();
+    fs::create_dir(repo.join("unused")).unwrap();
+    run(&repo, &["init", "example.org/toolkit"], 0);
+    run(&app, &["init", "example.org/app"], 0);
+    fs::write(repo.join("unused/secret.tyl"), "bad code").unwrap();
+    fs::write(
+        repo.join("packages/ui/lib.tyl"),
+        r#"import "local/common"; pub fn width()->i64{common::value()}"#,
+    )
+    .unwrap();
+    let source = repo.join("common/base.tyl");
+    fs::write(&source, "pub fn value()->i64{42}").unwrap();
+    fs::write(
+        app.join("main.tyl"),
+        r#"import "ui"; fn main()->i64{ui::width()}"#,
+    )
+    .unwrap();
+    run(
+        &app,
+        &[
+            "add",
+            "ui",
+            "--path",
+            "repos/toolkit",
+            "--package",
+            "packages/ui",
+        ],
+        0,
+    );
+    assert!(!app.join(".tyle-cache").exists());
+    assert!(
+        !fs::read_to_string(app.join("tyle.lock"))
+            .unwrap()
+            .contains("toolkit")
+    );
+    assert_eq!(run(&app, &["run", "."], 0).stdout, b"42\n");
+    run(&app, &["bundle", ".", "-o", "../app.tylb"], 0);
+    run(&app, &["bundle", ".", "-o", "../again.tylb"], 0);
+    let bundle = fs::read_to_string(d.0.join("app.tylb")).unwrap();
+    assert_eq!(bundle, fs::read_to_string(d.0.join("again.tylb")).unwrap());
+    assert!(!bundle.contains("secret.tyl") && !bundle.contains("repos/toolkit"));
+    fs::write(source, "pub fn value()->i64{7}").unwrap();
+    assert_eq!(run(&app, &["run", "."], 0).stdout, b"7\n");
+    fs::remove_dir_all(app).unwrap();
+    assert_eq!(run(&d.0, &["run", "app.tylb"], 0).stdout, b"42\n");
+    run(&d.0, &["check", "app.tylb"], 0);
+    let inspect = run(&d.0, &["inspect", "app.tylb", "--json"], 0);
+    assert!(
+        String::from_utf8(inspect.stdout)
+            .unwrap()
+            .contains("example.org/toolkit//packages/ui/lib.tyl")
+    );
+    let mut invalid: serde_json::Value = serde_json::from_str(&bundle).unwrap();
+    invalid["content"]["project"]["packages"]["example.org/app//"]["imports"] =
+        serde_json::json!({});
+    fs::write(d.0.join("invalid.tylb"), invalid.to_string()).unwrap();
+    run(&d.0, &["check", "invalid.tylb"], 1);
+}
+
+#[test]
+fn path_dependencies_are_explicit_and_root_only() {
+    let d = temp("path-errors");
+    let app = d.0.join("app");
+    let lib = d.0.join("lib");
+    fs::create_dir(&app).unwrap();
+    fs::create_dir(&lib).unwrap();
+    run(&app, &["init", "app"], 0);
+    fs::write(
+        lib.join("tyle.toml"),
+        "[package]\nname='lib'\n[dependencies]\nx={path='../app'}",
+    )
+    .unwrap();
+    run(&app, &["add", "lib", "--path", "../lib"], 1);
+    fs::write(lib.join("tyle.toml"), "[package]\nname='lib'").unwrap();
+    fs::write(lib.join("a.tyl"), "pub fn answer()->i64{42}").unwrap();
+    run(&app, &["add", "lib", "--path", "../lib", "--tag", "v1"], 1);
+    run(
+        &app,
+        &["add", "lib", "--path", "../lib", "--package", ".."],
+        1,
+    );
+    run(&app, &["add", "lib", "--path", "../lib"], 0);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../lib", app.join("alias")).unwrap();
+        run(&app, &["add", "bad", "--path", "alias"], 1);
+    }
+    fs::write(app.join("tyle.toml"),"[package]\nname='app'\n[dependencies]\nx={path='../lib',git='https://example.org/lib',tag='v1'}").unwrap();
+    run(&app, &["fetch"], 1);
+}
+
+#[test]
+fn single_file_bundle_checks_before_replacing_and_rejects_unknown_versions() {
+    let d = temp("bundle-file");
+    let source = d.0.join("main.tyl");
+    fs::write(&source, include_str!("../../../examples/quickstart.tyl")).unwrap();
+    run(&d.0, &["bundle", "main.tyl", "-o", "demo.tylb"], 0);
+    fs::write(&source, "invalid").unwrap();
+    run(&d.0, &["bundle", "main.tyl", "-o", "demo.tylb"], 1);
+    run(&d.0, &["bundle", "main.tyl", "-o", "main.tyl"], 3);
+    assert_eq!(run(&d.0, &["run", "demo.tylb"], 0).stdout, b"42\n");
+    run(&d.0, &["test", "demo.tylb"], 0);
+    run(&d.0, &["run", "--fuel", "1", "demo.tylb"], 2);
+    fs::write(
+        d.0.join("demo.tylb"),
+        r#"{"version":2,"content":{"file":"fn main(){}"}}"#,
+    )
+    .unwrap();
+    let err = run(&d.0, &["check", "--json", "demo.tylb"], 1);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&err.stderr).unwrap()["code"],
+        "E420"
+    );
 }
