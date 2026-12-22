@@ -412,6 +412,7 @@ impl<'a> Builder<'a> {
             let value = Some((declaration, self.regs[reg]));
             locals
                 .borrow_mut()
+                .positions
                 .entry(usage.start)
                 .and_modify(|old| {
                     if *old != value {
@@ -422,7 +423,16 @@ impl<'a> Builder<'a> {
         }
     }
     fn lookup(&self, name: &str) -> Option<Binding> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+        let binding = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name).copied())?;
+        // Include uses without a Name expression (e.g. calling a local closure).
+        if let Some(index) = &self.generics.locals {
+            index.borrow_mut().used.insert(binding.declaration.start);
+        }
+        Some(binding)
     }
     fn reg(&mut self, ty: Type, span: Span) -> Result<Reg> {
         let id = self.regs.len();
@@ -986,7 +996,18 @@ impl<'a> Builder<'a> {
     }
     fn statements_keep(&mut self, body: &[Stmt<'a>]) -> Result<bool> {
         let mut end = None;
+        let mut reported = false;
         for stmt in body {
+            if end.is_some()
+                && !reported
+                && let Some(index) = &self.generics.locals
+            {
+                index
+                    .borrow_mut()
+                    .unreachable
+                    .insert(stmt.span.start, stmt.span);
+                reported = true;
+            }
             let s = stmt.span;
             use Statement::*;
             let returns = match &stmt.kind {
@@ -1049,6 +1070,13 @@ impl<'a> Builder<'a> {
                         _ => None,
                     };
                     self.bind(*t, r, *mutable)?;
+                    if let Some(index) = &self.generics.locals {
+                        index
+                            .borrow_mut()
+                            .bindings
+                            .entry(t.span.start)
+                            .or_insert_with(|| (t.span, t.text.to_owned()));
+                    }
                     self.emit(Op::Move(r, a), s);
                     false
                 }

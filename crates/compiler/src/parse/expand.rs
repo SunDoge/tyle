@@ -861,7 +861,7 @@ pub(super) fn expand_prepared<'a>(
         }
         functions.sort_by_key(|d| d.callback.is_some());
         if let Some(map) = &mut generics.locals {
-            map.get_mut().clear();
+            *map.get_mut() = Default::default();
         }
         let result = lower::module(
             &functions, &constants, &mut types, stage, &generics, &mut work,

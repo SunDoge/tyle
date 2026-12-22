@@ -1,3 +1,4 @@
+mod checks;
 mod cli;
 mod format;
 mod lsp;
@@ -11,6 +12,8 @@ use tyle_vm::*;
 
 #[derive(Default)]
 struct Options {
+    strict: bool,
+    deny_host: Vec<String>,
     tree_shake: bool,
     bundle_out: Option<PathBuf>,
     inspect: bool,
@@ -186,6 +189,9 @@ fn main() -> ExitCode {
         Ok(m) => m,
         Err(e) => return report(&opt, &bytes, e),
     };
+    if let Some(index) = opt.project.index() {
+        return checks::run(&opt, &bytes, index, &module);
+    }
     if opt.inspect {
         return match inspect_module(&opt, &module) {
             Ok(()) => ExitCode::SUCCESS,

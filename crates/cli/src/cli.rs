@@ -143,7 +143,15 @@ pub(super) fn parse() -> Result<Options, ExitCode> {
             };
             return Err(manage(package::add(root, &alias, source)));
         }
-        Command::Check(Check { path, json }) => {
+        Command::Check(Check {
+            path,
+            json,
+            strict,
+            deny_host,
+        }) => {
+            opt.project.enable_index();
+            opt.strict = strict;
+            opt.deny_host = deny_host;
             opt.json = json;
             path
         }
@@ -292,6 +300,12 @@ struct Run {
 #[derive(usage_rs::Args)]
 #[usage(args_override_self = false)]
 struct Check {
+    /// Treat static analysis warnings as errors
+    #[usage(long)]
+    strict: bool,
+    /// Reject reachable calls to this host import (repeatable)
+    #[usage(long = "deny-host")]
+    deny_host: Vec<String>,
     #[usage(long)]
     json: bool,
     path: PathBuf,

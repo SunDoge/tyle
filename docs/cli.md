@@ -58,14 +58,34 @@ cargo run -q -p tyle-cli --features wasm -- run --wasm examples/build.tyl
 | 接口 | 约定 |
 | --- | --- |
 | `tyle --version`、`tyle --help` | 显示版本或可用命令 |
-| `tyle check [--json] PATH` | 允许无 main 的库模块。成功静默退出 |
+| `tyle check [--json] [--strict] [--deny-host NAME] PATH` | 允许无 main 的库模块。没有诊断时静默退出 |
 | `tyle run [--fuel N] [--wasm] PATH` | 零参数 main，默认 1,000,000 fuel。仅构建时启用 wasm 功能才接受 --wasm |
 | `tyle test [--fuel N] [PATH]` | 逐项执行入口包的测试 |
 | `tyle fmt [--check] [PATH ... \| -]`、`tyle lsp` | 格式化与编辑器服务 |
 | 退出 0 / 1 | 成功 / 输入 E001–E003、解析 E1xx、语义 E2xx、验证或后端 E3xx 出错 |
 | 退出 2 / 3 | 运行失败 / 参数错误 E400 |
 
-check 和 run 将诊断写入 stderr，遇第一个错误即停。文本行列从 1 开始，列按 Unicode 标量计数。JSON 每行一个对象，字段为 `file`、`code`、`message`、`start`、`end`，区间为 UTF-8 字节偏移 [start, end)。缺少位置时为 [0, 0)。CLI 打印整数、浮点数、布尔值、类型名或文本。二进制和聚合值可由宿主通过堆接口读取。
+check 和 run 将诊断写入 stderr，遇第一个编译错误即停。文本行列从 1 开始，列按 Unicode 标量计数。JSON 每行一个对象，字段为 `file`、`code`、`message`、`start`、`end`，区间为 UTF-8 字节偏移 [start, end)。缺少位置时为 [0, 0)。CLI 打印整数、浮点数、布尔值、类型名或文本。二进制和聚合值可由宿主通过堆接口读取。
+
+## 静态检查
+
+```sh
+tyle check --strict --json examples/pipeline.tyl
+tyle check --deny-host fetch experiments/analysis/policy.tyl
+```
+
+第二条命令预期退出 1。检查器从 main 和公开入口追踪到 load 内的 fetch 调用，无需执行脚本。可重复传入 `--deny-host`，按宿主导入名精确匹配。与 inspect 一样保守保留动态闭包目标。静态检查只能帮助审核，运行时仍需宿主控制授权。
+
+| 诊断 | 触发条件 |
+|---|---|
+| `unused_variable` | 普通 let 或 let mut 绑定没有引用，赋值也计入引用 |
+| `unused_import` | 文件内未使用包别名，不检查 import fn 声明 |
+| `unreachable_code` | 控制流已确定退出后，同一语句列表中第一条不可达语句 |
+| `denied_host` | 可达宿主调用命中显式禁用列表，始终是错误 |
+
+前三项默认为警告，`--strict` 将其升级为错误并退出 1。以 `_` 开头的绑定和别名免于未使用警告。隐式丢弃非 void 返回值仍是编译错误 E232。编译通过后最多输出 100 条检查结果，优先显示宿主策略错误。JSON 检查结果额外包含 `severity`（`warning` 或 `error`）。这些检查只由 check 命令触发。
+
+Rust 宿主可以在编译前调用 `Project::enable_index()`，编译成功后将索引传给 `tyle_analysis::lints`。用 `Analysis::new(&module, &[])` 创建共享调用图，`requiring` 查询所有传递调用指定宿主的函数，`check_calls` 允许按目标、类型和已知常量自定义规则。查询全部函数时会包含入口外的函数，按需检查 `call.reachable`。参见[示例与测试](../crates/analysis/tests/analysis.rs)。
 
 ## 运行时 Trap
 

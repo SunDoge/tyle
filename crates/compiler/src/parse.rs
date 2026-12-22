@@ -491,7 +491,13 @@ struct Parser<'a> {
     in_pattern: bool,
     types: Registry,
 }
-pub(crate) type Locals = std::collections::BTreeMap<usize, Option<(Span, Type)>>;
+#[derive(Default)]
+pub(crate) struct Locals {
+    pub positions: std::collections::BTreeMap<usize, Option<(Span, Type)>>,
+    pub bindings: std::collections::BTreeMap<usize, (Span, String)>,
+    pub used: std::collections::BTreeSet<usize>,
+    pub unreachable: std::collections::BTreeMap<usize, Span>,
+}
 pub struct Checked<'a> {
     pub state: Option<Type>,
     pub functions: Vec<Decl<'a>>,

@@ -12,6 +12,8 @@ description = "Command-line tools for the Tyle scripting language"
 workspace = true
 
 [dependencies]
+tyle-analysis.workspace = true
+codespan-reporting = "0.13.1"
 tyle-vm.workspace = true
 tyle-compiler.workspace = true
 tyle-build.workspace = true

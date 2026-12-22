@@ -29,6 +29,7 @@ pub struct Project {
 #[derive(Default)]
 pub struct ProjectIndex {
     locals: Locals,
+    unused_imports: BTreeMap<usize, (Span, String)>,
     receivers: BTreeMap<Type, Vec<(String, Span, bool)>>,
     names: BTreeMap<Type, String>,
     exports: BTreeMap<String, Vec<(String, Span)>>,
@@ -41,6 +42,24 @@ pub struct ProjectIndex {
 }
 
 impl ProjectIndex {
+    /// Named let bindings with no resolved references in any checked specialization.
+    pub fn unused_bindings(&self) -> impl Iterator<Item = (Span, &str)> {
+        self.locals
+            .bindings
+            .iter()
+            .filter(|(key, _)| !self.locals.used.contains(key))
+            .map(|(_, (span, name))| (*span, name.as_str()))
+    }
+    pub fn unused_imports(&self) -> impl Iterator<Item = (Span, &str)> {
+        self.unused_imports
+            .values()
+            .map(|(span, name)| (*span, name.as_str()))
+    }
+    /// First unreachable statement of each dead suffix, before IR truncation.
+    pub fn unreachable_statements(&self) -> impl Iterator<Item = Span> + '_ {
+        self.locals.unreachable.values().copied()
+    }
+
     pub fn exports(&self, file: &str, alias: &str) -> &[(String, Span)] {
         self.aliases
             .get(file)
@@ -325,7 +344,7 @@ impl Project {
             None if self.files.is_empty() => 0,
             None => return None,
         };
-        let (span, ty) = (*index.locals.get(&base.checked_add(byte)?)?)?;
+        let (span, ty) = (*index.locals.positions.get(&base.checked_add(byte)?)?)?;
         let local = Span {
             start: span.start.checked_sub(base)?,
             end: span.end.checked_sub(base)?,
@@ -346,7 +365,7 @@ impl Project {
             None => return None,
         };
         let offset = byte.checked_add(file.map_or(0, |f| f.start))?;
-        let (_, ty) = (*index.locals.get(&offset)?)?;
+        let (_, ty) = (*index.locals.positions.get(&offset)?)?;
         Some(
             index
                 .receivers
@@ -455,7 +474,7 @@ impl Project {
         entry: Option<&str>,
     ) -> Result<VerifiedModule> {
         if let (Some(index), Some(locals)) = (&mut self.index, checked.locals.as_ref()) {
-            for &(_, ty) in locals.values().flatten() {
+            for &(_, ty) in locals.positions.values().flatten() {
                 index.receivers.entry(ty).or_insert_with(|| {
                     checked
                         .types
@@ -928,6 +947,9 @@ impl<'a> Graph<'a> {
         for unit in self.units {
             let table = &tables[&unit.package];
             for (&alias, (_, s)) in &unit.aliases {
+                if let Some(index) = &mut project.index {
+                    index.unused_imports.insert(s.start, (*s, alias.to_owned()));
+                }
                 if table.contains_key(alias) {
                     return Err(error(*s, "package alias conflicts with declaration"));
                 }
@@ -938,9 +960,12 @@ impl<'a> Graph<'a> {
                 while i < g.len() {
                     let mut t = g[i];
                     if !t.protected
-                        && let Some((target, _)) = unit.aliases.get(t.text)
+                        && let Some((target, declaration)) = unit.aliases.get(t.text)
                         && g.get(i + 1).is_some_and(|n| n.text == "::")
                     {
+                        if let Some(index) = &mut project.index {
+                            index.unused_imports.remove(&declaration.start);
+                        }
                         let item = g.get(i + 2).ok_or_else(|| syntax(t.span))?;
                         let symbol = tables[target]
                             .get(item.text)

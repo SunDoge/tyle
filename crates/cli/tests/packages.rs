@@ -615,3 +615,76 @@ fn usage_commands_reject_duplicate_scalars_and_accept_multiple_entries() {
             && !archive.contains("unused")
     );
 }
+
+#[test]
+fn lint_levels_locations_and_policy() {
+    let root = temp("lint-check");
+    let d = &root.0;
+    let src = "fn main()->i64{let _tag=\"你好\";let x=1;return 2;return 3;}";
+    fs::write(d.join("app.tyl"), src).unwrap();
+    for (flags, status, level) in [
+        (&["check", "--json", "app.tyl"][..], 0, "warning"),
+        (&["check", "--strict", "--json", "app.tyl"][..], 1, "error"),
+    ] {
+        let output = run(d, flags, status);
+        assert!(output.stdout.is_empty());
+        let rows: Vec<serde_json::Value> = String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["code"], "unused_variable");
+        assert_eq!(rows[0]["start"], src.find("x=").unwrap());
+        assert_eq!(rows[0]["end"], src.find("x=").unwrap() + 1);
+        assert_eq!(rows[1]["code"], "unreachable_code");
+        assert!(rows.iter().all(|r| r["severity"] == level));
+    }
+    fs::write(d.join("app.tyl"),r#"import fn fetch(path:str)->i64; fn load()->i64{"图标" |> fetch()} fn main()->i64{load()}"#).unwrap();
+    let out = run(
+        d,
+        &[
+            "check",
+            "--deny-host",
+            "read",
+            "--deny-host",
+            "fetch",
+            "app.tyl",
+        ],
+        1,
+    );
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        text.contains("error[denied_host]") && text.contains("图标") && text.contains("main"),
+        "{text}"
+    );
+    run(
+        d,
+        &["check", "--strict", "--deny-host", "read", "app.tyl"],
+        0,
+    );
+}
+
+#[test]
+fn lint_imports_are_file_local() {
+    let root = temp("lint-imports");
+    let d = &root.0;
+    fs::create_dir(d.join("helper")).unwrap();
+    fs::write(d.join("tyle.toml"), "[package]\nname='app'").unwrap();
+    fs::write(d.join("helper/lib.tyl"), "pub fn answer()->i64{42}").unwrap();
+    fs::write(
+        d.join("a.tyl"),
+        r#"import "local/helper" as h;fn main()->i64{h::answer()}"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("b.tyl"),
+        "// 模块\nimport \"local/helper\" as h; fn other(){}",
+    )
+    .unwrap();
+    let out = run(d, &["check", "--strict", "--json", "."], 1);
+    let row: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(row["code"], "unused_import");
+    assert!(row["file"].as_str().unwrap().ends_with("b.tyl"));
+    assert_eq!(row["start"], "// 模块\n".len());
+}
