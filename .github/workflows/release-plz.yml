@@ -1,16 +1,11 @@
 name: Release-plz
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: write
   pull-requests: write
-
-concurrency:
-  group: release-plz-main
-  cancel-in-progress: false
 
 jobs:
   release:
@@ -24,8 +19,6 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: release-plz@0.4.3
-      - name: Test the workspace
-        run: cargo test --workspace --all-features --locked
       - name: Publish the merged version on GitHub
         env:
           GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}

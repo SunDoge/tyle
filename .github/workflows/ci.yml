@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -11,8 +11,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # A new push must not interrupt a release already publishing a tag.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -113,3 +114,11 @@ jobs:
           trap 'kill "$server"' EXIT
           curl --fail --retry 5 --retry-connrefused --silent --show-error http://127.0.0.1:8723/ >/dev/null
           CHROME=$(command -v google-chrome) node web/tests/browser.cjs
+
+  release-plz:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [rust, vm-metrics, fuzz, release, web]
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/release-plz.yml
