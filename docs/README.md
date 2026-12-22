@@ -14,6 +14,8 @@
 
 ## 嵌入应用
 
+- [静态扫描与按需绑定](inspect.md)介绍入口可达性、资源清单和 Rust 绑定生成。
+
 - [嵌入指南](embedding.md)介绍 VM 调用、热重载、协作式任务、内存和授权。
 - [Rust 绑定](../BINDINGS.md) · [C 与 C++ 接口](../crates/ffi/README.md) · [浏览器与 Node.js](../web/README.md)
 - [运行时边界](../RUNTIME.md)说明资源预算、垃圾回收、宿主权限和隔离限制。

@@ -6,6 +6,10 @@ use tyle_compiler::{Diagnostic, MAX_BYTES};
 use tyle_vm::*;
 
 struct Options {
+    inspect: bool,
+    entries: Vec<String>,
+    rules: Option<PathBuf>,
+    bindings: bool,
     #[cfg(feature = "aot")]
     routes: Option<Vec<String>>,
     #[cfg(feature = "aot")]
@@ -33,6 +37,10 @@ struct Options {
 fn options() -> Option<Options> {
     let mut args = env::args_os().skip(1);
     let command = args.next()?;
+    let inspect = command == "inspect";
+    let mut entries = vec![];
+    let mut rules = None;
+    let mut bindings = false;
     let test = command == "test";
     let emit = cfg!(feature = "aot") && command == "aot";
     #[cfg(feature = "aot")]
@@ -52,7 +60,7 @@ fn options() -> Option<Options> {
     let run = match command.to_str()? {
         "run" => true,
         "aot" if emit => false,
-        "check" | "test" => false,
+        "check" | "test" | "inspect" => false,
         _ => return None,
     };
     #[cfg(feature = "wasm")]
@@ -95,6 +103,11 @@ fn options() -> Option<Options> {
             Some("-o") if emit && binary.is_none() => binary = Some(PathBuf::from(args.next()?)),
             #[cfg(feature = "aot")]
             Some("--route") if emit => routes.as_mut()?.push(args.next()?.into_string().ok()?),
+            Some("--entry") if inspect => entries.push(args.next()?.into_string().ok()?),
+            Some("--rules") if inspect && rules.is_none() => {
+                rules = Some(PathBuf::from(args.next()?))
+            }
+            Some("--bindings") if inspect && !bindings => bindings = true,
             Some("--json") if !emit && !run && !test && !json => json = true,
             Some("--profile") if (run || test) && !profile => profile = true,
             Some("--fuel") if (run || test || emit) && fuel.is_none() => {
@@ -139,7 +152,14 @@ fn options() -> Option<Options> {
     if let Some(pointer) = width {
         project.set_target(tyle_compiler::Target { pointer });
     }
+    if bindings && (json || rules.is_none()) {
+        return None;
+    }
     Some(Options {
+        inspect,
+        entries,
+        rules,
+        bindings,
         #[cfg(feature = "aot")]
         routes,
         #[cfg(feature = "aot")]
@@ -243,6 +263,7 @@ fn help() {
 
 Usage:
 {aot}  tyle check [--json] FILE_OR_PROJECT
+  tyle inspect [--entry NAME]... [--rules FILE] [--json | --bindings] FILE_OR_PROJECT
   tyle run [--fuel N] [--profile]{backend} FILE_OR_PROJECT
   tyle test [--fuel N] [--profile] [FILE_OR_PROJECT]
   tyle fmt [--check] [PATH ... | -]
@@ -347,6 +368,12 @@ fn main() -> ExitCode {
         Ok(m) => m,
         Err(e) => return report(&opt, &bytes, e),
     };
+    if opt.inspect {
+        return match inspect_module(&opt, &module) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => report(&opt, &bytes, e),
+        };
+    }
     #[cfg(feature = "aot")]
     if let Some(routes) = &opt.routes {
         let native = tyle_build::Native {
@@ -568,4 +595,65 @@ fn run_tests(opt: &Options, bytes: &[u8], module: &VerifiedModule) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn inspect_module(opt: &Options, module: &VerifiedModule) -> Result<(), Diagnostic> {
+    use tyle_compiler::inspect::{Rules, analyze};
+    let entries: Vec<_> = opt.entries.iter().map(String::as_str).collect();
+    let mut analysis = analyze(module, &entries)?;
+    let rules: Rules = if let Some(path) = &opt.rules {
+        let error = |message: String| Diagnostic {
+            code: "E412",
+            message: format!("{}: {message}", path.display()).into(),
+            span: Span::default(),
+        };
+        let data = read(path).map_err(|e| error(e.to_string()))?;
+        if data.len() > MAX_BYTES {
+            return Err(error("rules file too large".into()));
+        }
+        serde_json::from_slice(&data).map_err(|e| error(e.to_string()))?
+    } else {
+        Rules::new()
+    };
+    if opt.bindings {
+        println!("{}", analysis.bindings(&rules)?);
+    } else {
+        let fallback = opt.path.to_string_lossy();
+        for call in &mut analysis.calls {
+            let span = Span {
+                start: call.start,
+                end: call.end,
+            };
+            let (path, _, local) = opt.project.locate(span).unwrap_or((&fallback, &[], span));
+            call.file = Some(path);
+            call.start = local.start;
+            call.end = local.end;
+        }
+        #[derive(serde::Serialize)]
+        struct Output<'a> {
+            #[serde(flatten)]
+            report: &'a tyle_compiler::inspect::Report<'a>,
+            #[serde(flatten)]
+            metadata: tyle_compiler::inspect::Metadata<'a>,
+        }
+        let value = Output {
+            report: &analysis,
+            metadata: analysis.metadata(&rules),
+        };
+        let mut out = std::io::stdout().lock();
+        use std::io::Write;
+        let result = if opt.json {
+            serde_json::to_writer(&mut out, &value)
+        } else {
+            serde_json::to_writer_pretty(&mut out, &value)
+        };
+        if result.is_err() || writeln!(out).is_err() {
+            return Err(Diagnostic {
+                code: "E413",
+                message: "cannot write inspection output".into(),
+                span: Span::default(),
+            });
+        }
+    }
+    Ok(())
 }

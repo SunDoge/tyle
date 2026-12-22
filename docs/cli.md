@@ -14,6 +14,8 @@
 
 `max_collection_ns` 是最长单次回收耗时，`full_collections` 是完整回收次数。`incremental_cells`、`incremental_edges`、`max_incremental_cells` 和 `interrupted_steps` 分别记录增量扫描的对象数、处理的边槽数、单步最多扫描对象数和软时限中断次数。`stack_scan_units` 是栈扫描计费量，`gc_fuel` 是自动回收预扣总量。`dispatch_bytes` 只统计模块的指令流及宽指令表。
 
+使用 [tyle inspect](inspect.md) 可以在构建时提取宿主调用、资源与翻译键，按入口生成 Rust 绑定。
+
 ## 示例与预期结果
 
 ```sh

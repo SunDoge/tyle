@@ -64,7 +64,7 @@ struct Builder<'a> {
     regs: Vec<Type>,
     code: Vec<Instruction>,
 }
-fn import_name(name: &str) -> String {
+pub(super) fn import_name(name: &str) -> String {
     match name.rsplit_once('$') {
         Some((owner, method)) => format!("{owner}.{method}"),
         None => name.to_owned(),

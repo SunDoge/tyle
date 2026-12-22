@@ -683,3 +683,44 @@ impl Registry {
         (i < self.types.len()).then(|| self.id(i))
     }
 }
+
+impl VerifiedModule {
+    /// Remove whole functions, fixing function indices and public exports.
+    /// The selection must be closed under calls, spawns and closure dispatch.
+    pub fn retain_functions(self, mut keep: impl FnMut(&str) -> bool) -> Result<Self, VerifyError> {
+        let (mut types, functions) = self.into_ir();
+        let mut indices = vec![None; functions.len()];
+        let mut kept = Vec::new();
+        for (old, f) in functions.into_vec().into_iter().enumerate() {
+            if keep(&f.name) {
+                indices[old] = Some(kept.len());
+                kept.push(f);
+            } else {
+                types.exports.remove(f.name.as_ref());
+            }
+        }
+        let remap = |index: &mut usize, span| {
+            *index = indices[*index].ok_or(VerifyError {
+                message: "removed referenced function",
+                span,
+            })?;
+            Ok::<_, VerifyError>(())
+        };
+        for d in &mut types.types {
+            if let Kind::Closure {
+                dispatch: Some(id), ..
+            } = &mut d.kind
+            {
+                remap(id, Span::default())?;
+            }
+        }
+        for f in &mut kept {
+            for i in &mut f.code {
+                if let Op::Call(_, id, _) | Op::Spawn(id, _) = &mut i.op {
+                    remap(id, i.span)?;
+                }
+            }
+        }
+        verify_with(types, kept.into())
+    }
+}

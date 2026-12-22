@@ -1,0 +1,8 @@
+import fn image(path: str) -> i64;
+import fn translate(key: str) -> i64;
+import fn upload(path: str) -> i64;
+import fn unused() -> i64;
+
+fn debug_upload() -> i64 { upload("private.txt") }
+fn toolbar() -> i64 { image("icons/search.svg") + translate("search.title") }
+pub fn main() -> i64 { toolbar() }
