@@ -43,6 +43,33 @@ jobs:
       - name: Test all features
         run: cargo test --workspace --all-features --locked
 
+  vm-metrics:
+    name: Standalone VM and size budgets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *rust
+      - run: cargo test -p tyle-vm --no-default-features --locked
+      - run: cargo test -p tyle --no-default-features --features bytecode --test bytecode --locked
+      - run: python3 scripts/vm-metrics.py
+
+  fuzz:
+    name: Bounded fuzz smoke tests
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *rust
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - run: cargo metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 > /dev/null
+      - run: |
+          for target in compile verify runtime; do
+            cargo +nightly fuzz run "$target" --sanitizer none -- -runs=2000 -max_len=1024 -timeout=10
+          done
+
   release:
     name: Release tests, C/C++ and CLI archives
     runs-on: ubuntu-24.04

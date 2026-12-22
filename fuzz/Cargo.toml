@@ -11,7 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 tyle-compiler = { path = "../crates/compiler" }
-tyle-vm = { path = "../crates/vm" }
+tyle-vm = { path = "../crates/vm", features = ["bytecode"] }
 
 [workspace]
 
@@ -25,6 +25,13 @@ bench = false
 [[bin]]
 name = "verify"
 path = "fuzz_targets/verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "runtime"
+path = "fuzz_targets/runtime.rs"
 test = false
 doc = false
 bench = false
