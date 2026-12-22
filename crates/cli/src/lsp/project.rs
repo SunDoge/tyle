@@ -1,6 +1,6 @@
 use super::*;
-use crate::package::Packages;
 use std::path::{Path, PathBuf};
+use tyle_build::package::Packages;
 use tyle_compiler::{Diagnostic, Loader, Project, Sources};
 use tyle_vm::Span;
 use url::Url;
@@ -8,7 +8,8 @@ use url::Url;
 const SDK: &str = "editor-sdk";
 
 pub(super) struct HostPrelude {
-    pub(super) entry: String,
+    entry: String,
+    additional_entries: Vec<String>,
     specifier: String,
     source: String,
 }
@@ -22,6 +23,18 @@ impl HostPrelude {
             .as_str()
             .filter(|s| s.ends_with(".tyl") && !s.contains(['/', '\\']))
             .ok_or("expected a projectPrelude entry filename")?;
+        let additional_entries: Vec<String> = match value.get("additionalEntries") {
+            None => vec![],
+            Some(entries) => serde_json::from_value(entries.clone())
+                .map_err(|_| "expected a list of project entry filenames")?,
+        };
+        if additional_entries.len() > 64
+            || additional_entries
+                .iter()
+                .any(|name| !name.ends_with(".tyl") || name.contains(['/', '\\']))
+        {
+            return Err("invalid additional project entry filenames".into());
+        }
         let specifier = value["specifier"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 256)
@@ -32,6 +45,7 @@ impl HostPrelude {
             .ok_or("expected bounded projectPrelude source")?;
         Ok(Some(Self {
             entry: entry.into(),
+            additional_entries,
             specifier: specifier.into(),
             source: source.into(),
         }))
@@ -59,6 +73,16 @@ pub(super) fn entrypoint(
     host: Option<&HostPrelude>,
     docs: &BTreeMap<String, (i64, String)>,
 ) -> Option<(PathBuf, bool)> {
+    // Alternate entry files share the SDK but own their diagnostics.
+    if let Some(host) = host
+        && file.file_name().is_some_and(|name| {
+            host.additional_entries
+                .iter()
+                .any(|entry| name == entry.as_str())
+        })
+    {
+        return Some((file.to_owned(), true));
+    }
     for dir in file
         .parent()?
         .ancestors()
@@ -67,9 +91,9 @@ pub(super) fn entrypoint(
         if let Some(host) = host {
             let entry = dir.join(&host.entry);
             if uri(&entry).is_some_and(|uri| docs.contains_key(&uri))
-                || std::fs::symlink_metadata(entry).is_ok_and(|m| m.is_file())
+                || std::fs::symlink_metadata(&entry).is_ok_and(|m| m.is_file())
             {
-                return Some((dir.to_owned(), true));
+                return Some((entry, true));
             }
         }
         if std::fs::symlink_metadata(dir.join("tyle.toml")).is_ok_and(|m| m.is_file()) {
@@ -108,7 +132,7 @@ impl Loader for Overlay<'_> {
             if id == self.packages.entry {
                 let bytes = match self.buffers.get(entry) {
                     Some(text) => text.as_bytes().to_vec(),
-                    None => crate::package::read_file(entry, MAX_BYTES)?,
+                    None => tyle_build::package::read_file(entry, MAX_BYTES)?,
                 };
                 return Ok(vec![(entry.display().to_string(), bytes)]);
             }
@@ -147,6 +171,12 @@ pub(super) fn analyze(
     host: Option<&HostPrelude>,
     docs: &BTreeMap<String, (i64, String)>,
 ) -> Result<Option<Diagnostic>, String> {
+    let entry_path = root;
+    let root = if host.is_some() {
+        entry_path.parent().ok_or("missing entry directory")?
+    } else {
+        root
+    };
     let packages = match host {
         Some(_) => Packages::local(root),
         None => Packages::open(root)?,
@@ -161,7 +191,7 @@ pub(super) fn analyze(
                 path.starts_with(root).then_some((path, text.as_str()))
             })
             .collect(),
-        host: host.map(|host| (host, root.join(&host.entry))),
+        host: host.map(|host| (host, entry_path.to_owned())),
     };
     let checked = if host.is_some() {
         project.compile_with_prelude(&entry, &mut overlay, false, SDK)
