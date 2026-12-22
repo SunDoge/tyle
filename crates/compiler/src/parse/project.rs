@@ -1058,3 +1058,74 @@ fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
     }
     Ok(())
 }
+
+/// Original ranges include attributes and visibility tokens consumed by grouping.
+/// Keep the unexpanded references too, including validator attributes and
+/// interpolations which may disappear during lowering.
+pub(crate) struct SourceItem<'a> {
+    pub span: Span,
+    pub function: Option<&'a str>,
+    pub host: bool,
+    pub import: Option<(String, &'a str)>,
+    pub words: Vec<&'a str>,
+}
+
+impl Project {
+    pub(crate) fn source_items<'a>(
+        &self,
+        source: &'a str,
+        arena: &'a Bump,
+        project: bool,
+    ) -> Result<Vec<SourceItem<'a>>> {
+        let mut tokens = source_tokens(source, arena, self.target)?;
+        tokens.pop();
+        let expanded = expand::explicit_results(tokens.clone())?;
+        let groups = if project {
+            project_groups(expanded, arena)?
+        } else {
+            expand::group(&expanded, arena)?
+        };
+        let mut items = Vec::with_capacity(groups.len());
+        let mut start = 0;
+        for g in groups {
+            let end = g.last().unwrap().span.end;
+            let first = tokens.get(start).ok_or_else(|| syntax(g[0].span))?;
+            let span = Span {
+                start: first.span.start,
+                end,
+            };
+            let count = tokens[start..]
+                .iter()
+                .position(|t| t.span.end == end && matches!(t.text, ";" | "}"))
+                .ok_or_else(|| syntax(span))?
+                + 1;
+            let raw = &tokens[start..start + count];
+            start += count;
+            let host = g[0].text == "import" && g[1].text == "fn";
+            let function = if host {
+                Some(g[2].text)
+            } else if g[0].text == "fn" {
+                Some(g[1].text)
+            } else {
+                None
+            };
+            let import = if !host && g[0].text == "import" {
+                Some(package_import(&g, arena)?)
+            } else {
+                None
+            };
+            let mut words: Vec<_> = raw.iter().map(|t| t.text).collect();
+            if g[0].attribute == Some(Attribute::State) {
+                words.push("init");
+            }
+            items.push(SourceItem {
+                span,
+                function,
+                host,
+                import,
+                words,
+            });
+        }
+        Ok(items)
+    }
+}

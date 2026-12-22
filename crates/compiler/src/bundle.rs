@@ -1,5 +1,6 @@
 //! Portable source bundles. Replay uses only recorded resolutions and UTF-8
 //! sources. No filesystem lookup, native code or serialized VM state.
+mod shake;
 use super::{Diagnostic, Loader, MAX_BYTES, Project, Result, Sources, Span, VerifiedModule};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -109,25 +110,55 @@ impl Loader for Replay<'_> {
 impl Bundle {
     /// Type-check without requiring main. Only packages visited by the compiler are recorded.
     pub fn project(project: &mut Project, entry: &str, loader: &mut dyn Loader) -> Result<Self> {
+        Self::project_with_entries(project, entry, loader, None)
+    }
+    /// Pass Some(roots) to shake the checked source before packaging.
+    pub fn project_with_entries(
+        project: &mut Project,
+        entry: &str,
+        loader: &mut dyn Loader,
+        roots: Option<&[&str]>,
+    ) -> Result<Self> {
         let mut recording = Recording {
             loader,
             packages: BTreeMap::new(),
         };
-        project.compile(entry, &mut recording, false)?;
-        Ok(Self(Archive {
+        let module = project.compile(entry, &mut recording, false)?;
+        let bundle = Self(Archive {
             version: 1,
             content: Content::Project {
                 entry: entry.into(),
                 packages: recording.packages,
             },
-        }))
+        });
+        bundle.finish(project, module, roots)
     }
     pub fn file(project: &mut Project, bytes: &[u8]) -> Result<Self> {
-        project.compile_file(bytes, false)?;
-        Ok(Self(Archive {
+        Self::file_with_entries(project, bytes, None)
+    }
+    /// As for projects, Some(&[]) selects main and public functions.
+    pub fn file_with_entries(
+        project: &mut Project,
+        bytes: &[u8],
+        roots: Option<&[&str]>,
+    ) -> Result<Self> {
+        let module = project.compile_file(bytes, false)?;
+        let bundle = Self(Archive {
             version: 1,
             content: Content::File(super::source_text(bytes)?.into()),
-        }))
+        });
+        bundle.finish(project, module, roots)
+    }
+    fn finish(
+        self,
+        project: &mut Project,
+        module: VerifiedModule,
+        roots: Option<&[&str]>,
+    ) -> Result<Self> {
+        match roots {
+            Some(entries) => self.shake_checked(project, &module, entries),
+            None => Ok(self),
+        }
     }
     pub fn encode(&self) -> Result<Vec<u8>> {
         let bytes = serde_json::to_vec(&self.0).map_err(|e| error(e.to_string()))?;
