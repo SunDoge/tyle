@@ -9,7 +9,7 @@ const PRELUDE: &str = "enum Option<T>{Some(T),None} enum Result<T,E>{Ok(T),Err(E
 fn bad(s: Span) -> Diagnostic {
     diag("E220", "invalid generic, alias or module declaration", s)
 }
-fn end(tokens: &[Token], start: usize, left: &str, right: &str) -> Result<usize> {
+pub(super) fn end(tokens: &[Token], start: usize, left: &str, right: &str) -> Result<usize> {
     let mut depth = 0;
     for (i, t) in tokens.iter().enumerate().skip(start) {
         if t.text == left {
@@ -76,7 +76,16 @@ fn group_with<'a>(
             assertion = Some(&*arena.alloc_slice_copy(&src[i + 4..close]));
             i = close + 2;
         }
-        let marker = attribute::prefix_with(src, &mut i, extensions)?;
+        let (marker, cases) = if src[i].text == "#"
+            && src
+                .get(i + 2)
+                .is_some_and(|t| matches!(t.text, "test" | "ignore" | "case"))
+        {
+            let (attr, cases) = cases::prefix(src, &mut i)?;
+            (Some(attr), cases)
+        } else {
+            (attribute::prefix_with(src, &mut i, extensions)?, vec![])
+        };
         let public = src[i].text == "pub";
         if public {
             if marker == Some(Attribute::Trailing)
@@ -99,8 +108,10 @@ fn group_with<'a>(
         {
             return Err(attribute::misplaced(first.span));
         }
-        if marker == Some(Attribute::Test)
-            && (first.text != "fn" || src.get(i + 2).is_none_or(|t| t.text != "("))
+        if matches!(
+            marker,
+            Some(Attribute::Test { .. } | Attribute::TestTemplate { .. })
+        ) && (first.text != "fn" || src.get(i + 2).is_none_or(|t| t.text != "("))
         {
             return Err(diag(
                 "E256",
@@ -260,7 +271,13 @@ fn group_with<'a>(
         if first.text == "interface" {
             item[1].protected = false;
         }
+        let target = item[1];
         groups.push(item);
+        if let Some(Attribute::TestTemplate { ignored }) = marker {
+            for (index, case) in cases.into_iter().enumerate() {
+                groups.push(case.wrapper(target, index, ignored, arena)?);
+            }
+        }
         i = e + 1;
     }
     Ok(groups)

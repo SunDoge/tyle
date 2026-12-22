@@ -178,7 +178,11 @@ pub fn format(s: &str) -> Result<String, String> {
         {
             w.newline = true;
         }
-        if prev == "]" && attribute && stack.is_empty() {
+        if prev == "]"
+            && attribute
+            && (stack.is_empty()
+                || matches!(cur, "#" | "fn" | "pub") && stack.last().is_some_and(|s| s.0 == "{"))
+        {
             w.newline = true;
         }
         if w.out.len() > MAX_BYTES {

@@ -20,9 +20,35 @@ target/debug/tyle lsp
 
 ## test
 
-`tyle test [--fuel N] [PATH]` 接受单个文件或带 tyle.toml 的项目目录，默认当前项目。无需 main。用 `#[test]` 标记无参数、返回 bool 的非泛型具名函数，错误签名报告 E256。测试函数照常参与编译，属性不会自动导出它，普通运行也不会自动调用它。
+测试接受单个源文件、项目目录或源码包，默认当前项目。无需 main。项目只发现入口包中的测试。普通测试是标注 `#[test]` 的非泛型零参数函数，返回 bool。属性不会自动导出函数，普通运行也不会自动调用它。
 
-项目测试只执行入口包的测试。每个测试使用新的 VM、独立堆和独立 fuel 预算，默认一百万，无宿主导入权限。返回 true 通过，false 报 E403。单个测试发生 Trap 不影响后续测试。全部通过退出 0，无测试、编译错误或返回 false 退出 1，出现 Trap 退出 2，参数错误退出 3。见[项目测试](crates/cli/tests/packages.rs)。
+```tyle
+#[test]
+#[case::positive(1, 2, 3)]
+#[case::negative(a: -1, b: -2, expected: -3)]
+#[case(0, 0)]
+fn addition(a: i64, b: i64, expected: i64 = 0) -> bool {
+    a + b == expected
+}
+```
+
+每个 `#[case]` 生成一个零参数入口，参与模块的函数数上限。参数按普通调用规则静态检查，允许位置参数、命名参数、默认值和表达式。上例的 ID 依次是 `addition::positive`、`addition::negative`、`addition[2]`。未命名用例按函数上所有 case 的声明顺序从 0 编号。需要长期引用时建议使用唯一的具名标签。模块名也会成为 ID 的一部分。
+
+```sh
+tyle test --list --json examples/cases.tyl
+tyle test --exact math::addition::negative examples/cases.tyl
+tyle test --filter addition --json examples/cases.tyl
+tyle test --ignored examples/cases.tyl
+```
+
+- `--list` 只编译并列举用例，不调用测试入口，不执行 case 的运行时实参。`tyle inspect --json` 也提供相同的 `tests` 清单。
+- `--filter` 按 ID 的区分大小写子串匹配，`--exact` 按完整 ID 匹配，两者互斥。找不到精确 ID 报 E402。筛选不跳过编译和类型检查。
+- `#[ignore]` 作用于整个测试函数，可放在 `#[test]` 前后。默认列出但跳过，配合 `--ignored` 只选择被忽略的用例。即使精确指定也需要 `--ignored` 才会执行。
+- `--json` 在 stdout 输出单个对象，脚本输出和 profile 写入 stderr。清单含 `version` 和 `tests`。每项包含 `id`、`function`、`case`、`ignored`、文件、行列和 UTF-8 字节区间。显式 `arguments` 按源码顺序列出，JSON 标量直接给出，其他表达式用 `{"source":"..."}`，命名实参用 `{"name":"a","value":1}`。省略的默认参数不列入清单。
+- 执行报告另含 `passed`、`failed`、`ignored` 计数和每项的 `status`。实际执行的用例含 `duration_ns`，失败项含 `error` 的错误码、消息与位置。编译错误仍走 stderr。
+- 每个用例使用新 VM、独立堆和独立 `--fuel N` 预算，默认一百万。返回 true 通过，false 报 E403。Trap 不影响剩余用例。成功退出 0，执行时无匹配、编译错误或返回 false 退出 1，出现 Trap 退出 2，参数错误退出 3。
+
+Rust 宿主可通过 `Project::test_cases()` 读取完整清单，使用 ID 对 VM 发起零参数调用。`Project::tests()` 和 `Module::compile_with_tests()` 只返回默认启用的入口。参见[参数化示例](examples/cases.tyl)与[项目测试](crates/cli/tests/packages.rs)。
 
 ## 原生 VM 性能统计
 

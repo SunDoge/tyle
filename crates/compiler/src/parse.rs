@@ -1,4 +1,5 @@
 mod attribute;
+mod cases;
 mod interpolation;
 mod number;
 pub(crate) mod project;
@@ -53,6 +54,8 @@ pub struct Decl<'a> {
     pub defaults: std::collections::BTreeMap<usize, Expr<'a>>,
     pub result: Annotation,
     pub test: bool,
+    pub ignored: bool,
+    pub case: bool,
     pub imported: bool,
     pub mutable_receiver: bool,
     pub no_suspend: bool,
@@ -753,7 +756,18 @@ fn parse_tokens<'a>(
             transfer_checks.extend(params.iter().map(|(param, a)| (a.ty, param.span)));
             transfer_checks.push((result.ty, name.span));
         }
-        let test = marker == Some(Attribute::Test);
+        let test = matches!(marker, Some(Attribute::Test { .. }));
+        let ignored = matches!(marker, Some(Attribute::Test { ignored: true, .. }));
+        let case = matches!(marker, Some(Attribute::Test { case: true, .. }));
+        if matches!(marker, Some(Attribute::TestTemplate { .. }))
+            && (result.ty != Type::Bool || callback.is_some())
+        {
+            return Err(diag(
+                "E256",
+                "parameterized tests must return bool",
+                name.span,
+            ));
+        }
         if test && (!params.is_empty() || callback.is_some() || result.ty != Type::Bool) {
             return Err(diag("E256", "#[test] expects fn() -> bool", name.span));
         }
@@ -844,6 +858,8 @@ fn parse_tokens<'a>(
             defaults,
             result,
             test,
+            ignored,
+            case,
             imported,
             mutable_receiver,
             no_suspend: marker == Some(Attribute::NoSuspend),

@@ -2,6 +2,7 @@ mod checks;
 mod cli;
 mod format;
 mod lsp;
+mod testing;
 use std::{fs::File, io::Read, path::PathBuf, process::ExitCode};
 use tyle_build::package;
 use tyle_compiler::{
@@ -35,7 +36,7 @@ struct Options {
     #[cfg(feature = "aot")]
     rust_types: Vec<(String, String)>,
     run: bool,
-    test: bool,
+    test: Option<cli::Test>,
     #[cfg(feature = "wasm")]
     wasm: bool,
     json: bool,
@@ -193,7 +194,7 @@ fn main() -> ExitCode {
         return checks::run(&opt, &bytes, index, &module);
     }
     if opt.inspect {
-        return match inspect_module(&opt, &module) {
+        return match inspect_module(&opt, &module, &bytes) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => report(&opt, &bytes, e),
         };
@@ -214,8 +215,8 @@ fn main() -> ExitCode {
             Err(d) => report(&opt, &bytes, d),
         };
     }
-    if opt.test {
-        return run_tests(&opt, &bytes, &module);
+    if let Some(test) = &opt.test {
+        return testing::run(&opt, test, &bytes, &module);
     }
     if !opt.run {
         return ExitCode::SUCCESS;
@@ -365,63 +366,7 @@ fn finish(
     ExitCode::SUCCESS
 }
 
-fn run_tests(opt: &Options, bytes: &[u8], module: &VerifiedModule) -> ExitCode {
-    let cases = opt.project.tests();
-    if cases.is_empty() {
-        eprintln!("E402 no #[test] functions found");
-        return ExitCode::FAILURE;
-    }
-    let Some(n) = module.slots_for_depth(128) else {
-        return ExitCode::FAILURE;
-    };
-    let Some(mut slots) = workspace(n) else {
-        eprintln!("T000 cannot allocate workspace");
-        return ExitCode::from(2);
-    };
-    let mut frames = [Frame::default(); 128];
-    let mut failures = 0;
-    let mut trapped = false;
-    for (name, span) in cases {
-        let mut vm = Vm::new(module, &mut slots, &mut frames);
-        grant_stdio(&mut vm.runtime, module);
-        vm.set_profiling(opt.profile);
-        let result = vm.call(name, &[], opt.fuel);
-        print_profile(name, &vm);
-        match result {
-            Ok(Value::Bool(true)) => {
-                println!("ok {name}");
-                continue;
-            }
-            Ok(_) => {
-                let _ = report(
-                    opt,
-                    bytes,
-                    Diagnostic {
-                        code: "E403",
-                        message: format!("test {name} returned false").into(),
-                        span: *span,
-                    },
-                );
-            }
-            Err(e) => {
-                trapped = true;
-                let _ = finish(opt, bytes, module, &vm.runtime, Err(e));
-            }
-        }
-        println!("FAILED {name}");
-        failures += 1;
-    }
-    println!("{} passed, {failures} failed", cases.len() - failures);
-    if trapped {
-        ExitCode::from(2)
-    } else if failures > 0 {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-fn inspect_module(opt: &Options, module: &VerifiedModule) -> Result<(), Diagnostic> {
+fn inspect_module(opt: &Options, module: &VerifiedModule, bytes: &[u8]) -> Result<(), Diagnostic> {
     use tyle_compiler::inspect::{Rules, analyze};
     let entries: Vec<_> = opt.entries.iter().map(String::as_str).collect();
     let mut analysis = analyze(module, &entries)?;
@@ -459,10 +404,17 @@ fn inspect_module(opt: &Options, module: &VerifiedModule) -> Result<(), Diagnost
             report: &'a tyle_compiler::inspect::Report<'a>,
             #[serde(flatten)]
             metadata: tyle_compiler::inspect::Metadata<'a>,
+            tests: Vec<serde_json::Value>,
         }
         let value = Output {
             report: &analysis,
             metadata: analysis.metadata(&rules),
+            tests: opt
+                .project
+                .test_cases()
+                .iter()
+                .map(|case| testing::describe(opt, bytes, case))
+                .collect(),
         };
         let mut out = std::io::stdout().lock();
         use std::io::Write;

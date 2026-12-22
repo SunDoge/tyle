@@ -10,7 +10,9 @@ mod literals;
 mod lower;
 mod parse;
 pub use parse::project::valid as is_identifier;
-pub use parse::project::{Loader, PackagePlan, PackageUnit, Project, ProjectIndex, Sources};
+pub use parse::project::{
+    Loader, PackagePlan, PackageUnit, Project, ProjectIndex, Sources, TestArgument, TestCase,
+};
 pub use parse::source_spans;
 mod pure;
 pub mod reload;
