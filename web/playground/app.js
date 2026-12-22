@@ -127,9 +127,13 @@ function start() {
             return;
         }
         finish();
-        const { error, result, elapsed } = data;
+        const { error, result, elapsed, stdout, stderr } = data;
+        const log = [stdout, stderr && "stderr: " + stderr]
+            .filter(Boolean)
+            .join(stdout?.endsWith("\n") ? "" : "\n");
+        const withLog = (value) => (log ? log + (log.endsWith("\n") ? "" : "\n") + value : value);
         if (error) {
-            output(error.code, error.message, true);
+            output(error.code, withLog(error.message), true);
             const jump = $("jump");
             jump.hidden = false;
             jump.textContent = `Line ${error.line}, column ${error.column} ↗`;
@@ -141,18 +145,18 @@ function start() {
             };
         } else {
             if (!result) output("Check passed");
+            else if (result.type === "void" && log) output("Output", log);
             else {
                 const v = result.value;
-                output(
-                    "Returned · " + result.type,
+                const text =
                     v === null
                         ? "()"
                         : typeof v === "string" && result.type !== "type"
                           ? JSON.stringify(v)
                           : Object.is(v, -0)
                             ? "-0"
-                            : String(v),
-                );
+                            : String(v);
+                output("Returned · " + result.type, withLog(text));
             }
             $("time").textContent = elapsed.toFixed(2) + " ms";
         }

@@ -34,6 +34,16 @@ impl<'a> Builder<'a> {
         Ok(r)
     }
     pub(super) fn builtin(&mut self, name: &str, args: &[Expr<'a>], s: Span) -> Result<Reg> {
+        if let Some(output) = OUTPUT_FUNCTIONS.iter().find(|f| f.name == name) {
+            let [arg] = args else { return Err(arity(s)) };
+            let input = self.check(arg, Type::Str)?;
+            let unit = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
+            return self.native(
+                Native::Host(output.import.into(), Box::new([Type::Str]), unit),
+                vec![input],
+                s,
+            );
+        }
         if let Some(op) = library::function(name, s)? {
             return self.library_function(op, args, s);
         }

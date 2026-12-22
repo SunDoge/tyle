@@ -212,3 +212,20 @@ fn format_stdin_is_bounded_and_check_is_silent() {
             .success()
     );
 }
+
+#[test]
+fn output_is_routed_without_a_void_result() {
+    check_output(&["run"]);
+    #[cfg(feature = "wasm")]
+    check_output(&["run", "--wasm"]);
+}
+fn check_output(args: &[&str]) {
+    let out = Command::new(env!("CARGO_BIN_EXE_tyle"))
+        .args(args)
+        .arg("../../examples/output.tyl")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, "你好，Tyle!\n".as_bytes());
+    assert_eq!(out.stderr, b"status: ok\n");
+}

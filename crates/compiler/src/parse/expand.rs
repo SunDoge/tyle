@@ -598,9 +598,12 @@ pub(super) fn expand_prepared<'a>(
     mut generics: lower::generic::Generics<'a>,
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
-        g.iter().any(|t| matches!(t.text, "void" | "loop" | "Cell"))
-            || g.windows(2)
-                .any(|w| matches!((w[0].text, w[1].text), ("]", "|") | ("select", "{")))
+        g.iter().any(|t| {
+            matches!(t.text, "void" | "loop" | "Cell")
+                || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
+        }) || g
+            .windows(2)
+            .any(|w| matches!((w[0].text, w[1].text), ("]", "|") | ("select", "{")))
     }) {
         let mut unit = lex("struct void {}")?;
         unit.pop();

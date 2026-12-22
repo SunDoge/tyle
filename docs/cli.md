@@ -8,6 +8,8 @@
 
 使用可选的 [C AOT 后端](aot.md) 可通过 `tyle aot` 生成 C 源码或调用 Zig CC 构建原生程序。
 
+`tyle run examples/output.tyl` 在 stdout 写出 `你好，Tyle!`，在 stderr 写出 `status: ok`。CLI 的 run 和 test 提供这两条流，check 不执行输出。main 返回 void 时没有额外返回值行，其他类型仍在脚本输出后打印。使用 `--profile` 时注意 stderr 还包含性能信息。
+
 原生 CLI 默认按需自动增量回收，无需配置。运行 `tyle run --profile 文件.tyl` 可以在 stderr 的 JSON 中查看总回收次数 `collections`、增量回收步数 `incremental_steps` 和回收耗时 `collection_ns`。
 
 `max_collection_ns` 是最长单次回收耗时，`full_collections` 是完整回收次数。`incremental_cells`、`incremental_edges`、`max_incremental_cells` 和 `interrupted_steps` 分别记录增量扫描的对象数、处理的边槽数、单步最多扫描对象数和软时限中断次数。`stack_scan_units` 是栈扫描计费量，`gc_fuel` 是自动回收预扣总量。`dispatch_bytes` 只统计模块的指令流及宽指令表。

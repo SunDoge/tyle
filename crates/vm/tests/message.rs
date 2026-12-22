@@ -82,3 +82,42 @@ fn no_shared_handles_after_transfer_and_full_collection() {
     dst.collect(&[]);
     assert_eq!(dst.heap.live(), 0);
 }
+
+#[test]
+fn bounded_restore_preserves_host_roots_and_recovers_from_failure() {
+    let limits = MessageLimits::default();
+    let mut types = Registry::default();
+    let strings = types.declare("Strings").unwrap();
+    types.define(strings, Kind::Array(Type::Str)).unwrap();
+    types.validate().unwrap();
+    let mut src = Runtime::default();
+    let text = src.heap.text("value").unwrap();
+    let mut message = |n| {
+        let v = src.heap.array(&types, strings, &vec![text; n]).unwrap();
+        MessagePayload::capture(&types, &src.heap, v, limits).unwrap()
+    };
+    let mut dst = Runtime::new(Limits {
+        objects: 5,
+        ..Default::default()
+    });
+    let root = dst.heap.text("keep").unwrap();
+    let before = dst.heap.collections();
+    message(2)
+        .restore_between_calls(&types, &mut dst, limits, &[root])
+        .unwrap();
+    assert_eq!(dst.heap.collections(), before);
+    let restored = message(3)
+        .restore_between_calls(&types, &mut dst, limits, &[root])
+        .unwrap();
+    assert_eq!(dst.heap.collections(), before + 1);
+    assert_eq!(dst.heap.values(restored).unwrap().len(), 3);
+    assert_eq!(
+        message(4).restore_between_calls(&types, &mut dst, limits, &[root]),
+        Err(Trap::HeapLimit)
+    );
+    assert_eq!(dst.heap.live(), 1);
+    assert_eq!(dst.heap.as_str(root), Ok("keep"));
+    message(3)
+        .restore_between_calls(&types, &mut dst, limits, &[root])
+        .unwrap();
+}

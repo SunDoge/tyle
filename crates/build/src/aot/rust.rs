@@ -124,6 +124,9 @@ impl Bridge {
             },
         );
         let rust_method = |s: &str| {
+            if let Some(output) = OUTPUT_FUNCTIONS.iter().find(|f| f.import == s) {
+                return output.name.to_owned();
+            }
             s.split_once('.').map_or_else(
                 || s.to_owned(),
                 |(receiver, method)| format!("{}_{method}", receiver.to_ascii_lowercase()),

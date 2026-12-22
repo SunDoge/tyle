@@ -1839,3 +1839,45 @@ fn main()->i64 {{ defer release(1); let n=nested(); read()+n }}"
         }
     }
 }
+
+#[test]
+fn output_to_c_streams_and_rust_host() {
+    let b = Build::new("output");
+    let out = b.run(include_str!("../../../examples/output.tyl"), &[], None);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, "你好，Tyle!\n".as_bytes());
+    assert_eq!(out.stderr, b"status: ok\n");
+    let out = b.run(r#"fn main()->i64 {println("a\u0000b");42}"#, &[], None);
+    assert_eq!(out.stdout, b"a\0b\n42\n");
+    let failed = Command::new(b.0.join("test"))
+        .stdout(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("T015 HostError"));
+    b.rust_module("log", r#"pub fn send(s:str) { println(s); }"#, &[]);
+    let out = b.rust_run(
+        r#"
+mod log {include!("log.rs");}
+struct Sink(String);
+impl log::Host for Sink {
+    fn println(&mut self, s:&str)->Result<(),String> {
+        if s.is_empty(){return Err("closed".into());}
+        self.0.push_str(s); Ok(())
+    }
+}
+fn main(){
+    let mut sink=Sink(String::new());
+    assert!(log::send(&mut sink,"").is_err());
+    log::send(&mut sink,"hello").unwrap();
+    assert_eq!(sink.0,"hello");
+}"#,
+        &["log"],
+    );
+    assert!(out.stdout.is_empty());
+}

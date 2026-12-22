@@ -450,3 +450,12 @@ fn invalid_combinators_are_rejected_even_on_unselected_paths() {
         assert!(compile(src.as_bytes()).is_err(), "{expr}");
     }
 }
+
+#[test]
+fn collect_does_not_need_one_live_object_per_element() {
+    let source = r#"fn main()->str {
+        let xs = (0..20000).map(|i|i+1).collect();
+        "${xs.len()} ${xs[0]} ${xs[7]} ${xs[8]} ${xs[19999]}"
+    }"#;
+    assert_eq!(run(source, 1_000_000).unwrap(), "20000 1 8 9 20000");
+}

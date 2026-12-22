@@ -258,6 +258,20 @@ run requires main(). test runs #[test] functions. Default fuel: 1000000.
 fmt writes files unless --check is set. Use - for stdin/stdout. lsp uses stdin and stdout."
     );
 }
+fn grant_stdio(runtime: &mut Runtime, module: &VerifiedModule) {
+    use std::sync::{Arc, Mutex};
+    runtime.grant_output(
+        module.registry(),
+        OutputStream::Stdout,
+        Arc::new(Mutex::new(std::io::stdout())),
+    );
+    runtime.grant_output(
+        module.registry(),
+        OutputStream::Stderr,
+        Arc::new(Mutex::new(std::io::stderr())),
+    );
+}
+
 fn main() -> ExitCode {
     if env::args_os().len() == 2 {
         match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
@@ -362,7 +376,8 @@ fn main() -> ExitCode {
     };
     #[cfg(feature = "wasm")]
     if opt.wasm {
-        let runtime = Runtime::default();
+        let mut runtime = Runtime::default();
+        grant_stdio(&mut runtime, &module);
         if let Err(e) = runtime.check_links(&module) {
             return finish(&opt, &bytes, &module, &runtime, Err(e));
         }
@@ -403,6 +418,7 @@ fn main() -> ExitCode {
     };
     let mut trace = [TraceFrame::default(); 32];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    grant_stdio(&mut vm.runtime, &module);
     vm.set_trace_buffer(&mut trace);
     vm.set_profiling(opt.profile);
     let result = vm.call("main", &[], opt.fuel);
@@ -461,6 +477,7 @@ fn finish(
     result: Result<Value, Failure>,
 ) -> ExitCode {
     match result {
+        Ok(v) if module.registry().lookup("void") == Some(v.ty()) => {}
         Ok(v @ Value::Ref(_)) => {
             if let Ok(text) = runtime.heap.as_str(v) {
                 println!("{text}")
@@ -515,6 +532,7 @@ fn run_tests(opt: &Options, bytes: &[u8], module: &VerifiedModule) -> ExitCode {
     let mut trapped = false;
     for (name, span) in cases {
         let mut vm = Vm::new(module, &mut slots, &mut frames);
+        grant_stdio(&mut vm.runtime, module);
         vm.set_profiling(opt.profile);
         let result = vm.call(name, &[], opt.fuel);
         print_profile(name, &vm);

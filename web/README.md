@@ -52,6 +52,8 @@ try {
 
 初始化后 API 同步执行。check 可以检查无入口的库，compile 和 run 需要无参 main。编译结果复用模块和工作区，单次运行重新建堆。默认 fuel 为 1,000,000，接受非负安全整数或 u64 范围的 bigint。错误的 start/end 为 UTF-8 字节偏移，from/to 为 JS UTF-16 偏移，均左闭右开。行和 Unicode 字符列从 1 起算。
 
+SDK 默认关闭脚本输出。按需传入 `tyle.run('fn main(){println("hello");}', { stdout: text => console.log(text) })`，也可以单独提供 `stderr`。每次运行每条流最多 64 KiB，超限触发 T015。执行完成或脚本 Trap 后，依次将非空的 stdout 和 stderr 各交给对应回调一次，保留换行，不保留两条流之间的交错顺序。Playground 默认启用两条流。
+
 返回值为 `{ type, value }`。i64、u64 返回 bigint，其他数字返回 number，bool 返回 boolean，str、atom 和 type 返回字符串，bytes 返回 Uint8Array，void 返回 null。其他对象直接返回时报 W001，可先在脚本中用 json::encode 转换为字符串。
 
 ## 边界

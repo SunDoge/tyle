@@ -88,10 +88,28 @@ function compile(source) {
     sourceText(source);
     let program = invoke(source, () => new Program(source));
     return {
-        run({ fuel } = {}) {
+        run({ fuel, stdout, stderr } = {}) {
             if (!program) throw new Error("Program has been disposed");
             const limit = budget(fuel);
-            return decode(invoke(source, () => program.run(limit)));
+            for (const sink of [stdout, stderr]) {
+                if (sink !== undefined && typeof sink !== "function") {
+                    throw new TypeError("Output handlers must be functions");
+                }
+            }
+            // Pull both buffers before host callbacks can re-enter or dispose the program.
+            let result, failure;
+            try {
+                result = invoke(source, () => program.run(limit, !!stdout, !!stderr));
+            } catch (e) {
+                if (!(e instanceof TyleError)) throw e;
+                failure = e;
+            }
+            const out = stdout && program.take_stdout();
+            const err = stderr && program.take_stderr();
+            if (out) stdout(out);
+            if (err) stderr(err);
+            if (failure) throw failure;
+            return decode(result);
         },
         dispose() {
             program?.free();

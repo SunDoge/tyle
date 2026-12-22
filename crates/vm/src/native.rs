@@ -1,6 +1,14 @@
 use super::*;
 use crate::heap::View;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    sync::{Arc, Mutex},
+};
+
+/// Share one synchronous sink across print and println, including across
+/// sessions. The lock covers the complete call and any trailing newline.
+pub type OutputWriter = Arc<Mutex<dyn Write + Send>>;
 
 fn container(types: &Registry, t: Type) -> Option<&Kind> {
     Some(&types.descriptor(t)?.kind)
@@ -46,13 +54,17 @@ enum ImportHandler {
         callback: Callback,
         requires_site: bool,
     },
+    Output {
+        writer: OutputWriter,
+        newline: bool,
+    },
     Batch(u32),
 }
 impl ImportHandler {
     fn requires_site(&self) -> bool {
         match self {
             Self::Immediate { requires_site, .. } => *requires_site,
-            Self::Batch(_) => true,
+            Self::Batch(_) | Self::Output { .. } => true,
         }
     }
 
@@ -64,7 +76,7 @@ impl ImportHandler {
     ) -> Result<Value, Trap> {
         match self {
             Self::Immediate { callback, .. } => callback(heap, args, site),
-            Self::Batch(_) => Err(Trap::HostError),
+            Self::Batch(_) | Self::Output { .. } => Err(Trap::HostError),
         }
     }
 }
@@ -270,6 +282,26 @@ impl<'a> Runtime<'a> {
         self.providers.insert(t, None);
         Ok(())
     }
+    /// Grant only the chosen output stream. No grant is needed when the
+    /// module doesn't even mention void. Host IO failures trap synchronously.
+    pub fn grant_output(&mut self, types: &Registry, stream: OutputStream, writer: OutputWriter) {
+        let Some(unit) = types.lookup("void") else {
+            return;
+        };
+        for f in OUTPUT_FUNCTIONS.iter().filter(|f| f.stream == stream) {
+            self.grant_inner(
+                f.import,
+                &[Type::Str],
+                unit,
+                1,
+                ImportHandler::Output {
+                    writer: writer.clone(),
+                    newline: f.newline,
+                },
+            );
+        }
+    }
+
     pub fn grant(
         &mut self,
         name: &str,
@@ -931,6 +963,18 @@ impl<'a> Runtime<'a> {
                 let owner = h.identity();
                 let handler = &mut self.grants[self.imports[name]].handler;
                 let v = match handler {
+                    ImportHandler::Output { writer, newline } => {
+                        let unit = h.pack(types, out, 0, &[])?;
+                        let text = h.as_str(args[0])?;
+                        let mut sink = writer.lock().map_err(|_| Trap::HostError)?;
+                        sink.write_all(text.as_bytes())
+                            .map_err(|_| Trap::HostError)?;
+                        if *newline {
+                            sink.write_all(b"\n").map_err(|_| Trap::HostError)?;
+                        }
+                        sink.flush().map_err(|_| Trap::HostError)?;
+                        unit
+                    }
                     ImportHandler::Batch(tag) => {
                         let batch = self.batch.as_mut().ok_or(Trap::HostError)?;
                         batch.push(*tag, site.ok_or(Trap::HostError)?, args)?;

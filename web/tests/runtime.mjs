@@ -73,3 +73,20 @@ test("diagnostics preserve byte ranges and DOM selections", () => {
     assert.throws(() => tyle.check("🌍".repeat(262145)), code("E002"));
     assert.throws(() => tyle.check("\ud800"), TypeError);
 });
+
+test("bounded output is opt-in per stream, per run and retained on traps", () => {
+    const p = tyle.compile('fn main(){print("你好");println("!");eprint("err");}');
+    const events = [];
+    const stdout = (s) => events.push(s);
+    assert.throws(() => p.run({ stdout }), TyleError);
+    assert.deepEqual(events, []);
+    assert.deepEqual(p.run({ stdout, stderr: stdout }), { type: "void", value: null });
+    assert.throws(() => p.run(), TyleError);
+    p.dispose();
+    assert.throws(() => tyle.run('fn main()->i64 {println("before");1/0}', {stdout}), TyleError);
+    assert.deepEqual(events, ["你好!\n", "err", "before\n"]);
+    const full = "x".repeat(65536);
+    assert.throws(() => tyle.run(`fn main(){print("${full}");print("!");}`, {stdout}),
+        (e) => e.code === "T015");
+    assert.equal(events.at(-1), full);
+});

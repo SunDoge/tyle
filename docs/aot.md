@@ -59,6 +59,23 @@ python3 scripts/aot-build.py --rounds 9
 
 可用 `--before PATH` 额外测量本机旧版 CLI。
 
+## 输出与重定向
+
+`tyle aot examples/output.tyl -o target/output` 生成的独立程序通过 libc 按 UTF-8 字节长度写入并刷新 stdout 和 stderr，保留内嵌 NUL。写入或刷新报告失败时触发 T015。和其他原生程序一样，管道断开时还受系统 SIGPIPE 行为影响。void 入口不会打印额外的返回值。
+
+使用 `--rust-out` 或 Cargo 构建时，输出通过生成的 Host trait 交给应用。只有实际用到的函数需要实现。参数是原始文本，宿主负责换行。例如只用到 println 时，宿主可将整行追加到日志缓冲区。
+
+```rust
+struct Log(String);
+impl panel::Host for Log {
+    fn println(&mut self, text: &str) -> Result<(), String> {
+        self.0.push_str(text);
+        self.0.push('\n');
+        Ok(())
+    }
+}
+```
+
 ## Rust 双向调用
 
 [编辑器示例](../examples/aot-rust)是独立的 Cargo 项目。准备好 Rust 和 Zig 后，在仓库根目录运行下面的命令，预期输出 `Editor: 深色`。

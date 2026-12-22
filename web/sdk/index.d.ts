@@ -7,6 +7,9 @@ export type TyleResult =
     | { type: "bytes"; value: Uint8Array };
 export interface RunOptions {
     fuel?: number | bigint;
+    /** Opt in to up to 64 KiB per stream, delivered after execution. */
+    stdout?: (text: string) => void;
+    stderr?: (text: string) => void;
 }
 export interface Program {
     run(options?: RunOptions): TyleResult;

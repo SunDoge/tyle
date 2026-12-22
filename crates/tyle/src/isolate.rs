@@ -38,6 +38,14 @@ impl Module {
 }
 
 impl Isolate<'_> {
+    // Host argument encoding consumes its input and cannot be retried.
+    // No borrowed script values survive this high-level call boundary.
+    pub(crate) fn prepare_input(&mut self) {
+        if self.vm.runtime.heap.input_pressure() {
+            self.vm.runtime.collect(&[]);
+        }
+    }
+
     pub fn set_message_limits(&mut self, limits: MessageLimits) {
         self.message_limits = limits;
     }
@@ -50,6 +58,8 @@ impl Isolate<'_> {
         }
         let (_, params, _) = module.signature(route.producer).unwrap();
         A::check(module.registry(), params).map_err(failure)?;
+        self.prepare_input();
+        let module = self.script.module();
         let values = args
             .encode(module, &mut self.vm.runtime.heap)
             .map_err(failure)?;
@@ -85,7 +95,7 @@ impl Isolate<'_> {
         }
         let arg = msg
             .payload
-            .restore(types, &mut self.vm.runtime.heap, self.message_limits)
+            .restore_between_calls(types, &mut self.vm.runtime, self.message_limits, &[])
             .map_err(failure)?;
         let value = self.vm.call_index(msg.handler, &[arg], self.script.fuel)?;
         R::read(Input::new(module, &self.vm.runtime.heap, value)).map_err(failure)

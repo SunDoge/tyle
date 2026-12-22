@@ -122,21 +122,54 @@ impl MessagePayload {
         heap: &mut Heap,
         limits: MessageLimits,
     ) -> Result<Value, Trap> {
+        self.check_limits(types, limits)?;
+        self.rebuild(types, heap)
+    }
+
+    /// Restore between invocations, with all transient host roots supplied.
+    /// A previous call can leave unreachable arguments live until the next
+    /// safe point. Retry only the owned snapshot, never a script or callback.
+    pub fn restore_between_calls(
+        self,
+        types: &Registry,
+        runtime: &mut Runtime,
+        limits: MessageLimits,
+        roots: &[Value],
+    ) -> Result<Value, Trap> {
+        self.check_limits(types, limits)?;
+        let had_objects = runtime.heap.live() != 0;
+        let mut result = self.rebuild(types, &mut runtime.heap);
+        if result == Err(Trap::HeapLimit) && had_objects {
+            runtime.collect(roots);
+            result = self.rebuild(types, &mut runtime.heap);
+        }
+        if result.is_err() {
+            // Partial copies have no roots once rebuild has returned.
+            runtime.collect(roots);
+        }
+        result
+    }
+
+    fn check_limits(&self, types: &Registry, limits: MessageLimits) -> Result<(), Trap> {
         if self.registry != types.identity() {
             return Err(Trap::InvalidHandle);
         }
         if self.parts.len() > limits.nodes || self.bytes.len() > limits.bytes {
             return Err(Trap::HeapLimit);
         }
+        Ok(())
+    }
+
+    fn rebuild(&self, types: &Registry, heap: &mut Heap) -> Result<Value, Trap> {
         let mut stack = Vec::new();
         stack
             .try_reserve_exact(self.parts.len())
             .map_err(|_| Trap::OutOfMemory)?;
-        for part in self.parts {
-            let v = match part {
+        for part in &self.parts {
+            let v = match *part {
                 Part::Scalar(value) => value,
-                Part::Bytes(ty, range) => {
-                    let data = &self.bytes[range];
+                Part::Bytes(ty, ref range) => {
+                    let data = &self.bytes[range.clone()];
                     if ty == Type::Atom {
                         heap.intern_from(AtomSource::Incoming(data))?
                     } else {

@@ -140,6 +140,27 @@ impl Bindings {
         if let Some(rust) = &self.rust {
             return Ok(format!("r[{d}]={};", rust.call(name, args)));
         }
+        if let Some(output) = OUTPUT_FUNCTIONS.iter().find(|f| f.import == name) {
+            if params != [Type::Str] || types.lookup("void") != Some(result) {
+                return Err(format!("invalid signature for {name}"));
+            }
+            let stream = match output.stream {
+                OutputStream::Stdout => "stdout",
+                OutputStream::Stderr => "stderr",
+            };
+            let newline = if output.newline {
+                "fputc(10,stream)==EOF || "
+            } else {
+                ""
+            };
+            let arg = args[0];
+            return Ok(format!(
+                r#"r[{d}]=ty_record(s,TY_RECORD,0,0,NULL);
+                FILE *stream={stream}; TyObject *text=r[{arg}].obj;
+                if((text->size && fwrite(text->text,1,text->size,stream)!=text->size) ||
+                   {newline}fflush(stream)==EOF) ty_fail(s,"T015 HostError");"#
+            ));
+        }
         Err(format!(
             "unsupported host import {name}: authorize it with --ffi"
         ))

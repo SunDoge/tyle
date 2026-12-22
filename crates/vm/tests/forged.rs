@@ -279,3 +279,27 @@ fn small_arrays_charge_for_referenced_payloads() {
         assert_eq!(vm.runtime.heap.values(result).unwrap(), vec![value; count]);
     }
 }
+
+#[test]
+fn collecting_a_branch_preserves_the_shorter_snapshot() {
+    use tyle_vm::Native::{Array, CollectFinish, CollectPush};
+    let mut types = Registry::default();
+    let array = types.declare("Vec<i64>").unwrap();
+    types.define(array, Kind::Array(Type::I64)).unwrap();
+    let mut f = function(vec![
+        Native(1, Array(array), Box::new([])),
+        Native(2, CollectPush, Box::new([1, 0])),
+        Native(3, CollectPush, Box::new([2, 0])),
+        Native(4, CollectFinish, Box::new([3])),
+        Native(5, CollectFinish, Box::new([2])),
+        Return(5),
+    ]);
+    f.regs = Box::new([Type::I64, array, array, array, array, array]);
+    f.result = array;
+    let module = verify_with(types, Box::new([f])).unwrap();
+    let mut slots = [Slot::default(); 8];
+    let mut frames = [Frame::default()];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    let result = vm.call("f", &[Value::I64(42)], 100).unwrap();
+    assert_eq!(vm.runtime.heap.values(result).unwrap(), &[Value::I64(42)]);
+}

@@ -199,3 +199,44 @@ fn isolated_handlers_use_fuel_and_recover_from_traps() {
     assert_eq!(run(0).unwrap_err().trap, Trap::DivisionByZero);
     assert_eq!(run(1).unwrap(), 42);
 }
+
+#[test]
+fn repeated_receives_reclaim_previous_message_under_pressure() {
+    let script = Host::new()
+        .heap_limits(tyle::vm::Limits {
+            objects: 6,
+            ..Default::default()
+        })
+        .compile(
+            r#"
+        pub fn build()->Vec<str> { Vec<str>("a","b","c") }
+        pub fn handle(xs:Vec<str>)->i64 {xs.len()}
+      "#,
+        )
+        .unwrap();
+    let route = script.module().route("build", "handle").unwrap();
+    let mut space = script.workspace().unwrap();
+    let mut dst = space.isolate().unwrap();
+    for _ in 0..10 {
+        let mut sender = script.workspace().unwrap();
+        let msg = sender.isolate().unwrap().send(&route, ()).unwrap();
+        assert_eq!(dst.receive::<i64>(msg).unwrap(), 3);
+    }
+}
+
+#[test]
+fn repeated_sends_reclaim_the_previous_argument() {
+    let script = Host::new()
+        .heap_limits(tyle::vm::Limits {
+            objects: 6,
+            ..Default::default()
+        })
+        .compile("pub fn size(xs:Vec<str>)->i64{xs.len()} pub fn handle(n:i64)->i64{n}")
+        .unwrap();
+    let route = script.module().route("size", "handle").unwrap();
+    let mut source = script.workspace().unwrap();
+    let mut src = source.isolate().unwrap();
+    for _ in 0..10 {
+        src.send(&route, (vec!["a".to_owned(); 3],)).unwrap();
+    }
+}

@@ -1,0 +1,7 @@
+fn main() {
+    let name = "Tyle";
+    print("你好，");
+    println("${name}!");
+    eprint("status: ");
+    eprintln("ok");
+}

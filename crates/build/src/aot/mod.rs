@@ -314,6 +314,7 @@ else { TyValue v=s->result;
 "#,
         );
         match fs[i].result {
+            t if types.lookup("void") == Some(t) => {}
             Type::Bool => out.push_str("puts(v.bits?\"true\":\"false\");"),
             Type::Str | Type::Atom | Type::Bytes => {
                 out.push_str("fwrite(v.obj->text,1,v.obj->size,stdout);putchar(10);")

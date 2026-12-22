@@ -785,6 +785,12 @@ fn main() -> bool {
 
 容器变换返回新值。slice 区间左闭右开，字符串下标按 UTF-8 字节，截断码点会触发 Bounds。字符串和 bytes 的 find 未命中返回 -1。普通字符串可写 `${name}`、`${fps:.2}`、`${color:08x}`、`${value:?}`，对应默认显示、定点小数、补零十六进制和调试显示。也可调用 fmt::display、fmt::debug。格式在编译期检查，输出消耗 fuel 和堆空间。字面量美元符号可写成 `\u0024`。bytes 字面量不插值。
 
+### 标准输出
+
+`print(text)` 和 `println(text)` 写入标准输出，`eprint(text)` 和 `eprintln(text)` 写入标准错误。四者都接收一个位置参数 `str` 并返回 `void`。带 `ln` 的函数追加一个 LF。使用字符串插值格式化其他类型，例如 `println("count = ${count}")`。输出空行写作 `println("")`。
+
+这些函数按普通内建函数解析，同名局部绑定或具名函数优先。输出有副作用，禁止在 `#[pure]` 和常量求值中使用。编译器将它们降低为 `io::print`、`io::println`、`io::eprint` 和 `io::eprintln` 四个同步宿主导入。嵌入式 VM 默认拒绝，宿主可以[按流授权](BINDINGS.md#标准输出)。写入前按字符串字节长度计费，已写出的内容不会随 Trap 回滚。
+
 ## 分支表达式和解构
 
 [完整示例](examples/branches.tyl) 返回 42。

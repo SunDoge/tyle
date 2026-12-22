@@ -1,4 +1,48 @@
 use super::*;
+
+/// Standard output uses ordinary synchronous host imports. Keep the names
+/// distinct from user-declared functions and imports with the same spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Clone, Copy)]
+pub struct OutputFunction {
+    pub name: &'static str,
+    pub import: &'static str,
+    pub stream: OutputStream,
+    pub newline: bool,
+}
+
+pub const OUTPUT_FUNCTIONS: [OutputFunction; 4] = [
+    OutputFunction {
+        name: "print",
+        import: "io::print",
+        stream: OutputStream::Stdout,
+        newline: false,
+    },
+    OutputFunction {
+        name: "println",
+        import: "io::println",
+        stream: OutputStream::Stdout,
+        newline: true,
+    },
+    OutputFunction {
+        name: "eprint",
+        import: "io::eprint",
+        stream: OutputStream::Stderr,
+        newline: false,
+    },
+    OutputFunction {
+        name: "eprintln",
+        import: "io::eprintln",
+        stream: OutputStream::Stderr,
+        newline: true,
+    },
+];
+
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Native {

@@ -710,7 +710,23 @@ impl<'a> Heap<'a> {
             .collect_len(chain)?
             .checked_add(1)
             .ok_or(Trap::HeapLimit)?;
-        let range = self.copy_values(&[chain, item])?;
+        // Each immutable chunk holds a predecessor and up to eight items.
+        // Only copy the short tail: an alias of the old chain can still be
+        // finished independently, and full chunks stay shared.
+        const ITEMS: usize = 8;
+        let mut chunk = [Value::Bool(false); ITEMS + 1];
+        let used = match self.stored(chain)? {
+            Stored::Collect(r, _) if r.len() <= ITEMS => {
+                chunk[..r.len()].copy_from_slice(&self.values[r.clone()]);
+                r.len()
+            }
+            _ => {
+                chunk[0] = chain;
+                1
+            }
+        };
+        chunk[used] = item;
+        let range = self.copy_values(&chunk[..=used])?;
         Ok(self.publish(ty, Stored::Collect(range, len)))
     }
 
@@ -727,14 +743,17 @@ impl<'a> Heap<'a> {
             remaining,
             &mut self.profile,
         )?;
-        for _ in 0..len {
+        self.values.resize(dest.end, Value::Bool(false));
+        let mut end = dest.end;
+        while end > dest.start {
             let Stored::Collect(range, _) = self.stored(chain)? else {
                 return Err(Trap::InvalidHandle);
             };
+            let items = range.start + 1..range.end;
             chain = self.values[range.start];
-            self.values.push(self.values[range.start + 1]);
+            end -= items.len();
+            self.values.copy_within(items, end);
         }
-        self.values[dest.clone()].reverse();
         Ok(self.publish_tail(ty, Stored::Values(dest)))
     }
 
@@ -1066,6 +1085,31 @@ impl<'a> Heap<'a> {
     fn payload(&self) -> usize {
         self.owned_capacity + self.bytes.len() + self.values.len() * size_of::<Value>()
     }
+    /// Between calls an entire argument graph must fit before VM safe points
+    /// resume. Check occupied space, not reserved pages kept for reuse.
+    pub fn input_pressure(&self) -> bool {
+        if self.live() == 0 {
+            return false;
+        }
+        if self.live() > self.limits.objects / 2 || self.compaction_pending() {
+            return true;
+        }
+        match self.limits.storage {
+            Storage::Fixed => {
+                self.bytes.len() > self.bytes.capacity() / 2
+                    || self.values.len() > self.values.capacity() / 2
+            }
+            Storage::Pages(_) => {
+                let spare = self.limits.bytes.saturating_sub(self.reserved());
+                let bytes = self.bytes.capacity().saturating_sub(self.bytes.len());
+                let values = self.values.capacity().saturating_sub(self.values.len());
+                self.bytes.len() > spare.saturating_add(bytes)
+                    || self.values.len() > (spare / size_of::<Value>()).saturating_add(values)
+                    || self.owned_capacity > spare
+            }
+        }
+    }
+
     pub(crate) fn should_collect(&self) -> bool {
         let growth = self.live() - self.last_live;
         // A fixed partition can fill before aggregate payload growth

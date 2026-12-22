@@ -32,6 +32,16 @@ fn bin(bins: &mut [Bin; BINS], len: usize) -> &mut Bin {
     &mut bins[len.ilog2() as usize % BINS]
 }
 
+// Short aggregate and collector tails regularly alternate adjacent widths.
+// Exact bins avoid stranding one width behind the other until a full trace.
+fn value_bin(bins: &mut [Bin; BINS], len: usize) -> &mut Bin {
+    if len <= BINS {
+        &mut bins[len - 1]
+    } else {
+        bin(bins, len)
+    }
+}
+
 pub(super) fn byte_width(len: usize) -> usize {
     if len <= 128 {
         len.next_multiple_of(16)
@@ -95,7 +105,7 @@ impl Incremental {
         if len == 0 {
             return None;
         }
-        let list = bin(&mut self.values, len);
+        let list = value_bin(&mut self.values, len);
         if list.head == 0 || list.len != len {
             return None;
         }
@@ -125,7 +135,7 @@ impl Incremental {
             return;
         }
         self.holes += r.len() * size_of::<Value>();
-        let list = bin(&mut self.values, r.len());
+        let list = value_bin(&mut self.values, r.len());
         if list.head == 0 || list.len == r.len() {
             pool[r.start] = Value::I64(list.head as i64);
             list.len = r.len();

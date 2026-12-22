@@ -1,10 +1,29 @@
 //! Browser / Node host for the same verified register VM used by the CLI.
-//! No host imports, filesystem or JS callbacks are granted to scripts.
+//! Only explicitly enabled bounded output buffers are exposed to scripts.
 use serde_json::json;
+use std::{
+    io::{self, Write},
+    sync::{Arc, Mutex},
+};
 use tyle_compiler::{Diagnostic, compile, compile_script};
-use tyle_vm::{Frame, Slot, Span, Trap, Type, Value, VerifiedModule, Vm};
+use tyle_vm::{Frame, OutputStream, Slot, Span, Trap, Type, Value, VerifiedModule, Vm};
 use wasm_bindgen::prelude::*;
 
+#[derive(Default)]
+struct Capture(String);
+impl Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > 64 * 1024 - self.0.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        let text = std::str::from_utf8(buf).map_err(|_| io::ErrorKind::InvalidData)?;
+        self.0.push_str(text);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 const DEPTH: usize = 128;
 
 fn error(code: &str, message: &str, span: Span) -> String {
@@ -31,6 +50,8 @@ pub struct Program {
     module: VerifiedModule,
     slots: Vec<Slot>,
     frames: Vec<Frame>,
+    stdout: Arc<Mutex<Capture>>,
+    stderr: Arc<Mutex<Capture>>,
 }
 
 #[wasm_bindgen]
@@ -45,13 +66,38 @@ impl Program {
         Ok(Self {
             module,
             slots,
+            stdout: Default::default(),
+            stderr: Default::default(),
             frames: vec![Frame::default(); DEPTH],
         })
     }
 
-    pub fn run(&mut self, fuel: u64) -> Result<String, String> {
+    pub fn take_stdout(&self) -> String {
+        std::mem::take(&mut self.stdout.lock().unwrap().0)
+    }
+    pub fn take_stderr(&self) -> String {
+        std::mem::take(&mut self.stderr.lock().unwrap().0)
+    }
+
+    pub fn run(&mut self, fuel: u64, stdout: bool, stderr: bool) -> Result<String, String> {
         // Reuse verified code and workspace. Heap handles never cross runs.
         let mut vm = Vm::new(&self.module, &mut self.slots, &mut self.frames);
+        self.stdout.lock().unwrap().0.clear();
+        self.stderr.lock().unwrap().0.clear();
+        if stdout {
+            vm.runtime.grant_output(
+                self.module.registry(),
+                OutputStream::Stdout,
+                self.stdout.clone(),
+            );
+        }
+        if stderr {
+            vm.runtime.grant_output(
+                self.module.registry(),
+                OutputStream::Stderr,
+                self.stderr.clone(),
+            );
+        }
         let value = vm
             .call("main", &[], fuel)
             .map_err(|e| error(e.trap.code(), &e.trap.to_string(), e.span))?;

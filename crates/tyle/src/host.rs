@@ -182,6 +182,32 @@ impl Host {
         self.types.add::<T>();
         self
     }
+    /// Route print and println to a writer shared by all sessions.
+    pub fn stdout(self, writer: impl std::io::Write + Send + 'static) -> Self {
+        self.output(
+            vm::OutputStream::Stdout,
+            Arc::new(std::sync::Mutex::new(writer)),
+        )
+    }
+    /// Route eprint and eprintln independently from standard output.
+    pub fn stderr(self, writer: impl std::io::Write + Send + 'static) -> Self {
+        self.output(
+            vm::OutputStream::Stderr,
+            Arc::new(std::sync::Mutex::new(writer)),
+        )
+    }
+    /// Install an existing shared sink, for example an Arc<Mutex<Vec<u8>>>.
+    pub fn output(self, stream: vm::OutputStream, writer: vm::OutputWriter) -> Self {
+        self.export(Binding::new(
+            String::new(),
+            |_| {},
+            move |module, runtime| {
+                runtime.grant_output(module.registry(), stream, writer.clone());
+                Ok(())
+            },
+        ))
+    }
+
     /// Register an explicit group of imports with their individual fuel costs.
     pub fn exports(self, bindings: impl IntoIterator<Item = Binding>) -> Self {
         bindings.into_iter().fold(self, Self::export)
@@ -556,6 +582,7 @@ impl Isolate<'_> {
         fuel: u64,
     ) -> Result<R, Failure> {
         let entry = self.script.module.function::<_, R>(name).map_err(failure)?;
+        self.prepare_input();
         self.script.invoke(&entry, &mut self.vm, args, fuel)
     }
     pub async fn call_async<R: for<'h> Read<'h>>(
@@ -564,11 +591,8 @@ impl Isolate<'_> {
         args: impl Arguments,
         fuel: u64,
     ) -> Result<R, Failure> {
-        self.script
-            .module
-            .function::<_, R>(name)
-            .map_err(failure)?
-            .call_async(&mut self.vm, args, fuel)
-            .await
+        let entry = self.script.module.function::<_, R>(name).map_err(failure)?;
+        self.prepare_input();
+        entry.call_async(&mut self.vm, args, fuel).await
     }
 }

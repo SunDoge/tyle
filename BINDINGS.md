@@ -1,5 +1,26 @@
 # Rust 与 Tyle 互调用
 
+## 标准输出
+
+`Host::stdout` 和 `Host::stderr` 分别接受实现 `std::io::Write + Send + 'static` 的对象，例如 `Host::new().stdout(std::io::stdout()).stderr(std::io::stderr())`。只需捕获一条流时，可以共享一块缓冲区。
+
+```rust
+use std::sync::{Arc, Mutex};
+use tyle::{Host, vm::OutputStream};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let mut app = Host::new()
+        .output(OutputStream::Stdout, out.clone())
+        .load(r#"pub fn greet(name:str) { println("Hello, ${name}!"); }"#)?;
+    app.call::<()>("greet", ("Tyle".to_string(),))?;
+    assert_eq!(*out.lock().unwrap(), b"Hello, Tyle!\n");
+    Ok(())
+}
+```
+
+低层使用 `runtime.grant_output(module.registry(), OutputStream::Stdout, out.clone())`。未授权的流在链接时返回 PermissionDenied。每个调用在持锁状态下同步写入并刷新，失败触发 T015 HostError，可能已经写出部分内容。不要在进入脚本时持有同一把锁。共享缓冲区跨调用保留，处理外部输入时请给 writer 设置容量和超时限制。fuel 不限制宿主阻塞时间。
+
 ## 最短路径
 
 在 Rust 宿主中依赖 `tyle`，用 `Host` 声明脚本可以调用的函数。下面的脚本直接调用 Rust 闭包。
