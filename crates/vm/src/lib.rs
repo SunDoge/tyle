@@ -25,6 +25,7 @@ pub use execute::*;
 pub use verify::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Type {
     I8,
     I16,
@@ -66,6 +67,7 @@ impl Type {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Value {
     I8(i8),
     I16(i16),
@@ -79,6 +81,7 @@ pub enum Value {
     F64(f64),
     Bool(bool),
     Type(Type),
+    #[cfg_attr(feature = "bytecode", serde(skip))]
     Ref(Handle),
 }
 impl Value {
@@ -101,6 +104,7 @@ impl Value {
     }
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -108,6 +112,7 @@ pub struct Span {
 
 pub type Reg = usize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Bin {
     Add,
     Sub,
@@ -118,6 +123,7 @@ pub enum Bin {
     Ne,
 }
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub struct SelectCase {
     pub import: Native,
     pub args: Box<[Reg]>,
@@ -127,6 +133,7 @@ pub struct SelectCase {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Op {
     Select(Box<[SelectCase]>, Option<usize>),
     Const(Reg, Value),
@@ -148,11 +155,13 @@ pub enum Op {
     Return(Reg),
 }
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub struct Instruction {
     pub op: Op,
     pub span: Span,
 }
 #[derive(Debug)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub struct Function {
     pub name: Box<str>,
     /// Parameters occupy the first registers in signature order.

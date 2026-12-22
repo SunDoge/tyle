@@ -3,6 +3,11 @@
 use super::*;
 
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "bytecode",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "EncodedCases")
+)]
 pub struct TextCases {
     pub(crate) key: Type,
     pub(crate) out: Type,
@@ -64,5 +69,22 @@ impl TextCases {
             .find_map(|(k, v)| (key == &**k).then_some(*v))
             .or(self.default)
             .ok_or(Trap::Bounds)
+    }
+}
+
+#[cfg(feature = "bytecode")]
+#[derive(serde::Deserialize)]
+struct EncodedCases {
+    key: Type,
+    out: Type,
+    entries: Vec<(Box<[u8]>, Value)>,
+    default: Option<Value>,
+}
+
+#[cfg(feature = "bytecode")]
+impl TryFrom<EncodedCases> for TextCases {
+    type Error = &'static str;
+    fn try_from(c: EncodedCases) -> Result<Self, Self::Error> {
+        Self::new(c.key, c.out, c.entries, c.default).ok_or("invalid text cases")
     }
 }

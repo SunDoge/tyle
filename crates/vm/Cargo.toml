@@ -10,6 +10,8 @@ description = "Verified register interpreter for Tyle"
 workspace = true
 
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
 snafu.workspace = true
 arrayvec = "0.7.6"
 stack-allocator = "0.3.0"
@@ -19,3 +21,4 @@ stats_alloc = "0.1.10"
 
 [features]
 compact-bytecode = []
+bytecode = ["dep:serde", "dep:postcard"]

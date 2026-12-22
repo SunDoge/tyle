@@ -1,6 +1,8 @@
 //! Typed Rust bindings. The low-level VM remains usable without this crate.
 use std::{marker::PhantomData, sync::Arc};
+#[cfg(feature = "compiler")]
 pub use tyle_compiler::extension;
+#[cfg(feature = "compiler")]
 pub use tyle_compiler::{Diagnostic, Loader, MAX_BYTES, Project, Sources, Target, Width};
 pub use tyle_macros::{Tyle, export};
 pub use tyle_vm::{
@@ -8,11 +10,45 @@ pub use tyle_vm::{
     Value, Vm, WeakValue,
 };
 mod convert;
+#[cfg(feature = "compiler")]
 mod host;
+#[cfg(feature = "compiler")]
 pub use host::*;
 #[cfg(feature = "signals")]
 pub mod signals;
 pub use convert::*;
+
+type CheckType = fn(&Registry) -> Result<Type, Trap>;
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Declarations {
+    seen: std::collections::BTreeMap<String, &'static str>,
+    checks: Vec<CheckType>,
+    text: String,
+    conflict: Option<String>,
+}
+impl Declarations {
+    pub fn add<T: Tyle>(&mut self) {
+        let declaration = T::declaration();
+        if !declaration.is_empty() {
+            let name = T::name();
+            let rust = std::any::type_name::<T>();
+            if let Some(old) = self.seen.insert(name.clone(), rust) {
+                if old != rust {
+                    self.conflict = Some(name);
+                }
+                return;
+            }
+            // Stop cycles before visiting children. T::ty checks the resolved
+            // layout even for a type used only on the entry point.
+            self.checks.push(T::ty);
+            self.text.push_str(&declaration);
+            self.text.push('\n');
+        }
+        T::dependencies(self);
+    }
+}
 
 #[derive(Clone)]
 pub struct Module(Arc<Code>);
@@ -28,11 +64,13 @@ impl std::ops::Deref for Module {
     }
 }
 impl Module {
+    #[cfg(feature = "compiler")]
     pub fn compile(src: impl AsRef<[u8]>) -> Result<Self, Diagnostic> {
         tyle_compiler::compile(src.as_ref()).map(Self::from_verified)
     }
     /// Compile a single module and discover its checked #[test] functions.
     /// Discovery does not run the tests. Hosts supply a VM and fuel per case.
+    #[cfg(feature = "compiler")]
     pub fn compile_with_tests(src: impl AsRef<[u8]>) -> Result<(Self, Vec<String>), Diagnostic> {
         let mut project = tyle_compiler::Project::default();
         let module = project.compile_file(src.as_ref(), false)?;

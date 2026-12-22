@@ -13,12 +13,15 @@ workspace = true
 
 [dependencies]
 snafu.workspace = true
-tyle-compiler.workspace = true
+tyle-compiler = { workspace = true, optional = true }
 tyle-vm.workspace = true
 tyle-macros.workspace = true
 
 [features]
-signals = []
+default = ["compiler"]
+compiler = ["dep:tyle-compiler"]
+bytecode = ["tyle-vm/bytecode"]
+signals = ["compiler"]
 
 [[example]]
 name = "signals"
