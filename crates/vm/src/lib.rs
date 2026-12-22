@@ -32,6 +32,7 @@ pub(crate) struct Layout {
 pub struct VerifiedModule {
     ir: tyle_ir::VerifiedModule,
     layouts: Box<[Layout]>,
+    unsupported: Option<(&'static str, Span)>,
     imports: Box<[(usize, usize)]>,
     streams: Box<[bytecode::Stream]>,
 }

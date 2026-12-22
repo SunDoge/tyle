@@ -233,3 +233,49 @@ fn content_equality_across_gc_and_constant_evaluation() {
     vm.runtime.collect(&[xs]);
     assert_eq!(vm.call("compare", &[xs], 1000), Ok(Value::Bool(true)));
 }
+
+#[test]
+fn changing_grants_invalidates_the_entire_link_check() {
+    use tyle_vm::{Frame, Runtime, Slot, Type, Vm};
+    let m = compile(b"import fn ext()->i64; fn main()->i64 { 42 }").unwrap();
+    let mut slots = [Slot::default(); 8];
+    let mut frames = [Frame::default(); 2];
+    let mut vm = Vm::new(&m, &mut slots, &mut frames);
+    vm.runtime
+        .grant("ext", &[], Type::I64, 1, |_, _| Ok(Value::I64(1)));
+    for _ in 0..2 {
+        assert_eq!(vm.call("main", &[], 10), Ok(Value::I64(42)));
+    }
+    vm.runtime
+        .grant("ext", &[], Type::Bool, 1, |_, _| Ok(Value::Bool(true)));
+    assert_eq!(
+        vm.call("main", &[], 10).unwrap_err().trap,
+        Trap::SignatureMismatch
+    );
+    vm.runtime = Runtime::default();
+    assert_eq!(
+        vm.call("main", &[], 10).unwrap_err().trap,
+        Trap::PermissionDenied
+    );
+}
+
+#[test]
+fn vec_ends_do_not_charge_for_unread_elements() {
+    use tyle_vm::{Frame, Slot};
+    let module =
+        compile(b"fn ends(v:Vec<i64>)->i64 { v.first().unwrap_or(0) + v.last().unwrap_or(0) }")
+            .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(4).unwrap()];
+    let mut frames = [Frame::default(); 4];
+    let mut vm = tyle_vm::Vm::new(&module, &mut slots, &mut frames);
+    let array = module.registry().lookup("Vec<i64>").unwrap();
+    let values = vec![Value::I64(21); 4096];
+    let xs = vm
+        .runtime
+        .heap
+        .array(module.registry(), array, &values)
+        .unwrap();
+    // Account for host allocation before measuring the two reads.
+    vm.runtime.collect(&[xs]);
+    assert_eq!(vm.call("ends", &[xs], 100), Ok(Value::I64(42)));
+}

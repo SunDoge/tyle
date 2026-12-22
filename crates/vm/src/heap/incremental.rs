@@ -291,7 +291,11 @@ impl<'a> Heap<'a> {
         self.step_time = limit;
     }
 
-    pub(super) fn can_step(&self) -> bool {
+    pub(crate) fn incremental_enabled(&self) -> bool {
+        self.incremental.is_some()
+    }
+
+    pub(crate) fn can_step(&self) -> bool {
         self.incremental.as_ref().is_some_and(|gc| {
             !self.compaction_pending()
                 && self
@@ -316,7 +320,7 @@ impl<'a> Heap<'a> {
             + self.roots.len().max(1).ilog2() as usize
     }
 
-    pub(super) fn step(&mut self, roots: impl Iterator<Item = Value>) {
+    pub(super) fn step(&mut self, roots: impl Iterator<Item = Value>, cap: usize) {
         let growth = self.live() - self.last_live;
         let timer = self.step_time.map(|limit| (Instant::now(), limit));
         let before = self.free.len();
@@ -324,7 +328,7 @@ impl<'a> Heap<'a> {
         gc.steps = gc.steps.saturating_add(1);
         let start = gc.cursor;
         let end = start
-            .saturating_add(gc.window(growth).min(self.step_limit))
+            .saturating_add(gc.window(growth).min(self.step_limit).min(cap))
             .min(self.cells.len());
         gc.cursor = if end == self.cells.len() { 0 } else { end };
         let window = &mut self.cells[start..end];
@@ -470,7 +474,7 @@ mod tests {
         let [a, b, c] = objects
             .each_ref()
             .map(|o| ptr.share(&mut heap, o.clone()).unwrap());
-        heap.step([b].into_iter());
+        heap.step([b].into_iter(), MAX_WINDOW);
         assert_eq!(heap.live(), 1);
         assert_eq!(ptr.share(&mut heap, objects[1].clone()), Ok(b));
         for (old, object) in [(a, &objects[0]), (c, &objects[2])] {

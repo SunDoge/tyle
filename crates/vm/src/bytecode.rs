@@ -598,19 +598,21 @@ impl Stream {
         }
         let mut recurrences = vec![];
         let mut reductions = vec![];
-        for (end, i) in f.code.iter().enumerate() {
-            if let Op::Jump(start) = i.op
-                && let Some(r) =
-                    reduction::Reduction::detect(f, layout, pinned, start, end, words[start])
-            {
-                words[start] = Word(Code::Reduce, reductions.len() as u16, 0, 0);
-                reductions.push(r);
-            } else if let Op::Jump(start) = i.op
-                && let Some(r) =
-                    reduction::Recurrence::detect(f, layout, pinned, start, end, words[start])
-            {
-                words[start] = Word(Code::Recurrence, recurrences.len() as u16, 0, 0);
-                recurrences.push(r);
+        if cfg!(feature = "loop-specialization") {
+            for (end, i) in f.code.iter().enumerate() {
+                if let Op::Jump(start) = i.op
+                    && let Some(r) =
+                        reduction::Reduction::detect(f, layout, pinned, start, end, words[start])
+                {
+                    words[start] = Word(Code::Reduce, reductions.len() as u16, 0, 0);
+                    reductions.push(r);
+                } else if let Op::Jump(start) = i.op
+                    && let Some(r) =
+                        reduction::Recurrence::detect(f, layout, pinned, start, end, words[start])
+                {
+                    words[start] = Word(Code::Recurrence, recurrences.len() as u16, 0, 0);
+                    recurrences.push(r);
+                }
             }
         }
         use Code::*;

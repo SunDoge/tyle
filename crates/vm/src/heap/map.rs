@@ -2,6 +2,7 @@
 //! Store entry numbers, never payload addresses or roots. Compaction preserves
 //! the entry order. A generation check precedes every use, including hits.
 use super::*;
+use library::charge;
 
 const INLINE: usize = 512;
 pub(super) struct Index<'a> {
@@ -94,7 +95,7 @@ impl Heap<'_> {
         Ok((((hash >> 32) * n as u64) >> 32) as usize)
     }
     #[cold]
-    fn build_index(&mut self, id: u64, range: Range<usize>) -> Result<bool, Trap> {
+    fn build_index(&mut self, id: u64, range: Range<usize>, fuel: &mut u64) -> Result<bool, Trap> {
         // A sequence of put operations sees each version only once.
         if self.map_index.candidate != id {
             self.map_index.candidate = id;
@@ -104,10 +105,16 @@ impl Heap<'_> {
         let n = size / 2;
         if size > INLINE {
             let extra = size.saturating_sub(self.map_index.large.capacity()) * size_of::<u16>();
-            if matches!(self.limits.storage, Storage::Fixed)
-                || self.room(extra).is_err()
-                || reserve(&mut self.map_index.large, size, &mut self.profile).is_err()
-            {
+            if matches!(self.limits.storage, Storage::Fixed) || self.room(extra).is_err() {
+                return Ok(false);
+            }
+        }
+        // Choose the algorithm independently of the remaining budget.
+        // Charge before allocating, clearing buckets or hashing entries.
+        charge(fuel, size)?;
+        if size > INLINE {
+            if reserve(&mut self.map_index.large, size, &mut self.profile).is_err() {
+                *fuel += size as u64;
                 return Ok(false);
             }
             self.map_index.large.resize(size, 0);
@@ -125,14 +132,19 @@ impl Heap<'_> {
         self.map_index.indexed = id;
         Ok(true)
     }
-    pub(crate) fn map_find(&mut self, map: Value, key: Value) -> Result<Option<usize>, Trap> {
+    pub(crate) fn map_find(
+        &mut self,
+        map: Value,
+        key: Value,
+        fuel: &mut u64,
+    ) -> Result<Option<usize>, Trap> {
         let Value::Ref(handle) = map else {
             return Err(Trap::InvalidHandle);
         };
         let Stored::Values(range) = self.stored(map)? else {
             return Err(Trap::InvalidHandle);
         };
-        self.find_in_range(handle.bits(), range.clone(), key)
+        self.find_in_range(handle.bits(), range.clone(), key, fuel)
     }
 
     // The VM supplies an already-typed live frame slot. Resolve the handle
@@ -148,12 +160,10 @@ impl Heap<'_> {
             return Err(Trap::InvalidHandle);
         };
         let range = range.clone();
-        *fuel = fuel
-            .checked_sub(1 + range.len() as u64)
-            .ok_or(Trap::OutOfFuel)?;
+        *fuel = fuel.checked_sub(1).ok_or(Trap::OutOfFuel)?;
         let start = range.start;
         let pos = self
-            .find_in_range(id, range, Value::I64(key))?
+            .find_in_range(id, range, Value::I64(key), fuel)?
             .ok_or(Trap::Bounds)?;
         Ok(self.values[start + pos + 1])
     }
@@ -164,20 +174,36 @@ impl Heap<'_> {
         id: u64,
         range: Range<usize>,
         key: Value,
+        fuel: &mut u64,
     ) -> Result<Option<usize>, Trap> {
         let size = range.len();
         if !size.is_multiple_of(2) {
             return Err(Trap::InvalidHandle);
         }
+        // Hashing samples at most eight bytes. Equality can inspect
+        // the entire key for every collision, even in the linear fallback.
+        let probe = if matches!(key.ty(), Type::Str | Type::Bytes) {
+            1 + self.as_bytes(key)?.len()
+        } else {
+            1
+        };
         if !(32..=2 * u16::MAX as usize).contains(&size)
-            || (self.map_index.indexed != id && !self.build_index(id, range.clone())?)
+            || (self.map_index.indexed != id && !self.build_index(id, range.clone(), fuel)?)
         {
-            return crate::native::find(self, &self.values[range], key);
+            for (i, &candidate) in self.values[range].iter().step_by(2).enumerate() {
+                charge(fuel, probe)?;
+                if self.equal(candidate, key)? {
+                    return Ok(Some(2 * i));
+                }
+            }
+            return Ok(None);
         }
         let n = size / 2;
+        charge(fuel, 1)?;
         let bucket = self.bucket(key, n)?;
         let mut entry = self.map_index.table(size)[bucket];
         while entry != 0 {
+            charge(fuel, probe)?;
             let pos = usize::from(entry - 1);
             let candidate = self.values[range.start + 2 * pos];
             let equal = match (candidate, key) {
@@ -220,29 +246,50 @@ mod tests {
                 let Value::Ref(h) = map else { unreachable!() };
                 for _ in 0..2 {
                     for k in [0, n - 1, n / 2] {
-                        let mut fuel = n as u64 * 2 + 1;
+                        let mut fuel = n as u64 * 4 + 2;
                         assert_eq!(heap.get_i64_key(h.bits(), -k, &mut fuel), Ok(Value::I64(k)));
-                        assert_eq!(fuel, 0);
+                        assert!(fuel < n as u64 * 4 + 2);
                     }
-                    let mut fuel = n as u64 * 2;
+                    let mut fuel = 1;
                     assert_eq!(
                         heap.get_i64_key(h.bits(), 1, &mut fuel),
                         Err(Trap::OutOfFuel)
                     );
-                    assert_eq!(heap.map_find(map, Value::I64(1)), Ok(None));
-                    heap.collect([map].into_iter(), false);
+                    assert_eq!(heap.map_find(map, Value::I64(1), &mut 10000), Ok(None));
+                    heap.collect([map].into_iter(), None);
                 }
                 assert_eq!(
                     heap.map_index.indexed == h.bits(),
                     n >= 16 && (n <= 256 || matches!(storage, Storage::Pages(_)))
                 );
-                heap.collect(std::iter::empty(), false);
+                heap.collect(std::iter::empty(), None);
                 assert_eq!(
                     heap.get_i64_key(h.bits(), 0, &mut 9999),
                     Err(Trap::InvalidHandle)
                 );
             }
         }
+    }
+
+    #[test]
+    fn cold_build_and_warm_lookups_charge_different_work() {
+        let mut heap = Heap::default();
+        let data: Vec<_> = (0..1000)
+            .flat_map(|k| [Value::I64(k), Value::I64(k)])
+            .collect();
+        let map = heap.insert_values(map_type(Type::I64), &data).unwrap();
+        let Value::Ref(h) = map else { unreachable!() };
+        let lookup = |heap: &mut Heap, fuel: &mut u64| heap.get_i64_key(h.bits(), 0, fuel);
+        assert_eq!(lookup(&mut heap, &mut 2), Ok(Value::I64(0)));
+        assert_eq!(lookup(&mut heap, &mut 2), Err(Trap::OutOfFuel));
+        let mut budget = 2003;
+        assert_eq!(lookup(&mut heap, &mut budget), Ok(Value::I64(0)));
+        assert_eq!(budget, 0);
+        assert_eq!(lookup(&mut heap, &mut 2), Err(Trap::OutOfFuel));
+        assert_eq!(lookup(&mut heap, &mut 3), Ok(Value::I64(0)));
+        let mut generic = 2;
+        assert_eq!(heap.map_find(map, Value::I64(0), &mut generic), Ok(Some(0)));
+        assert_eq!(generic, 0);
     }
 
     #[test]
@@ -259,9 +306,10 @@ mod tests {
         let map = heap.insert_values(ty, &data).unwrap();
         for k in (0..64).rev() {
             let key = heap.text(&format!("same{k:02}tail")).unwrap();
-            assert_eq!(heap.map_find(map, key), Ok(Some(k * 2)));
+            assert_eq!(heap.map_find(map, key, &mut 10000), Ok(Some(k * 2)));
         }
         let absent = heap.text("sameXXtail").unwrap();
-        assert_eq!(heap.map_find(map, absent), Ok(None));
+        assert_eq!(heap.map_find(map, absent, &mut 704), Err(Trap::OutOfFuel));
+        assert_eq!(heap.map_find(map, absent, &mut 705), Ok(None));
     }
 }

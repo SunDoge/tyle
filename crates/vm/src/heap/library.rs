@@ -465,13 +465,7 @@ impl Heap<'_> {
                 if matches!(kind(types, v.ty()), Some(Kind::Map(..))) =>
             {
                 let key = args[1];
-                if matches!(key.ty(), Type::Str | Type::Bytes) {
-                    charge(
-                        fuel,
-                        (src.len() / 2).saturating_mul(self.as_bytes(key)?.len()),
-                    )?;
-                }
-                let pos = self.map_find(v, key)?;
+                let pos = self.map_find(v, key, fuel)?;
                 match op {
                     ContainsKey => return Ok(Value::Bool(pos.is_some())),
                     Entry(_) => {

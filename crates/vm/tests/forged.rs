@@ -266,6 +266,11 @@ fn small_arrays_charge_for_referenced_payloads() {
     let mut slots = [Slot::default(); 8];
     let mut frames = [Frame::default()];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    if !cfg!(feature = "collections") {
+        assert_eq!(module.missing_feature().unwrap().0, "collections");
+        assert_eq!(vm.runtime.link(&module), Err(Trap::PermissionDenied));
+        return;
+    }
     let value = vm.runtime.heap.text(payload).unwrap();
 
     for count in [0, 1, 4, 5] {
@@ -281,6 +286,7 @@ fn small_arrays_charge_for_referenced_payloads() {
 }
 
 #[test]
+#[cfg(feature = "collections")]
 fn collecting_a_branch_preserves_the_shorter_snapshot() {
     use tyle_vm::Native::{Array, CollectFinish, CollectPush};
     let mut types = Registry::default();

@@ -85,10 +85,18 @@ fn no_allocations_during_calls() {
     let region = Region::new(ALLOC);
     for _ in 0..100 {
         let mut task = tasks.task("start", &[Value::I64(7)], 100);
-        assert_eq!(task.resume(1), Some(Ok(Step::TimeSliceExpired)));
-        assert_eq!(task.resume(1), Some(Ok(Step::Yielded(None))));
-        assert_eq!(task.next(), Some(Ok(Step::Yielded(Some(Value::I64(7))))));
-        assert_eq!(task.next(), Some(Ok(Step::Returned(Value::I64(7)))));
+        if cfg!(feature = "tasks") {
+            assert_eq!(task.resume(1), Some(Ok(Step::TimeSliceExpired)));
+            assert_eq!(task.resume(1), Some(Ok(Step::Yielded(None))));
+            assert_eq!(task.next(), Some(Ok(Step::Yielded(Some(Value::I64(7))))));
+            assert_eq!(task.next(), Some(Ok(Step::Returned(Value::I64(7)))));
+        } else {
+            assert_eq!(group.missing_feature().unwrap().0, "tasks");
+            assert_eq!(
+                task.resume(1).unwrap().unwrap_err().trap,
+                Trap::PermissionDenied
+            );
+        }
         assert_eq!(
             vm.call("narrow", &[Value::U8(1), Value::U8(2)], 3),
             Ok(Value::F32(3.0))

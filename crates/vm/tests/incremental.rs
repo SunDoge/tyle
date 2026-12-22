@@ -385,3 +385,29 @@ fn a_large_retained_set_cannot_force_a_maximal_sweep_on_every_small_burst() {
     rt.collect(&[]);
     assert_eq!(rt.heap.live(), 0);
 }
+
+#[test]
+fn idle_step_respects_budget_roots_and_never_forces_full_gc() {
+    let mut rt = Runtime::default();
+    assert_eq!(rt.gc_step(&[], 1), GcStep::Idle);
+    let root = rt.heap.text("keep").unwrap();
+    for _ in 0..19 {
+        rt.heap.text("temp").unwrap();
+    }
+    assert_eq!(rt.gc_step(&[root], 0), GcStep::Idle);
+    assert_eq!(rt.gc_step(&[root], 5), GcStep::Swept { reclaimed: 4 });
+    assert_eq!(rt.heap.as_str(root).unwrap(), "keep");
+    assert_eq!(rt.gc_step(&[root], 1), GcStep::Swept { reclaimed: 1 });
+    rt.heap.disable_incremental_gc();
+    assert_eq!(rt.gc_step(&[root], 8), GcStep::Disabled);
+    assert_eq!(rt.heap.collections(), 2);
+
+    let mut rt = Runtime::new(Limits {
+        objects: 16,
+        ..Limits::default()
+    });
+    let root = rt.heap.text("keep").unwrap();
+    assert_eq!(rt.gc_step(&[root], 8), GcStep::FullRequired);
+    assert_eq!(rt.heap.collections(), 0);
+    assert_eq!(rt.heap.as_str(root).unwrap(), "keep");
+}

@@ -1175,14 +1175,14 @@ impl<'a> Heap<'a> {
     pub(crate) fn revision(&self) -> (u32, usize) {
         (self.owner.id(), self.collections)
     }
-    pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>, scheduled: bool) {
+    // A limited sweep requires the caller to have checked can_step().
+    pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>, window: Option<usize>) {
         let started = self.profile.as_ref().map(|_| Instant::now());
         self.collections = self.collections.saturating_add(1);
         self.empty_values.fill(None);
         self.literals.fill(None);
-        let partial = scheduled && self.can_step();
-        if partial {
-            self.step(roots);
+        if let Some(cap) = window {
+            self.step(roots, cap);
         } else {
             self.collect_inner(roots);
             if let Some(gc) = &mut self.incremental {
@@ -1193,7 +1193,7 @@ impl<'a> Heap<'a> {
         if let (Some(started), Some(profile)) = (started, &mut self.profile) {
             profile.collections += 1;
             let elapsed = started.elapsed();
-            profile.full_collections += u64::from(!partial);
+            profile.full_collections += u64::from(window.is_none());
             profile.collection_time += elapsed;
             profile.max_collection_time = profile.max_collection_time.max(elapsed);
         }

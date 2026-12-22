@@ -76,3 +76,32 @@ fn output_is_typed_impure_and_shadowable() {
         .unwrap();
     assert_eq!(script.call::<i64>("f", ()).unwrap(), 42);
 }
+
+#[test]
+fn output_flush_boundaries_are_host_controlled() {
+    use tyle::vm::OutputFlush;
+    #[derive(Default)]
+    struct Sink(usize);
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0 += 1;
+            Ok(())
+        }
+    }
+    for (policy, expected) in [
+        (OutputFlush::Always, 3),
+        (OutputFlush::OnNewline, 2),
+        (OutputFlush::Manual, 0),
+    ] {
+        let sink = Arc::new(Mutex::new(Sink::default()));
+        let mut script = Host::new()
+            .output_with_flush(OutputStream::Stdout, sink.clone(), policy)
+            .load(r#"pub fn run(){print("a");print("b\n");println("c");}"#)
+            .unwrap();
+        script.call::<()>("run", ()).unwrap();
+        assert_eq!(sink.lock().unwrap().0, expected);
+    }
+}

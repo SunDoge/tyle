@@ -10,6 +10,24 @@ use std::{
 /// sessions. The lock covers the complete call and any trailing newline.
 pub type OutputWriter = Arc<Mutex<dyn Write + Send>>;
 
+/// Host policy for synchronous output. Manual flushing requires the host
+/// to retain the writer and handle errors at its own flush boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFlush {
+    Always,
+    OnNewline,
+    Manual,
+}
+
+/// Outcome of one host-scheduled incremental sweep between invocations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GcStep {
+    Idle,
+    Disabled,
+    FullRequired,
+    Swept { reclaimed: usize },
+}
+
 fn container(types: &Registry, t: Type) -> Option<&Kind> {
     Some(&types.descriptor(t)?.kind)
 }
@@ -57,6 +75,7 @@ enum ImportHandler {
     Output {
         writer: OutputWriter,
         newline: bool,
+        flush: OutputFlush,
     },
     Batch(u32),
 }
@@ -145,6 +164,25 @@ impl<'a> Runtime<'a> {
         self.collect_with_roots(roots.iter().copied(), true);
         true
     }
+    /// Run one bounded sweep between calls, even below the automatic
+    /// threshold. Never falls back to a full trace. Supply all transient
+    /// host roots. The cell cap does not bound root scanning or wall time.
+    pub fn gc_step(&mut self, roots: &[Value], cells: usize) -> GcStep {
+        let before = self.heap.live();
+        if cells == 0 || before == 0 {
+            return GcStep::Idle;
+        }
+        if !self.heap.incremental_enabled() {
+            return GcStep::Disabled;
+        }
+        if !self.heap.can_step() {
+            return GcStep::FullRequired;
+        }
+        self.collect_with_limit(roots.iter().copied(), Some(cells));
+        GcStep::Swept {
+            reclaimed: before - self.heap.live(),
+        }
+    }
     pub(crate) fn collect_stack(
         &mut self,
         stack: StackRoots<'_>,
@@ -195,6 +233,12 @@ impl<'a> Runtime<'a> {
         self.collect_with_roots(roots, false)
     }
     fn collect_with_roots(&mut self, roots: impl Iterator<Item = Value>, scheduled: bool) {
+        self.collect_with_limit(
+            roots,
+            (scheduled && self.heap.can_step()).then_some(usize::MAX),
+        );
+    }
+    fn collect_with_limit(&mut self, roots: impl Iterator<Item = Value>, window: Option<usize>) {
         self.heap.collect(
             roots
                 .chain(self.providers.values().flatten().copied())
@@ -203,7 +247,7 @@ impl<'a> Runtime<'a> {
                         .iter()
                         .flat_map(|batch| batch.values.iter().copied()),
                 ),
-            scheduled,
+            window,
         )
     }
     // Handles must also invalidate when an embedder replaces the entire
@@ -285,6 +329,16 @@ impl<'a> Runtime<'a> {
     /// Grant only the chosen output stream. No grant is needed when the
     /// module doesn't even mention void. Host IO failures trap synchronously.
     pub fn grant_output(&mut self, types: &Registry, stream: OutputStream, writer: OutputWriter) {
+        self.grant_output_with_flush(types, stream, writer, OutputFlush::Always);
+    }
+
+    pub fn grant_output_with_flush(
+        &mut self,
+        types: &Registry,
+        stream: OutputStream,
+        writer: OutputWriter,
+        flush: OutputFlush,
+    ) {
         let Some(unit) = types.lookup("void") else {
             return;
         };
@@ -297,6 +351,7 @@ impl<'a> Runtime<'a> {
                 ImportHandler::Output {
                     writer: writer.clone(),
                     newline: f.newline,
+                    flush,
                 },
             );
         }
@@ -482,6 +537,12 @@ impl<'a> Runtime<'a> {
         self.check_links(module).map_err(|e| e.trap)
     }
     pub fn check_links(&self, module: &VerifiedModule) -> Result<(), Failure> {
+        if let Some((_, span)) = module.missing_feature() {
+            return Err(Failure {
+                trap: Trap::PermissionDenied,
+                span,
+            });
+        }
         self.check_registry(module.registry())
             .map_err(|trap| Failure {
                 trap,
@@ -711,6 +772,9 @@ impl<'a> Runtime<'a> {
     ) -> Result<Value, Trap> {
         use Native::*;
         self.check_registry(types)?;
+        if crate::verify::missing_native(n, types, args.first().map(|v| v.ty())).is_some() {
+            return Err(Trap::PermissionDenied);
+        }
         self.authorize(n)?;
         let mut cost = match n {
             Literal(_, b) => b.len() as u64,
@@ -741,26 +805,28 @@ impl<'a> Runtime<'a> {
                 cost = cost.checked_add(1).ok_or(Trap::OutOfFuel)?;
                 continue;
             }
-            // Immutable pools store their lengths and support direct indexing.
+            // Direct reads never copy the container. Map probes and
+            // index construction are charged inside the shared lookup.
             if index == 0
-                && (matches!(n, Length | KeyAt | ValueAt | Utf8 | ScalarAt { .. })
-                    || matches!(n, Get) && !matches!(container(types, a.ty()), Some(Kind::Map(..))))
+                && matches!(
+                    n,
+                    Length
+                        | KeyAt
+                        | ValueAt
+                        | Utf8
+                        | ScalarAt { .. }
+                        | Get
+                        | Library(
+                            crate::Library::End(..)
+                                | crate::Library::ContainsKey
+                                | crate::Library::Entry(_)
+                        )
+                )
             {
                 continue;
             }
             cost = cost
                 .checked_add(argument_cost(&self.heap, a)?)
-                .ok_or(Trap::OutOfFuel)?;
-        }
-        if matches!(n, Get | Put)
-            && args.len() >= 2
-            && matches!(args[1].ty(), Type::Str | Type::Bytes)
-            && matches!(container(types, args[0].ty()), Some(Kind::Map(..)))
-        {
-            let comparisons = self.heap.values(args[0])?.len() / 2;
-            let bytes = self.heap.as_bytes(args[1])?.len();
-            cost = cost
-                .checked_add(comparisons.checked_mul(bytes).ok_or(Trap::OutOfFuel)? as u64)
                 .ok_or(Trap::OutOfFuel)?;
         }
         if let (CollectFinish, [chain]) = (n, args) {
@@ -785,6 +851,8 @@ impl<'a> Runtime<'a> {
         }
         .ok_or(Trap::SignatureMismatch)?;
         let h = &mut self.heap;
+        // Keep constant feature guards at the dispatch sites too, so
+        // disabled implementations can be eliminated by the linker.
         let value = match n {
             Defer(name, ..) => {
                 let (stack, frame) = scope.ok_or(Trap::InvalidHandle)?;
@@ -814,7 +882,12 @@ impl<'a> Runtime<'a> {
                 }
                 Value::Bool(true)
             }
-            Library(op) => h.library(types, *op, args, out, fuel)?,
+            Library(op) => {
+                if !cfg!(feature = "stdlib") {
+                    return Err(Trap::PermissionDenied);
+                }
+                h.library(types, *op, args, out, fuel)?
+            }
             Narrow(t) => {
                 if args[0] != Value::Type(*t) {
                     return Err(Trap::SignatureMismatch);
@@ -860,6 +933,12 @@ impl<'a> Runtime<'a> {
                 View::Values(v) => v.len(),
                 _ => return Err(Trap::InvalidHandle),
             } as i64),
+            CellPush | CellInsertUnique | CellRemoveValue | Push | CollectPush | CollectFinish
+            | Put | Keys(_) | KeyAt | ValueAt
+                if !cfg!(feature = "collections") =>
+            {
+                return Err(Trap::PermissionDenied);
+            }
             CellNew(_) | Array(_) | Map(_) => h.insert_values(out, args)?,
             CellGet => h.read_cell(args[0], fuel)?,
             CellPush | CellInsertUnique | CellRemoveValue => {
@@ -873,7 +952,7 @@ impl<'a> Runtime<'a> {
             CollectPush => h.collect_push(out, args[0], args[1])?,
             CollectFinish => h.collect_finish(out, args[0])?,
             Put => {
-                let replace = h.map_find(args[0], args[1])?;
+                let replace = h.map_find(args[0], args[1], fuel)?;
                 h.update(out, args[0], &args[1..], replace)?
             }
             Keys(_) => h.keys(out, args[0])?,
@@ -891,7 +970,10 @@ impl<'a> Runtime<'a> {
             }
             Get => {
                 if matches!(container(types, args[0].ty()), Some(Kind::Map(..))) {
-                    let i = h.map_find(args[0], args[1])?.ok_or(Trap::Bounds)?;
+                    if !cfg!(feature = "collections") {
+                        return Err(Trap::PermissionDenied);
+                    }
+                    let i = h.map_find(args[0], args[1], fuel)?.ok_or(Trap::Bounds)?;
                     h.values(args[0])?[i + 1]
                 } else {
                     let Value::I64(i) = args[1] else {
@@ -906,12 +988,18 @@ impl<'a> Runtime<'a> {
                 }
             }
             Methods => {
+                if !cfg!(feature = "reflection") {
+                    return Err(Trap::PermissionDenied);
+                }
                 let Value::Type(t) = args[0] else {
                     return Err(Trap::SignatureMismatch);
                 };
                 h.reflect_methods(types, t)?
             }
             Name | Fields | Variants => {
+                if !cfg!(feature = "reflection") {
+                    return Err(Trap::PermissionDenied);
+                }
                 let Value::Type(t) = args[0] else {
                     return Err(Trap::SignatureMismatch);
                 };
@@ -921,6 +1009,9 @@ impl<'a> Runtime<'a> {
                     let desc = types.descriptor(t).ok_or(Trap::SignatureMismatch)?;
                     h.reflect(desc, types, matches!(n, Variants))?
                 }
+            }
+            Encode(_) | Decode(..) if !cfg!(feature = "json") => {
+                return Err(Trap::PermissionDenied);
             }
             Encode(_) => match h.encode_json(types, args[0], fuel) {
                 Ok(v) => self.pack(types, out, 0, &[v])?,
@@ -963,7 +1054,11 @@ impl<'a> Runtime<'a> {
                 let owner = h.identity();
                 let handler = &mut self.grants[self.imports[name]].handler;
                 let v = match handler {
-                    ImportHandler::Output { writer, newline } => {
+                    ImportHandler::Output {
+                        writer,
+                        newline,
+                        flush,
+                    } => {
                         let unit = h.pack(types, out, 0, &[])?;
                         let text = h.as_str(args[0])?;
                         let mut sink = writer.lock().map_err(|_| Trap::HostError)?;
@@ -972,7 +1067,12 @@ impl<'a> Runtime<'a> {
                         if *newline {
                             sink.write_all(b"\n").map_err(|_| Trap::HostError)?;
                         }
-                        sink.flush().map_err(|_| Trap::HostError)?;
+                        if *flush == OutputFlush::Always
+                            || (*flush == OutputFlush::OnNewline
+                                && (*newline || text.contains('\n')))
+                        {
+                            sink.flush().map_err(|_| Trap::HostError)?;
+                        }
                         unit
                     }
                     ImportHandler::Batch(tag) => {
@@ -1039,15 +1139,6 @@ fn wide_signature(n: &Native, types: &Registry, args: &[Value]) -> Option<Type> 
     large.extend(args.iter().map(|v| v.ty()));
     n.signature(types, &large)
 }
-pub(crate) fn find(h: &Heap, values: &[Value], k: Value) -> Result<Option<usize>, Trap> {
-    for i in (0..values.len()).step_by(2) {
-        if h.equal(values[i], k)? {
-            return Ok(Some(i));
-        }
-    }
-    Ok(None)
-}
-
 // Inspect at most four bytes, even for a forged offset in verified IR.
 // Forward cursors point to a scalar start, reverse cursors just past its end.
 pub(crate) fn scalar_at(bytes: &[u8], offset: usize, reverse: bool) -> Result<char, Trap> {

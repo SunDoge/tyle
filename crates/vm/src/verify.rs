@@ -9,7 +9,43 @@ pub fn verify_with(
     tyle_ir::verify_with(types, functions).map(VerifiedModule::from_ir)
 }
 
+// Keep verification independent of the selected runtime. Even an
+// unreachable use of a disabled operation prevents linking this module.
+pub(crate) fn missing_native(
+    n: &Native,
+    types: &Registry,
+    receiver: Option<Type>,
+) -> Option<&'static str> {
+    use Native::*;
+    match n {
+        Encode(_) | Decode(..) if !cfg!(feature = "json") => Some("json"),
+        Fields | Methods | Variants | Name if !cfg!(feature = "reflection") => Some("reflection"),
+        Library(_) if !cfg!(feature = "stdlib") => Some("stdlib"),
+        Suspend(..) | Start(..) | Wait(_) | Cancel if !cfg!(feature = "tasks") => Some("tasks"),
+        Get | Length
+            if !cfg!(feature = "collections")
+                && receiver
+                    .and_then(|t| types.descriptor(t))
+                    .is_some_and(|d| matches!(d.kind, Kind::Array(_) | Kind::Map(..))) =>
+        {
+            Some("collections")
+        }
+        Array(_) | Map(_) | Push | Put | Keys(_) | KeyAt | ValueAt | CellPush | CellRemoveValue
+        | CellInsertUnique | CollectPush | CollectFinish
+            if !cfg!(feature = "collections") =>
+        {
+            Some("collections")
+        }
+        _ => None,
+    }
+}
+
 impl VerifiedModule {
+    /// First Cargo feature needed to link this module, with its source location.
+    pub fn missing_feature(&self) -> Option<(&'static str, Span)> {
+        self.unsupported
+    }
+
     /// Load trusted bytecode from the same build and reverify before execution.
     #[cfg(feature = "bytecode")]
     pub fn from_bytecode(bytes: &[u8]) -> Result<Self, ir::ImageError> {
@@ -24,8 +60,23 @@ impl VerifiedModule {
         let functions = ir.functions();
         let types = ir.registry();
         let mut imports = vec![];
+        let mut unsupported = None;
         for (id, f) in functions.iter().enumerate() {
             for (pc, i) in f.code.iter().enumerate() {
+                if unsupported.is_none() {
+                    let missing = match &i.op {
+                        Op::Select(..) | Op::Spawn(..) | Op::Yield(_)
+                            if !cfg!(feature = "tasks") =>
+                        {
+                            Some("tasks")
+                        }
+                        Op::Native(_, n, args) => {
+                            missing_native(n, types, args.first().map(|&r| f.regs[r]))
+                        }
+                        _ => None,
+                    };
+                    unsupported = missing.map(|feature| (feature, i.span));
+                }
                 if matches!(
                     i.op,
                     Op::Select(..)
@@ -58,6 +109,7 @@ impl VerifiedModule {
             ir,
             layouts: layouts.into(),
             imports: imports.into(),
+            unsupported,
             streams: streams.into(),
         }
     }

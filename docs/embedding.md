@@ -155,3 +155,40 @@ cargo test --locked -p tyle-compiler --test host_allocator --test allocator_edge
 构建工具开启 `tyle` 的默认特性和 `bytecode`，用 `Module::compile(source)?.to_bytecode()?` 生成制品。运行端可设置 `default-features = false, features = ["bytecode"]`，调用 `tyle::Module::from_bytecode(bytes)?` 后用 `Vm::new` 执行。关闭默认特性会移除源码编译和高层 `Host` 接口。启用 `signals` 或 `jit` 会重新引入编译器。
 
 只加载同一构建生成的可信制品。格式未稳定，头部版本不保证跨构建兼容。加载器限制输入为 16 MiB，重新分配类型身份、验证逻辑指令并生成 VM 布局。解码先于验证，临时分配不受 VM 堆预算约束。宿主仍需单独授权导入，运行时对象和权限不会随制品保存。
+
+## 选择 VM 体积和执行能力
+
+直接嵌入 `tyle-vm` 时，可以关闭默认特性，按需启用下表中的能力。Cargo 会合并依赖图中的特性，`tyle-compiler` 和高层 `tyle` 默认依赖完整 VM。需要裁剪时可把源码编译放在单独的构建工具中，并用 `cargo tree -e features -i tyle-vm` 检查最终依赖。
+
+| 特性 | 启用的脚本能力 |
+|---|---|
+| `collections` | Vec 和 Map 的构建、访问与更新，Cell 的集合操作 |
+| `stdlib` | Library 指令，包括数学、位运算、格式化、字符串和集合方法，自动启用 collections |
+| `json` | JSON 编解码，自动启用 collections |
+| `reflection` | 运行时查询名称、字段、变体和方法，自动启用 collections |
+| `tasks` | spawn、yield、挂起导入和 select |
+| `loop-specialization` | 对可识别的循环和递推序列使用快速路径，关闭后仍可运行普通循环 |
+
+以上特性默认全部启用。`compact-bytecode` 和 `bytecode` 仍需单独开启。IR 验证始终完整执行。链接前可用 `module.missing_feature()` 获取第一处所缺特性和源码区间。模块即使只在不可达函数中使用了被裁剪的操作，链接和执行也会返回 `PermissionDenied`。特性控制脚本操作，低层 Rust 宿主仍可操作堆数据。
+
+```sh
+cargo build --locked -p tyle-vm --release --no-default-features --features loop-specialization --example minimal
+cargo build --locked -p tyle-vm --profile small --no-default-features --example minimal
+python3 scripts/vm-metrics.py
+```
+
+仓库的 `small` 配置启用体积优化、完整 LTO、单代码生成单元和 panic abort。外部宿主需要在自己的 workspace 根配置 profile。依赖 panic 展开的宿主应保留原有 panic 策略。
+
+## 帧间回收和输出
+
+在两次调用之间，可以使用 `isolate.gc_step(64)`，低层接口是 `runtime.gc_step(&roots, 64)`。低层宿主必须传入所有仍需使用的临时根，持久根、Provider 和批处理队列由 VM 保护。
+
+- `Swept { reclaimed }` 返回这次释放的对象数。扫描上限是传入值、堆的窗口配置和自适应窗口三者的最小值。
+- `FullRequired` 表示当前增量策略要求完整回收。宿主可以选择合适的时机调用 `isolate.collect()` 或 `runtime.collect(&roots)`。
+- `Idle` 表示零预算或空堆，`Disabled` 表示增量回收已关闭。
+
+主动小步回收不会升级为全量回收。窗口上限不限制根枚举、析构或经过的时间。脚本执行中的自动 GC 仍然可能触发全量回收，并单独计入 fuel。
+
+宿主调用的链接检查在同一个 VM 内复用。改动授权、替换 Runtime 或启用输入记录会使缓存失效。回调结果、实参和返回值检查仍按次执行。
+
+`Host::output_with_flush` 和 `Runtime::grant_output_with_flush` 支持 `OutputFlush::Always`（默认）、`OnNewline` 和 `Manual`。按换行刷新也识别传入文本中的换行。手工模式需由宿主保留 writer 并自行处理 flush 错误。写入仍然同步，慢设备可能阻塞调用线程。

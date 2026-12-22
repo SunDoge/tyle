@@ -359,7 +359,7 @@ impl<'mem> Task<'_, '_, 'mem> {
             .map(|_| std::time::Instant::now());
         // Grants cannot change while the task borrows the VM.
         let links = if self.used.paused.is_none() {
-            self.vm.runtime.check_links(self.vm.module)
+            self.vm.ensure_linked()
         } else {
             Ok(())
         };
@@ -422,6 +422,7 @@ pub struct Vm<'a, 'mem> {
     task_limit: usize,
     select_cursors: std::collections::BTreeMap<(usize, usize), usize>,
     auto_gc: bool,
+    linked_epoch: usize,
     forward: Option<forward::Forward<'a>>,
     snapshot: Option<ProviderSnapshot<'a>>,
     slots: &'a mut [Slot],
@@ -447,6 +448,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
             task_limit: 8,
             select_cursors: Default::default(),
             auto_gc: true,
+            linked_epoch: 0,
             forward: None,
             snapshot: None,
             trace: &mut [],
@@ -533,6 +535,18 @@ impl<'a, 'mem> Vm<'a, 'mem> {
     }
 
     #[inline]
+    fn ensure_linked(&mut self) -> Result<(), Failure> {
+        // The module is immutable for the VM lifetime. Grant mutations and
+        // runtime replacement change the process-unique epoch. Zero never hits.
+        let epoch = self.runtime.epoch();
+        if epoch == 0 || self.linked_epoch != epoch {
+            self.runtime.check_links(self.module)?;
+            self.linked_epoch = epoch;
+        }
+        Ok(())
+    }
+
+    #[inline]
     fn call_named(&mut self, name: &str, args: &[Value], fuel: u64) -> Result<Value, Failure> {
         self.clear_trace();
         if self.trace.is_empty()
@@ -546,7 +560,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
         {
             return Ok(v);
         }
-        self.runtime.check_links(self.module)?;
+        self.ensure_linked()?;
         // An immutable scalar returned directly needs no frame writes. Keep
         // workspace, capability and budget failures on the normal path.
         if fuel >= 2
@@ -637,7 +651,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
     pub fn call_index(&mut self, id: usize, args: &[Value], fuel: u64) -> Result<Value, Failure> {
         self.profile_call(|vm| {
             vm.clear_trace();
-            vm.runtime.check_links(vm.module)?;
+            vm.ensure_linked()?;
             vm.run(Entry::Index(id), args, fuel)
         })
     }
@@ -774,7 +788,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     *budget -= n;
                 };
                 let mut word = stream.word(pc);
-                if let Word(Reduce | Recurrence, k, ..) = word {
+                if cfg!(feature = "loop-specialization")
+                    && let Word(Reduce | Recurrence, k, ..) = word
+                {
                     let available = fuel.min(*budget);
                     let mut left = available;
                     let frame = &mut slots[base..base + layout.size];
@@ -1234,6 +1250,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         }
                     }
                     MapGetI64 => {
+                        if !cfg!(feature = "collections") {
+                            return Err(fail(PermissionDenied));
+                        }
                         let v = self
                             .runtime
                             .heap
@@ -1414,6 +1433,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         self.runtime.heap.validate(types, value).map_err(fail)?;
                         store_value(&self.runtime.heap, types, slots, d, value).map_err(fail)?;
                     }
+                    Select | Spawn | Yield if !cfg!(feature = "tasks") => {
+                        return Err(fail(PermissionDenied));
+                    }
                     Select => {
                         let Op::Select(ref cases, fallback) = *source_map.payload(f, here) else {
                             unreachable!()
@@ -1464,13 +1486,17 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             for (v, &s) in args.iter_mut().zip(regs) {
                                 *v = load_value(&mut self.runtime, types, slots, at(s), f.regs[s])?;
                             }
-                            if let crate::Native::Cancel = n {
+                            if cfg!(feature = "tasks")
+                                && let crate::Native::Cancel = n
+                            {
                                 used.group
                                     .handles
                                     .retain(|h| h.top != top || h.reg != regs[0]);
                                 return Ok(Ok(Value::Bool(false)));
                             }
-                            if let crate::Native::Start(name, _, ty) = n {
+                            if cfg!(feature = "tasks")
+                                && let crate::Native::Start(name, _, ty) = n
+                            {
                                 if !used.observe {
                                     return Err(WouldBlock);
                                 }
@@ -1493,7 +1519,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                 });
                                 return Ok(Ok(Value::Bool(true)));
                             }
-                            if let crate::Native::Suspend(name, ..) = n {
+                            if cfg!(feature = "tasks")
+                                && let crate::Native::Suspend(name, ..) = n
+                            {
                                 if !used.observe {
                                     return Err(WouldBlock);
                                 }

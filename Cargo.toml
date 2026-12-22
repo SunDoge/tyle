@@ -20,3 +20,12 @@ tyle-compiler = { path = "crates/compiler", version = "=0.3.0" }
 tyle-macros = { path = "crates/macros", version = "=0.3.0" }
 tyle-wasm = { path = "crates/wasm", version = "=0.3.0" }
 tyle-jit = { path = "crates/jit", version = "=0.3.0" }
+
+# Opt-in profile for small standalone hosts. Embedders set profiles at
+# their own workspace root and select the panic policy themselves.
+[profile.small]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

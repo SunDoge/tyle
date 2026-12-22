@@ -19,5 +19,16 @@ stack-allocator = "0.3.0"
 stats_alloc = "0.1.10"
 
 [features]
+default = ["stdlib", "json", "reflection", "tasks", "loop-specialization"]
+stdlib = ["collections"]
+collections = []
+json = ["collections"]
+reflection = ["collections"]
+tasks = []
+loop-specialization = []
 compact-bytecode = []
 bytecode = ["tyle-ir/bytecode"]
+
+[[example]]
+name = "runtime_metrics"
+required-features = ["collections"]

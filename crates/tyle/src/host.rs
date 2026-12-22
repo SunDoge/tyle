@@ -198,11 +198,19 @@ impl Host {
     }
     /// Install an existing shared sink, for example an Arc<Mutex<Vec<u8>>>.
     pub fn output(self, stream: vm::OutputStream, writer: vm::OutputWriter) -> Self {
+        self.output_with_flush(stream, writer, vm::OutputFlush::Always)
+    }
+    pub fn output_with_flush(
+        self,
+        stream: vm::OutputStream,
+        writer: vm::OutputWriter,
+        flush: vm::OutputFlush,
+    ) -> Self {
         self.export(Binding::new(
             String::new(),
             |_| {},
             move |module, runtime| {
-                runtime.grant_output(module.registry(), stream, writer.clone());
+                runtime.grant_output_with_flush(module.registry(), stream, writer.clone(), flush);
                 Ok(())
             },
         ))
@@ -569,6 +577,14 @@ pub struct Isolate<'a> {
 /// An isolate with the host bindings selected by Workspace::session.
 pub use Isolate as Session;
 impl Isolate<'_> {
+    /// Offer idle time between calls without triggering a full collection.
+    pub fn gc_step(&mut self, cells: usize) -> vm::GcStep {
+        self.vm.runtime.gc_step(&[], cells)
+    }
+    /// Trace and compact at a host-selected safe point between calls.
+    pub fn collect(&mut self) {
+        self.vm.runtime.collect(&[]);
+    }
     pub fn set_profiling(&mut self, enabled: bool) {
         self.vm.set_profiling(enabled);
     }
