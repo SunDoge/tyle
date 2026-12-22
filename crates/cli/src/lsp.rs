@@ -554,9 +554,6 @@ fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
     Ok(server.shutdown)
 }
 pub fn command() -> ExitCode {
-    if std::env::args_os().len() != 2 {
-        return ExitCode::from(3);
-    }
     match serve(io::stdin().lock(), io::stdout().lock()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

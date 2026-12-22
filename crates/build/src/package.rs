@@ -514,70 +514,38 @@ pub fn vendor(root: &Path) -> Result<()> {
     cache::vendor(&Packages::open(root)?)
 }
 
-pub fn manage(args: &[String]) -> Result<()> {
-    let root = Path::new(".");
-    if args == ["cache", "dir"] {
-        println!("{}", cache_dir()?.display());
-        return Ok(());
+pub fn init(root: &Path, module: &str) -> Result<()> {
+    if !name(module) {
+        return Err("invalid module name".into());
     }
-    if args == ["vendor"] {
-        return vendor(root);
-    }
+    fs::File::create_new(root.join("tyle.toml"))
+        .and_then(|mut f| writeln!(f, "[package]\nname = \"{module}\""))
+        .map_err(|e| e.to_string())
+}
+
+/// Add one validated source and resolve the updated dependency graph.
+pub fn add(root: &Path, alias: &str, dep: Source) -> Result<()> {
+    resolve_manifest(root, Some((alias, dep)))
+}
+
+pub fn fetch(root: &Path) -> Result<()> {
+    resolve_manifest(root, None)
+}
+
+fn resolve_manifest(root: &Path, addition: Option<(&str, Source)>) -> Result<()> {
     let file = root.join("tyle.toml");
-    if let [cmd, module] = args
-        && cmd == "init"
-    {
-        if !name(module) {
-            return Err("invalid module name".into());
-        }
-        return fs::File::create_new(file)
-            .and_then(|mut f| writeln!(f, "[package]\nname = \"{module}\""))
-            .map_err(|e| e.to_string());
-    }
     let mut src = text(&file)?;
-    let manifest = parse(&src, true)?;
-    let adding = args[0] == "add";
-    if adding {
-        let alias = args.get(1).ok_or("missing dependency alias")?;
+    let adding = addition.is_some();
+    if let Some((alias, dep)) = addition {
+        let manifest = parse(&src, true)?;
         if !ident(alias) || alias == "local" || manifest.dependencies.contains_key(alias) {
             return Err("invalid or duplicate dependency".into());
         }
-        let mut opts = BTreeMap::new();
-        for pair in args[2..].chunks(2) {
-            if pair.len() != 2
-                || !matches!(
-                    pair[0].as_str(),
-                    "--path" | "--git" | "--tag" | "--rev" | "--package"
-                )
-                || opts.insert(pair[0].as_str(), pair[1].clone()).is_some()
-            {
-                return Err(
-                    "expected --path DIR or --git URL (--tag TAG | --rev SHA) [--package PATH]"
-                        .into(),
-                );
-            }
-        }
-        let package = opts.remove("--package");
-        let dep = if let Some(path) = opts.remove("--path") {
-            if !opts.is_empty() {
-                return Err("--path cannot be combined with Git options".into());
-            }
-            Source::Path { path, package }
-        } else {
-            Source::Git(Dependency {
-                git: opts.remove("--git").ok_or("missing --git or --path")?,
-                tag: opts.remove("--tag"),
-                rev: opts.remove("--rev"),
-                package,
-            })
-        };
         dep.validate(true)?;
         src.push_str(&format!(
             "\n[dependencies.{alias}]\n{}",
             toml::to_string(&dep).map_err(|e| e.to_string())?
         ));
-    } else if args != ["fetch"] {
-        return Err("invalid project arguments".into());
     }
     let graph = Packages::build(root, parse(&src, true)?, true)?;
     let lock = toml::to_string(&Lock {

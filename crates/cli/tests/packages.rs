@@ -517,3 +517,101 @@ fn cache_location_is_configurable_and_read_only() {
     assert!(!d.0.join("tyle").exists());
     run_cached(&d.0, Path::new("relative"), &["cache", "dir"], 1);
 }
+
+#[test]
+fn tree_shaking_drops_unused_packages_and_preserves_file_aliases() {
+    let d = temp("shake-project");
+    let root = &d.0;
+    run(root, &["init", "example.org/shake"], 0);
+    for (name, n) in [("one", 40), ("two", 2), ("debug", 100)] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(
+            root.join(name).join("helpers.tyl"),
+            format!("pub fn value()->i64{{{n}}} pub fn unused()->i64{{-1}}"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("main.tyl"),
+        r#"import "local/one" as ui;
+        import "local/debug" as dev;
+        pub fn diagnostics()->i64{dev::value()}
+        fn main()->i64{ui::value()+second()}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("second.tyl"),
+        r#"import "local/two" as ui;fn second()->i64{ui::value()}"#,
+    )
+    .unwrap();
+    run(
+        root,
+        &["bundle", ".", "--tree-shake", "-o", "default.tylb"],
+        0,
+    );
+    assert!(
+        fs::read_to_string(root.join("default.tylb"))
+            .unwrap()
+            .contains("diagnostics")
+    );
+    run(
+        root,
+        &["bundle", ".", "--entry", "main", "-o", "app.tylb"],
+        0,
+    );
+    let archive = fs::read_to_string(root.join("app.tylb")).unwrap();
+    for removed in ["unused", "diagnostics", "debug"] {
+        assert!(!archive.contains(removed), "{archive}");
+    }
+    assert_eq!(run(root, &["run", "app.tylb"], 0).stdout, b"42\n");
+    run(
+        root,
+        &["bundle", ".", "--entry", "absent", "-o", "app.tylb"],
+        1,
+    );
+    assert_eq!(fs::read_to_string(root.join("app.tylb")).unwrap(), archive);
+}
+
+#[test]
+fn usage_commands_reject_duplicate_scalars_and_accept_multiple_entries() {
+    let d = temp("usage");
+    let dir = &d.0;
+    fs::write(
+        dir.join("app.tyl"),
+        include_bytes!("../../../examples/inspect.tyl"),
+    )
+    .unwrap();
+    let help = run(dir, &["bundle", "--help"], 0);
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("--tree-shake")
+    );
+    for args in [
+        &["check", "--json", "--json", "app.tyl"][..],
+        &["run", "--fuel", "1", "--fuel", "2", "app.tyl"],
+        &["bundle", "app.tyl", "-o", "a.tylb", "--output", "b.tylb"],
+    ] {
+        assert!(run(dir, args, 3).stderr.starts_with(b"E400"));
+    }
+    run(
+        dir,
+        &[
+            "bundle",
+            "app.tyl",
+            "--entry",
+            "main",
+            "--entry",
+            "debug_upload",
+            "--output",
+            "both.tylb",
+        ],
+        0,
+    );
+    let archive = fs::read_to_string(dir.join("both.tylb")).unwrap();
+    assert!(
+        archive.contains("debug_upload")
+            && archive.contains("upload")
+            && !archive.contains("unused")
+    );
+}

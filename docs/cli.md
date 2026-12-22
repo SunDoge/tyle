@@ -18,6 +18,8 @@
 
 开发版的 `tyle cache dir` 显示[用户级模块缓存](../MODULES.md#用户级模块缓存)目录。运行 `tyle fetch` 后可用 `tyle vendor` 将锁定的 Git 依赖放入项目，便于离线构建。
 
+开发版 CLI 使用 `usage-rs` 声明子命令和参数。运行 `tyle --help` 查看可用命令，运行 `tyle bundle --help` 查看[按入口裁剪源码](../MODULES.md#按入口裁剪源码)选项。单值选项重复会报 E400，`--entry` 等列表选项可以重复。
+
 ## 示例与预期结果
 
 ```sh

@@ -54,3 +54,15 @@ let result = script.call::<i64>("main", (), 1000)?;
 ```
 
 也可在 build.rs 中用 `analyze(&ir, &["main"])?.bindings(&rules)?` 生成同一份代码。裁剪会重排函数编号并移除失效的公开入口，请从新模块重新获取回调。VM 会检查全部保留的导入和签名。扫描只减少需注册的函数，最终二进制大小取决于 Rust 侧的依赖、条件编译和链接结果。
+
+## 裁剪源码包
+
+```sh
+tyle bundle examples/inspect.tyl --tree-shake -o app.tylb
+tyle inspect app.tylb --json --rules examples/inspect.json
+tyle inspect app.tylb --rules examples/inspect.json --bindings > bindings.rs
+```
+
+示例中的 `debug_upload`、`upload` 和 `unused` 会从源码中删除，重新加载只需要 image 和 translate。传入 `--entry main --entry debug_upload` 则会保留 upload，生成 Rust 绑定时也必须给它提供规则。
+
+源码裁剪会保留编译时需要的函数和类型定义，可能比 IR 裁剪多留代码。宿主要对重新编译得到的 IR 做精确的按入口链接时，可以继续调用 `inspect::prune`。

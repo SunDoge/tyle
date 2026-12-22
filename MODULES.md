@@ -186,6 +186,20 @@ let script = tyle::Host::new().link(module)?;
 
 最后一行适用于无需额外授权的模块。需要宿主函数时在 link 前注册对应绑定。还可结合[静态扫描与按需绑定](docs/inspect.md)裁剪 IR。
 
+### 按入口裁剪源码
+
+```sh
+tyle bundle examples/quickstart.tyl --tree-shake -o app.tylb
+tyle run app.tylb
+tyle bundle examples/inspect.tyl --entry main --entry debug_upload -o plugin.tylb
+```
+
+普通 bundle 保留完整源码，适合分发测试。发布时加 `--tree-shake`，默认保留 main 和根包公开函数。传入一个或多个 `--entry` 会自动启用裁剪，并用指定的函数替换默认入口集合。宿主按名称调用的回调、生命周期函数和需要保留的测试都应列为入口。未知入口或空入口集合会报 E410。
+
+编译器先检查原程序，结合验证过的调用图和源码引用删除不可达的顶层函数、宿主导入、包导入及无引用的包。随后重新编译验证裁剪结果，成功后再替换输出。常量折叠前的函数、默认参数和闭包仍可引用其他声明，因此采用保守保留。当前不会拆分 impl 或内联 module，也不会删除所有注释、类型和同名引用。不要依赖裁剪来隐藏敏感数据。
+
+Rust 可调用 `Bundle::tree_shake(&mut project, &["main"])` 裁剪已有包，或在创建时使用 `Bundle::file_with_entries` 和 `Bundle::project_with_entries`。详见[静态扫描与绑定](docs/inspect.md#裁剪源码包)。
+
 ## 嵌入和诊断
 
 宿主实现 `tyle_compiler::Loader` 的 resolve 和 load。前者依据当前包和 use 分段返回规范包名，后者返回文件名和原始字节列表。相同包名只加载一次。传给 `Project::compile(entry, &mut loader, require_main)`，保留 Project 供 `locate(span)` 查回原路径、源文件和文件内半开字节区间。重新编译会替换源映射，保留旧模块时也应保留对应的 Project。[内存加载器示例](crates/compiler/tests/project.rs) 不访问文件系统。
