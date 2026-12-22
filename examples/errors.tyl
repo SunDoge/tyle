@@ -1,0 +1,25 @@
+enum ConfigError {
+    MissingPort,
+    InvalidPort(i64),
+    Read(str),
+}
+
+fn read_port(value: Option<i64>) -> Result<i64, ConfigError> {
+    let port = value.context(ConfigError::MissingPort)?;
+    ensure(port > 0 && port <= 65535, .InvalidPort(port))?;
+    .Ok(port)
+}
+
+fn load(input: Result<Option<i64>, str>) -> Result<i64, ConfigError> {
+    let value = input.context(ConfigError::Read)?;
+    read_port(value)
+}
+
+fn main() -> str {
+    match load(.Ok(.Some(70000))) {
+        .Ok(port) => "port ${port}",
+        .Err(.MissingPort) => "missing port",
+        .Err(.InvalidPort(port)) => "invalid port ${port}",
+        .Err(.Read(reason)) => "read failed: ${reason}",
+    }
+}

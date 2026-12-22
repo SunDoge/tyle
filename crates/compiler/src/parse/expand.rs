@@ -599,7 +599,7 @@ pub(super) fn expand_prepared<'a>(
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
         g.iter().any(|t| {
-            matches!(t.text, "void" | "loop" | "Cell")
+            matches!(t.text, "void" | "loop" | "Cell" | "ensure")
                 || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
         }) || g
             .windows(2)

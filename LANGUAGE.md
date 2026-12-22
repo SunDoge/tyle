@@ -431,6 +431,44 @@ fn sum(a: str, b: str) -> Result<i64, str> {
 - try 只处理 Result。在返回 Option 的函数中仍可用 `value?` 传播 None，None 不会在 try 内隐式变成 Err。问号只作表达式后缀，类型位置仍写 `Option<T>`。同名变体的用户枚举不能替代这两个内建泛型。
 - 没有异常机制。除零、越界、溢出、资源耗尽等 Trap 直接终止调用。try 不捕获 Trap，也不引入运行时栈展开。
 
+### 创建错误与补充上下文
+
+这组错误辅助功能处于 Preview 阶段。[端口配置示例](examples/errors.tyl)展示了如何区分缺少配置、端口越界和读取失败。
+
+```tyl
+enum ConfigError {
+    MissingPort,
+    InvalidPort(i64),
+    Read(str),
+}
+
+fn port(input: Result<Option<i64>, str>) -> Result<i64, ConfigError> {
+    let value = input.context(ConfigError::Read)?;
+    let n = value.context(ConfigError::MissingPort)?;
+    ensure(n > 0 && n <= 65535, .InvalidPort(n))?;
+    .Ok(n)
+}
+
+fn main() -> bool {
+    port(.Ok(.Some(443))).is_ok()
+}
+```
+
+内建调用 `ensure(condition, error)` 产生 `Result<void, E>`。编译器检查两个实参的类型，运行时只求值一次 bool 条件。条件为真时返回成功，条件为假时才计算错误表达式，构造 `Err(error)`。这是内建的短路规则。普通同名函数优先，遵循普通调用的实参求值规则。
+
+- 写 `let check = ensure(n > 0, "invalid port");` 可以保存结果，之后用 `check.is_err()` 检查。单独写 `ensure(...);` 会触发未处理返回值诊断。
+- 写 `ensure(n > 0, .InvalidPort(n))?;` 才会在失败时沿最近的 Result 边界传播。可从已知的错误类型推导变体，缺少上下文时写全 `ConfigError::InvalidPort(n)`。
+- 要立即从函数返回错误，直接写 `return .Err(.InvalidPort(n));`。在 `try` 内，`return` 仍退出当前函数或回调，`?` 则把错误交给当前 `try`。两者都按作用域执行 `defer`，不会捕获 Trap。
+
+| 接收者 | 写法 | 行为 |
+| --- | --- | --- |
+| Option | `value.context(ConfigError::MissingPort)` | 等价于 `ok_or`。错误实参立即求值，None 时构造 Err |
+| Option | `value.with_context(\|\| "missing port")` | 等价于 `ok_or_else`。仅在 None 时调用无参回调 |
+| Result | `input.context(ConfigError::Read)` | 仅在 Err 时用指定的单字段位置变体包装原错误。字段类型必须与原错误同型，Ok 值原样保留 |
+| Result | `input.with_context(\|source\| "config: ${source}")` | 等价于 `map_err`。仅在 Err 时把原错误传给回调，由回调决定新错误的类型和内容 |
+
+`context` 和 `with_context` 返回普通 Result。需要立即传播时在调用后加 `?`。Result 的 `context` 参数使用完整变体名，不带括号。若要补充文件名等额外字段，用 `with_context` 显式构造。见[正反例](crates/compiler/tests/error_helpers.rs)。
+
 ### Option 和 Result 辅助方法
 
 ```tyl

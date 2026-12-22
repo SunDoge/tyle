@@ -823,6 +823,9 @@ impl<'a> Builder<'a> {
                             s,
                         );
                     }
+                    if *n == "ensure" {
+                        return self.ensure(args, expected, s);
+                    }
                     return self.builtin(n, args, s);
                 };
                 if let Some(cb) = &f.callback {

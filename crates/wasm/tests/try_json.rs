@@ -282,3 +282,20 @@ fn optional_results_preserve_payloads_and_fuel() {
         Ok(Value::I64(7)),
     );
 }
+
+#[test]
+fn typed_guards_preserve_fuel_and_local_exit() {
+    check(
+        r#"
+        enum Issue { Read(i64) }
+        fn bad()->Result<i64,i64>{ return .Err(42); }
+        fn main()->i64 {
+            let r:Result<i64,Issue> = try {
+                ensure(true, .Read(1/0))?;
+                bad().context(Issue::Read)?
+            };
+            match r { .Ok(n)=>n, .Err(.Read(n))=>n }
+        }"#,
+        Ok(Value::I64(42)),
+    );
+}

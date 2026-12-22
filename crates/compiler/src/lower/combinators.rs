@@ -19,7 +19,12 @@ impl<'a> Builder<'a> {
         } else {
             return Ok(None);
         };
-        let op = name.text;
+        let op = match (name.text, err) {
+            ("context", None) => "ok_or",
+            ("with_context", None) => "ok_or_else",
+            ("with_context", Some(_)) => "map_err",
+            (op, _) => op,
+        };
         if matches!(
             (op, err),
             ("is_none" | "is_some", None) | ("is_ok" | "is_err", Some(_))
@@ -59,8 +64,8 @@ impl<'a> Builder<'a> {
                 return Ok(Some(out));
             }
             "filter" | "ok_or" | "ok_or_else" if err.is_some() => return Ok(None),
-            "filter" | "ok_or" | "ok_or_else" | "unwrap_or_else" | "or_else" | "unwrap_or"
-            | "map" | "and_then" | "map_err" => {}
+            "context" | "filter" | "ok_or" | "ok_or_else" | "unwrap_or_else" | "or_else"
+            | "unwrap_or" | "map" | "and_then" | "map_err" => {}
             _ => return Ok(None),
         }
         let [arg] = args else {
@@ -74,6 +79,39 @@ impl<'a> Builder<'a> {
             _ => self.map_variant(x, ok, err, op, arg, s),
         }
         .map(Some)
+    }
+
+    // A selector is a qualified unary enum variant, not a first-class
+    // constructor. Pack it only on the Err edge, preserving the original source.
+    fn wrap_source(&mut self, source: Reg, arg: &Expr<'a>) -> Result<Reg> {
+        let invalid = || {
+            diag(
+                "E211",
+                "Result.context expects Error::Variant with one source field; use with_context for a callback",
+                arg.span,
+            )
+        };
+        let Expression::Construct(Some(ty), name, Shape::Unit, _, false) = &arg.kind else {
+            return Err(invalid());
+        };
+        let Some(Kind::Enum(variants)) = self.types.descriptor(*ty).map(|d| &d.kind) else {
+            return Err(invalid());
+        };
+        let tag = variants
+            .iter()
+            .position(|v| v.name == name.text)
+            .ok_or_else(invalid)?;
+        let variant = &variants[tag];
+        let [(_, source_ty)] = variant.fields.as_slice() else {
+            return Err(invalid());
+        };
+        if variant.shape != Shape::Tuple {
+            return Err(invalid());
+        }
+        self.require(source, Annotation::plain(*source_ty), arg.span)?;
+        let wrapped = self.reg(*ty, arg.span)?;
+        self.emit(Op::Pack(wrapped, tag, Box::new([source])), arg.span);
+        Ok(wrapped)
     }
 
     fn filter_option(&mut self, x: Reg, ok: Type, arg: &Expr<'a>, s: Span) -> Result<Reg> {
@@ -176,7 +214,7 @@ impl<'a> Builder<'a> {
         arg: &Expr<'a>,
         s: Span,
     ) -> Result<Reg> {
-        let tag = usize::from(op == "map_err");
+        let tag = usize::from(matches!(op, "map_err" | "context"));
         let input = if tag == 0 {
             ok
         } else {
@@ -187,7 +225,7 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
-        let cb = if fallback.is_none() {
+        let cb = if fallback.is_none() && op != "context" {
             self.prepare_callback(arg, &[input])?
         } else {
             None
@@ -199,7 +237,11 @@ impl<'a> Builder<'a> {
             self.emit(Op::Move(dest, payload), s);
             dest
         } else {
-            let y = self.apply(arg, cb, &[payload], None)?;
+            let y = if op == "context" {
+                self.wrap_source(payload, arg)?
+            } else {
+                self.apply(arg, cb, &[payload], None)?
+            };
             let mapped = self.regs[y];
             if op == "and_then" {
                 let valid = match err {
