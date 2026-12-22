@@ -1,5 +1,6 @@
 use super::*;
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Native {
     Library(Library),
     Literal(Type, Box<[u8]>),

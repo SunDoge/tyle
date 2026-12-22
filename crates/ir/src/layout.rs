@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(feature = "bytecode")]
+mod image;
+#[cfg(feature = "bytecode")]
+pub use image::ImageError;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const INLINE_LIMIT: usize = 256;
@@ -12,18 +16,21 @@ pub struct Id {
     index: u32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Shape {
     Unit,
     Tuple,
     Named,
 }
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub struct Variant {
     pub name: String,
     pub shape: Shape,
     pub fields: Vec<(String, Type)>,
 }
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Kind {
     Enum(Vec<Variant>),
     Interface(Vec<Variant>),
@@ -80,11 +87,13 @@ impl Descriptor {
     }
 }
 #[derive(Debug)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum JsonDefault {
     Text(String),
     Scalar(Value),
 }
 #[derive(Debug, Default)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub struct JsonField {
     pub rename: Option<String>,
     pub default: Option<JsonDefault>,
@@ -93,6 +102,7 @@ pub struct JsonField {
 }
 /// Descriptive metadata only. A method grants no authority to invoke an import.
 #[derive(Debug)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub struct MethodInfo {
     pub name: String,
     pub signature: String,

@@ -149,3 +149,9 @@ cargo test --locked -p tyle-compiler --test host_allocator --test allocator_edge
 ## 宿主授权与确定性
 
 宿主通过 `Runtime::grant` 为 `import fn inc(x:i64)->i64;` 这样的声明提供签名、预扣成本和 Rust 函数。通过 `provide` 绑定供 `dep::get(T)` 查询的 Provider，`allow_missing` 授权查询不存在的 Provider，`allow_actions` 授权脚本通过 `build::action(name, input)` 声明动作。link 和调用入口检查整个模块，执行操作时再次检查。错误终止会回滚本次动作声明。宿主回调自身的外部副作用不能回滚。enable_recording 记录成功的宿主调用和 Provider 查询，记录使用外部类型标识、内容及宿主键。确定性执行要求宿主提供稳定的输入和对象键。
+
+## 可选字节码加载
+
+构建工具开启 `tyle` 的默认特性和 `bytecode`，用 `Module::compile(source)?.to_bytecode()?` 生成制品。运行端可设置 `default-features = false, features = ["bytecode"]`，调用 `tyle::Module::from_bytecode(bytes)?` 后用 `Vm::new` 执行。关闭默认特性会移除源码编译和高层 `Host` 接口。启用 `signals` 或 `jit` 会重新引入编译器。
+
+只加载同一构建生成的可信制品。格式未稳定，头部版本不保证跨构建兼容。加载器限制输入为 16 MiB，重新分配类型身份、验证逻辑指令并生成 VM 布局。解码先于验证，临时分配不受 VM 堆预算约束。宿主仍需单独授权导入，运行时对象和权限不会随制品保存。

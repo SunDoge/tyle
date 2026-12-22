@@ -1,7 +1,6 @@
 //! Convenience layer for standalone calls. Stateful users can still supply
 //! their own runtime, allocator and workspace through Module and Vm.
 use super::*;
-use std::collections::BTreeMap;
 use vm::{Frame, Slot};
 
 /// Shared by function and trait exports. Rust patterns may use Tyle keywords.
@@ -56,38 +55,6 @@ pub enum BindError {
     InvalidName { name: String },
     #[snafu(display("Conflicting Rust types named {name}"))]
     TypeConflict { name: String },
-}
-
-type CheckType = fn(&Registry) -> Result<Type, Trap>;
-
-#[doc(hidden)]
-#[derive(Default)]
-pub struct Declarations {
-    seen: BTreeMap<String, &'static str>,
-    checks: Vec<CheckType>,
-    text: String,
-    conflict: Option<String>,
-}
-impl Declarations {
-    pub fn add<T: Tyle>(&mut self) {
-        let declaration = T::declaration();
-        if !declaration.is_empty() {
-            let name = T::name();
-            let rust = std::any::type_name::<T>();
-            if let Some(old) = self.seen.insert(name.clone(), rust) {
-                if old != rust {
-                    self.conflict = Some(name);
-                }
-                return;
-            }
-            // Stop cycles before visiting children. T::ty checks the resolved
-            // layout even for a type used only on the entry point.
-            self.checks.push(T::ty);
-            self.text.push_str(&declaration);
-            self.text.push('\n');
-        }
-        T::dependencies(self);
-    }
 }
 
 type Install = dyn Fn(&Module, &mut Runtime) -> Result<(), Trap> + Send + Sync;

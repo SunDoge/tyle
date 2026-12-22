@@ -12,3 +12,8 @@ workspace = true
 [dependencies]
 snafu.workspace = true
 arrayvec = "0.7.6"
+serde = { version = "1", features = ["derive"], optional = true }
+postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
+
+[features]
+bytecode = ["dep:serde", "dep:postcard"]

@@ -13,14 +13,17 @@ workspace = true
 
 [dependencies]
 snafu.workspace = true
-tyle-compiler.workspace = true
+tyle-compiler = { workspace = true, optional = true }
 tyle-vm.workspace = true
 tyle-macros.workspace = true
 tyle-jit = { workspace = true, optional = true }
 
 [features]
-signals = []
-jit = ["dep:tyle-jit"]
+default = ["compiler"]
+compiler = ["dep:tyle-compiler"]
+bytecode = ["tyle-vm/bytecode"]
+signals = ["compiler"]
+jit = ["dep:tyle-jit", "compiler"]
 jit-cranelift = ["jit", "tyle-jit/cranelift"]
 jit-xla = ["jit", "tyle-jit/xla"]
 

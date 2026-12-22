@@ -10,6 +10,12 @@ pub fn verify_with(
 }
 
 impl VerifiedModule {
+    /// Load trusted bytecode from the same build and reverify before execution.
+    #[cfg(feature = "bytecode")]
+    pub fn from_bytecode(bytes: &[u8]) -> Result<Self, ir::ImageError> {
+        tyle_ir::VerifiedModule::from_bytecode(bytes).map(Self::from_ir)
+    }
+
     pub fn try_rewrite(self, functions: Box<[Function]>) -> Self {
         Self::from_ir(self.ir.try_rewrite(functions))
     }

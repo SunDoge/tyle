@@ -2,6 +2,7 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Format {
     Display,
     Debug,
@@ -10,6 +11,7 @@ pub enum Format {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Math {
     Abs,
     Min,
@@ -26,6 +28,7 @@ pub enum Math {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]
 pub enum Library {
     Math(Math),
     LessEqual,
