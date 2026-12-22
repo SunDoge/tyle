@@ -177,6 +177,12 @@ impl Host {
         self.depth = depth;
         self
     }
+    /// Include argument and result types from a `#[tyle::import]` group in
+    /// the generated SDK. This grants no access to Rust functions.
+    pub fn imports<I: Imports>(mut self) -> Self {
+        I::collect_types(&mut self.types);
+        self
+    }
     /// Add a type used only by script entry points.
     pub fn ty<T: Tyle>(mut self) -> Self {
         self.types.add::<T>();
