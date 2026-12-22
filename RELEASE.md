@@ -61,7 +61,7 @@ RUNS=10000 ./scripts/fuzz.sh
 
 ## Git 版本管理
 
-[release-plz 配置](release-plz.toml) 使用 Git-only 模式。推送到 main 后，[工作流](https://github.com/SunDoge/tyle/blob/main/.github/workflows/release-plz.yml) 测试根工作区并维护 `release-plz-tyle` 分支的版本 PR。需在 GitHub Actions 设置中允许工作流创建 PR，并允许工作流写入版本标签。保留 `release-plz-` 分支前缀给版本 PR 使用。
+[release-plz 配置](release-plz.toml) 使用 Git-only 模式。向 main 推送后，[CI](.github/workflows/ci.yml) 的五项检查全部通过才会调用[发布工作流](.github/workflows/release-plz.yml)，为同一提交发布版本并维护 `release-plz-tyle` 分支的版本 PR。生成版本更新后如 Cargo.toml 有变化，会再次测试更新后的工作区。PR 和手动运行 CI 都不会触发发布。需在 GitHub Actions 设置中允许工作流创建 PR，并允许工作流写入版本标签。保留 `release-plz-` 分支前缀给版本 PR 使用。
 
 - 首次合并版本 PR 生成 `v0.1.0`。后续根据 Conventional Commits 更新共享版本、精确依赖、锁文件和根目录 CHANGELOG.md。所有 crate 由 tyle-cli 统一创建一个标签。
 - 合并前检查版本、变更记录和发布说明。独立的 Web、GUI、fuzz、GC 和 JIT 实验项目只同步路径依赖锁文件，单独修改这些项目不会触发根工作区升版。
