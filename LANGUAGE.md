@@ -1,10 +1,12 @@
-# Tyle 0.1.0 语言约定
+# Tyle 语言约定
+
+[Tyle Core 1.0 与源码兼容性](docs/stability.md)列出稳定子集。本文也包含预览和实验特性。
 
 适用于编写脚本、生成代码和实现宿主。以[可执行示例](examples/quickstart.tyl)和[版本回归测试](crates/compiler/tests/v010.rs)核对规则。[版本说明](RELEASE.md)划分本版范围和实验接口。
 
 ## 推荐写法
 
-| 场景 | 0.1.0 约定 |
+| 场景 | 当前约定 |
 | --- | --- |
 | 声明与更新 | `let x = 1;`、`let mut n = 0;`、`n = n + 1;`。绑定必须初始化 |
 | 函数 | `fn inc(n: i64) -> i64 { n + 1 }`。无结果时省略 `-> void`。提前返回写 `return value;` |

@@ -4,6 +4,7 @@ export const pages = [
   ["开始使用", "tour", "语言导览", "docs/language-tour.md"],
   ["开始使用", "modules", "模块与依赖", "MODULES.md"],
   ["开始使用", "tools", "开发工具", "TOOLING.md"],
+  ["参考手册", "stability", "Tyle Core 1.0 与源码兼容性", "docs/stability.md"],
   ["参考手册", "language", "语言规范", "LANGUAGE.md"],
   ["参考手册", "embedding", "嵌入指南", "docs/embedding.md"],
   ["参考手册", "bindings", "Rust 绑定", "BINDINGS.md"],

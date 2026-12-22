@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { serve } from "./server.js";
+import { pages as guides } from "./guides.js";
 
 const server = serve(0);
 const executablePath =
@@ -76,7 +77,8 @@ try {
     "/playground/",
     ...(await page.locator("nav.sidebar a").evaluateAll((links) => links.filter(a => a.origin === location.origin).map((a) => a.pathname))),
   ]);
-  assert.equal(pages.size, 21);
+  assert.equal(pages.size, guides.length + 2);
+  assert.ok(pages.has("/docs/stability/"));
   const ids = new Map(),
     links = [];
   for (const path of pages) {
