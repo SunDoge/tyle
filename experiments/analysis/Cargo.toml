@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "tyle-analysis-experiment"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+tyle-compiler = { path = "../../crates/compiler" }
+datafrog = "2"
+codespan-reporting = "0.13"
+petgraph = { version = "0.8", default-features = false }
