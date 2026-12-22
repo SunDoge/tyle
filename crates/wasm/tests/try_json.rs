@@ -299,3 +299,11 @@ fn typed_guards_preserve_fuel_and_local_exit() {
         Ok(Value::I64(42)),
     );
 }
+
+#[test]
+fn pipeline_fuel_parity() {
+    check(
+        include_str!("../../../examples/pipeline.tyl"),
+        Ok(Value::I64(42)),
+    );
+}

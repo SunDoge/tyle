@@ -1,0 +1,15 @@
+module math {
+    fn add(value: i64, by: i64 = 1) -> i64 {
+        value + by
+    }
+
+    fn scale(value: i64, by: i64) -> i64 {
+        value * by
+    }
+}
+
+fn main() -> i64 {
+    10 + 10
+        |> math::add()
+        |> math::scale(by: 2)
+}

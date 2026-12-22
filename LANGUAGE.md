@@ -603,6 +603,7 @@ FnName       = Path, [ "::", TypeArgs ] ;
 Argument     = [ Identifier, ":" ], Expression ;
 Arguments    = "(", [ Argument, { ",", Argument }, [ "," ] ], ")" ;
 Call         = FnName, Arguments, [ Trailing | Closure ] ;
+PipeStage    = "|>", FnName, Arguments ;
 ClosureType  = "fn", "(", [ Type, { ",", Type } ], ")", [ "->", Type ] ;
 TemporaryParam = "#", "[", "noescape", "]", Identifier, ":", ClosureType ;
 TemporaryLambda = "|", [ Identifier, { ",", Identifier } ], "|", ( Expression | BlockValue ) ;
@@ -707,9 +708,35 @@ cargo run -q -p tyle-cli -- run examples/clarity.tyl
 
 ### 运算和显式转换
 
+### 管道调用
+
+`x |> f(a) |> g()` 等价于 `g(f(x, a))`。每一步把左侧结果作为第一个位置参数，左侧只求值一次，随后按源码顺序求值显式实参。类型检查、命名参数和默认值沿用普通调用规则。
+
+```tyle
+module math {
+    fn add(value: i64, by: i64 = 1) -> i64 {
+        value + by
+    }
+
+    fn scale(value: i64, by: i64) -> i64 {
+        value * by
+    }
+}
+
+fn main() -> i64 {
+    10 + 10
+        |> math::add()
+        |> math::scale(by: 2)
+}
+```
+
+上例先计算 `10 + 10`，再用 `add` 的默认增量 1，最后乘以 2，得到 42。完整代码见 [pipeline.tyl](examples/pipeline.tyl)。
+
+右侧必须写出函数名和圆括号，允许模块限定名和显式类型实参。不支持裸函数名、方法简写、尾随块或用 `_` 指定插入位置。后缀 `?` 作用于当前调用，`x |> parse()? |> normalize()` 等价于 `normalize(parse(x)?)`。传播错误时跳过后续调用及其实参。
+
 ### 运算符优先级
 
-从高到低依次为调用与成员访问及 `?`、前缀 `!` `~` `-`、乘除和整数余数 `* / %`、加减、移位 `<< >>`、按位与 `&`、按位异或 `^`、按位或 `|`、数值比较 `< <= > >=`、相等比较 `== !=`、逻辑与 `&&`、逻辑或 `||`、范围。二元运算左结合，实参和操作数按源码顺序求值。
+从高到低依次为调用与成员访问及 `?`、前缀 `!` `~` `-`、乘除和整数余数 `* / %`、加减、移位 `<< >>`、按位与 `&`、按位异或 `^`、按位或 `|`、数值比较 `< <= > >=`、相等比较 `== !=`、逻辑与 `&&`、逻辑或 `||`、管道 `|>`、范围。二元运算左结合，实参和操作数按源码顺序求值。
 
 - `!`、`&&` 和 `||` 只接受 bool。`false && rhs` 和 `true || rhs` 跳过右侧求值，但仍对其做类型与效果检查。
 - `%` 取向零截断后的余数。除数为零触发 DivisionByZero，最小有符号整数对 −1 取余触发 Overflow。

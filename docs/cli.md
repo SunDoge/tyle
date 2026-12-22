@@ -25,6 +25,7 @@
 ```sh
 cargo build --locked -p tyle-cli
 target/debug/tyle check examples/types.tyl
+target/debug/tyle run examples/pipeline.tyl      # 42
 target/debug/tyle run examples/clarity.tyl       # 42
 target/debug/tyle run examples/types.tyl         # true
 target/debug/tyle run examples/sum.tyl           # 45

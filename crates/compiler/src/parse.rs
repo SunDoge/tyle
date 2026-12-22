@@ -451,7 +451,7 @@ fn scan<'a>(
             }
         } else if matches!(
             b.get(start..start + 2),
-            Some(b"=>" | b"->" | b"==" | b"!=" | b"::")
+            Some(b"|>" | b"=>" | b"->" | b"==" | b"!=" | b"::")
         ) {
             pos += 1
         } else if !b".(){},:;=+-*/<>?|#[]!~%&^".contains(&c) {
@@ -1439,8 +1439,10 @@ impl<'a> Parser<'a> {
     // Preserve the ordinary expression grammar across a closing brace,
     // including when an operator starts the next line.
     fn can_continue_tail(&self) -> bool {
-        matches!(self.peek().text, "}" | "?" | "." | "(" | "[" | ".." | "..=")
-            || infix(&self.tokens[self.pos..]).is_some()
+        matches!(
+            self.peek().text,
+            "}" | "?" | "." | "(" | "[" | "|>" | ".." | "..="
+        ) || infix(&self.tokens[self.pos..]).is_some()
     }
 
     fn conditional(
@@ -2092,6 +2094,42 @@ impl<'a> Parser<'a> {
                     },
                     height,
                     kind,
+                };
+                continue;
+            }
+            // Range endpoints start at 1, binary operators parse their RHS at 2 or higher.
+            if min <= 1 && self.eat("|>") {
+                self.node(depth)?;
+                let mut height = left.height + 1;
+                if height > DEPTH {
+                    return Err(limit(left.span));
+                }
+                let target = self.peek();
+                if self.in_pattern
+                    || !target.text.as_bytes().first().is_some_and(|&c| ident(c))
+                    || keyword(target.text)
+                    || target.text == "_"
+                    || self.tokens.get(self.pos + 1).is_none_or(|t| t.text != "(")
+                {
+                    return Err(diag(
+                        "E267",
+                        "expected a named function call after `|>`",
+                        target.span,
+                    ));
+                }
+                self.take()?;
+                self.expect("(")?;
+                let start = left.span.start;
+                let mut args = self.arguments(depth, &mut height)?;
+                args.insert(0, left);
+                left = Expr {
+                    inferred: Default::default(),
+                    span: Span {
+                        start,
+                        end: self.tokens[self.pos - 1].span.end,
+                    },
+                    height,
+                    kind: Expression::Call(target.text, args),
                 };
                 continue;
             }
