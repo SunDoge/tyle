@@ -16,6 +16,8 @@
 
 使用 [tyle inspect](inspect.md) 可以在构建时提取宿主调用、资源与翻译键，按入口生成 Rust 绑定。
 
+开发版的 `tyle cache dir` 显示[用户级模块缓存](../MODULES.md#用户级模块缓存)目录。运行 `tyle fetch` 后可用 `tyle vendor` 将锁定的 Git 依赖放入项目，便于离线构建。
+
 ## 示例与预期结果
 
 ```sh

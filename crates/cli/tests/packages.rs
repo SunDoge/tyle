@@ -15,7 +15,11 @@ fn temp(name: &str) -> Dir {
     Dir(dir)
 }
 fn run(dir: &Path, args: &[&str], status: i32) -> Output {
+    run_cached(dir, &dir.join("test-cache"), args, status)
+}
+fn run_cached(dir: &Path, cache: &Path, args: &[&str], status: i32) -> Output {
     let result = Command::new(env!("CARGO_BIN_EXE_tyle"))
+        .env("TYLE_MODULE_CACHE", cache)
         .current_dir(dir)
         .args(args)
         .output()
@@ -154,7 +158,9 @@ fn selected_packages_share_one_verified_offline_snapshot() {
     run(&app, &["check", "."], 1);
     run(&app, &["fetch"], 0);
     assert_eq!(invoke(), b"7\n");
-    let mut files = fs::read_dir(app.join(".tyle-cache")).unwrap();
+    let mut files = fs::read_dir(app.join("test-cache/v1"))
+        .unwrap()
+        .filter(|f| f.as_ref().unwrap().path().extension().unwrap() == "json");
     let cache = files.next().unwrap().unwrap().path();
     assert!(files.next().is_none());
     run(&app, &["bundle", ".", "-o", "locked.tylb"], 0);
@@ -319,6 +325,9 @@ fn path_repository_is_live_and_its_bundle_is_portable() {
         ],
         0,
     );
+    let skipped = run(&app, &["vendor"], 0);
+    assert!(String::from_utf8_lossy(&skipped.stderr).contains("path dependencies"));
+    assert!(!app.join("vendor").exists());
     assert!(!app.join(".tyle-cache").exists());
     assert!(
         !fs::read_to_string(app.join("tyle.lock"))
@@ -403,4 +412,108 @@ fn single_file_bundle_checks_before_replacing_and_rejects_unknown_versions() {
         serde_json::from_slice::<serde_json::Value>(&err.stderr).unwrap()["code"],
         "E420"
     );
+}
+
+#[test]
+fn shared_cache_locks_and_vendoring_are_independent() {
+    let dir = temp("shared-cache");
+    let cache = dir.0.join("cache");
+    let repo = dir.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    run(&repo, &["init", "example.org/lib"], 0);
+    fs::write(repo.join("lib.tyl"), "pub fn value()->i64{42}").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "first"]);
+    git(&repo, &["tag", "v1"]);
+    let rev = git(&repo, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", repo.display());
+    let app = |name: &str| {
+        let p = dir.0.join(name);
+        fs::create_dir(&p).unwrap();
+        run(&p, &["init", name], 0);
+        fs::write(
+            p.join("main.tyl"),
+            r#"import "lib";fn main()->i64{lib::value()}"#,
+        )
+        .unwrap();
+        p
+    };
+    let a = app("first");
+    let b = app("second");
+    let c = app("third");
+    let add = ["add", "lib", "--git", &url, "--tag", "v1"];
+    run_cached(&a, &cache, &add, 0);
+    let lock = fs::read(a.join("tyle.lock")).unwrap();
+    assert!(!a.join(".tyle-cache").exists());
+    let hash = fs::read_dir(cache.join("v1"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "json"))
+        .unwrap();
+    fs::write(&hash, "broken").unwrap();
+    run_cached(&a, &cache, &["run", "."], 1);
+    run_cached(&a, &cache, &["fetch"], 0);
+    assert_eq!(lock, fs::read(a.join("tyle.lock")).unwrap());
+    // With no upstream, a new lock can be generated from either reference.
+    fs::remove_dir_all(&repo).unwrap();
+    run_cached(&b, &cache, &add, 0);
+    run_cached(&c, &cache, &["add", "lib", "--git", &url, "--rev", &rev], 0);
+    for p in [&a, &b, &c] {
+        assert_eq!(run_cached(p, &cache, &["run", "."], 0).stdout, b"42\n");
+    }
+    // Reject unpinned input even when the shared index knows the tag.
+    fs::remove_file(c.join("tyle.lock")).unwrap();
+    run_cached(&c, &cache, &["check", "."], 1);
+    run_cached(&c, &cache, &["vendor"], 1);
+    #[cfg(unix)]
+    {
+        let external = dir.0.join("outside");
+        fs::create_dir(&external).unwrap();
+        std::os::unix::fs::symlink(&external, a.join("vendor")).unwrap();
+        run_cached(&a, &cache, &["vendor"], 1);
+        assert!(fs::read_dir(external).unwrap().next().is_none());
+        fs::remove_file(a.join("vendor")).unwrap();
+    }
+    run_cached(&a, &cache, &["vendor"], 0);
+    let snapshot = a.join("vendor/tyle").join(hash.file_name().unwrap());
+    let bytes = fs::read(&snapshot).unwrap();
+    fs::write(&snapshot, "{}").unwrap();
+    run_cached(&a, &cache, &["check", "."], 1);
+    fs::write(&snapshot, &bytes).unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+    run_cached(&a, &cache, &["vendor"], 0);
+    assert_eq!(run_cached(&a, &cache, &["run", "."], 0).stdout, b"42\n");
+    run_cached(&b, &cache, &["check", "."], 1);
+    assert!(!cache.exists());
+    // A legacy local cache is read without writes until an explicit fetch.
+    fs::create_dir(b.join(".tyle-cache")).unwrap();
+    fs::write(
+        b.join(".tyle-cache").join(hash.file_stem().unwrap()),
+        &bytes,
+    )
+    .unwrap();
+    run_cached(&b, &cache, &["check", "."], 0);
+    assert!(!cache.exists());
+    run_cached(&b, &cache, &["fetch"], 0);
+    assert_eq!(fs::read(hash).unwrap(), bytes);
+    assert_eq!(fs::read(a.join("tyle.lock")).unwrap(), lock);
+}
+
+#[test]
+fn cache_location_is_configurable_and_read_only() {
+    let d = temp("xdg-cache");
+    let output = Command::new(env!("CARGO_BIN_EXE_tyle"))
+        .env_remove("TYLE_MODULE_CACHE")
+        .env("XDG_CACHE_HOME", &d.0)
+        .args(["cache", "dir"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        d.0.join("tyle/modules").to_str().unwrap()
+    );
+    assert!(!d.0.join("tyle").exists());
+    run_cached(&d.0, Path::new("relative"), &["cache", "dir"], 1);
 }

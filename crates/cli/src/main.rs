@@ -292,6 +292,8 @@ Usage:
   tyle add ALIAS --path DIR [--package PATH]
   tyle add ALIAS --git URL (--tag TAG | --rev SHA) [--package PATH]
   tyle fetch
+  tyle vendor
+  tyle cache dir
   tyle --version
   tyle --help
 
@@ -335,10 +337,12 @@ fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|s| s == "fmt") {
         return format::command(env::args_os().skip(2));
     }
-    if env::args_os()
-        .nth(1)
-        .is_some_and(|s| matches!(s.to_str(), Some("init" | "add" | "fetch")))
-    {
+    if env::args_os().nth(1).is_some_and(|s| {
+        matches!(
+            s.to_str(),
+            Some("init" | "add" | "fetch" | "vendor" | "cache")
+        )
+    }) {
         let Some(args) = env::args_os()
             .skip(1)
             .map(|s| s.into_string().ok())

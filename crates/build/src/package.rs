@@ -1,5 +1,6 @@
 //! Project commands own filesystem and Git capabilities. The loader used by
 //! check/run reads only bounded local files and content-checked snapshots.
+mod cache;
 mod git;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,7 +30,7 @@ struct Package {
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum Source {
+pub enum Source {
     Git(Dependency),
     Path {
         path: String,
@@ -65,11 +66,11 @@ impl Source {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Dependency {
-    git: String,
-    tag: Option<String>,
-    rev: Option<String>,
-    package: Option<String>,
+pub struct Dependency {
+    pub git: String,
+    pub tag: Option<String>,
+    pub rev: Option<String>,
+    pub package: Option<String>,
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -198,26 +199,6 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-fn cache_dir(root: &Path, create: bool) -> Result<PathBuf> {
-    let dir = root.join(".tyle-cache");
-    if create && !dir.exists() {
-        fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    }
-    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return Err("missing or invalid cache, run tyle fetch".into());
-    }
-    Ok(dir)
-}
-fn cached(root: &Path, digest_key: &str) -> Result<Snapshot> {
-    if !hex(digest_key, 64) {
-        return Err("invalid lock digest".into());
-    }
-    let bytes = read_file(&cache_dir(root, false)?.join(digest_key), CACHE_LIMIT)?;
-    if digest(&bytes) != digest_key {
-        return Err("snapshot digest mismatch".into());
-    }
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 fn selected<'a>(
     snapshot: &'a Snapshot,
@@ -413,26 +394,7 @@ impl Packages {
                 .chain(self.edges.values())
                 .find(|e| e.source.same_request(&source))
         });
-        let (commit, sha256, files) = if let Some(e) = pin
-            && let Ok(files) = cached(&self.root, &e.sha256)
-        {
-            (e.commit.clone(), e.sha256.clone(), files)
-        } else if self.fetch {
-            let (commit, files) =
-                git::snapshot(&self.root, &source, pin.map(|e| e.commit.as_str()))?;
-            let bytes = serde_json::to_vec(&files).map_err(|e| e.to_string())?;
-            if bytes.len() > CACHE_LIMIT {
-                return Err("repository snapshot too large".into());
-            }
-            let hash = digest(&bytes);
-            if pin.is_some_and(|e| e.sha256 != hash) {
-                return Err("pinned source digest mismatch".into());
-            }
-            atomic_write(&cache_dir(&self.root, true)?.join(&hash), &bytes)?;
-            (commit, hash, files)
-        } else {
-            return Err("missing or corrupt snapshot, run tyle fetch".into());
-        };
+        let (commit, sha256, files) = cache::resolve(&self.root, &source, pin, self.fetch)?;
         let dir = source.package.as_deref().unwrap_or("");
         if selected(&files, dir).next().is_none() {
             return Err(format!("no .tyl files at {commit}:{dir}"));
@@ -542,8 +504,25 @@ impl Loader for Packages {
         Ok(sources)
     }
 }
+
+/// Resolve the shared cache path without creating it.
+pub fn cache_dir() -> Result<PathBuf> {
+    cache::location()
+}
+
+pub fn vendor(root: &Path) -> Result<()> {
+    cache::vendor(&Packages::open(root)?)
+}
+
 pub fn manage(args: &[String]) -> Result<()> {
     let root = Path::new(".");
+    if args == ["cache", "dir"] {
+        println!("{}", cache_dir()?.display());
+        return Ok(());
+    }
+    if args == ["vendor"] {
+        return vendor(root);
+    }
     let file = root.join("tyle.toml");
     if let [cmd, module] = args
         && cmd == "init"

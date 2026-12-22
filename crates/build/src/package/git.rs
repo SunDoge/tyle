@@ -62,7 +62,7 @@ pub(super) fn snapshot(
     dep: &Dependency,
     pin: Option<&str>,
 ) -> Result<(String, Snapshot)> {
-    let dir = cache_dir(root, true)?.join(format!("fetch-{}", std::process::id()));
+    let dir = root.join(format!("fetch-{}", std::process::id()));
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let tmp = Temp(dir);
     tmp.git(&["init", "--bare", "--quiet", "--template="], 4096)?;
