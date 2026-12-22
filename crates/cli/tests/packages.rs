@@ -15,7 +15,11 @@ fn temp(name: &str) -> Dir {
     Dir(dir)
 }
 fn run(dir: &Path, args: &[&str], status: i32) -> Output {
+    run_cached(dir, &dir.join("test-cache"), args, status)
+}
+fn run_cached(dir: &Path, cache: &Path, args: &[&str], status: i32) -> Output {
     let result = Command::new(env!("CARGO_BIN_EXE_tyle"))
+        .env("TYLE_MODULE_CACHE", cache)
         .current_dir(dir)
         .args(args)
         .output()
@@ -154,10 +158,14 @@ fn selected_packages_share_one_verified_offline_snapshot() {
     run(&app, &["check", "."], 1);
     run(&app, &["fetch"], 0);
     assert_eq!(invoke(), b"7\n");
-    let mut files = fs::read_dir(app.join(".tyle-cache")).unwrap();
+    let mut files = fs::read_dir(app.join("test-cache/v1"))
+        .unwrap()
+        .filter(|f| f.as_ref().unwrap().path().extension().unwrap() == "json");
     let cache = files.next().unwrap().unwrap().path();
     assert!(files.next().is_none());
+    run(&app, &["bundle", ".", "-o", "locked.tylb"], 0);
     fs::write(cache, "{}").unwrap();
+    assert_eq!(run(&app, &["run", "locked.tylb"], 0).stdout, b"7\n");
     run(&app, &["run", "."], 1);
 }
 #[cfg(unix)]
@@ -280,4 +288,330 @@ fn examples_are_idempotent_and_still_compile() {
                 .unwrap_or_else(|e| panic!("{path:?}: {e}"));
         }
     }
+}
+
+#[test]
+fn path_repository_is_live_and_its_bundle_is_portable() {
+    let d = temp("bundled-path");
+    let app = d.0.join("app");
+    let repo = app.join("repos/toolkit");
+    fs::create_dir_all(repo.join("packages/ui")).unwrap();
+    fs::create_dir(repo.join("common")).unwrap();
+    fs::create_dir(repo.join("unused")).unwrap();
+    run(&repo, &["init", "example.org/toolkit"], 0);
+    run(&app, &["init", "example.org/app"], 0);
+    fs::write(repo.join("unused/secret.tyl"), "bad code").unwrap();
+    fs::write(
+        repo.join("packages/ui/lib.tyl"),
+        r#"import "local/common"; pub fn width()->i64{common::value()}"#,
+    )
+    .unwrap();
+    let source = repo.join("common/base.tyl");
+    fs::write(&source, "pub fn value()->i64{42}").unwrap();
+    fs::write(
+        app.join("main.tyl"),
+        r#"import "ui"; fn main()->i64{ui::width()}"#,
+    )
+    .unwrap();
+    run(
+        &app,
+        &[
+            "add",
+            "ui",
+            "--path",
+            "repos/toolkit",
+            "--package",
+            "packages/ui",
+        ],
+        0,
+    );
+    let skipped = run(&app, &["vendor"], 0);
+    assert!(String::from_utf8_lossy(&skipped.stderr).contains("path dependencies"));
+    assert!(!app.join("vendor").exists());
+    assert!(!app.join(".tyle-cache").exists());
+    assert!(
+        !fs::read_to_string(app.join("tyle.lock"))
+            .unwrap()
+            .contains("toolkit")
+    );
+    assert_eq!(run(&app, &["run", "."], 0).stdout, b"42\n");
+    run(&app, &["bundle", ".", "-o", "../app.tylb"], 0);
+    run(&app, &["bundle", ".", "-o", "../again.tylb"], 0);
+    let bundle = fs::read_to_string(d.0.join("app.tylb")).unwrap();
+    assert_eq!(bundle, fs::read_to_string(d.0.join("again.tylb")).unwrap());
+    assert!(!bundle.contains("secret.tyl") && !bundle.contains("repos/toolkit"));
+    fs::write(source, "pub fn value()->i64{7}").unwrap();
+    assert_eq!(run(&app, &["run", "."], 0).stdout, b"7\n");
+    fs::remove_dir_all(app).unwrap();
+    assert_eq!(run(&d.0, &["run", "app.tylb"], 0).stdout, b"42\n");
+    run(&d.0, &["check", "app.tylb"], 0);
+    let inspect = run(&d.0, &["inspect", "app.tylb", "--json"], 0);
+    assert!(
+        String::from_utf8(inspect.stdout)
+            .unwrap()
+            .contains("example.org/toolkit//packages/ui/lib.tyl")
+    );
+    let mut invalid: serde_json::Value = serde_json::from_str(&bundle).unwrap();
+    invalid["content"]["project"]["packages"]["example.org/app//"]["imports"] =
+        serde_json::json!({});
+    fs::write(d.0.join("invalid.tylb"), invalid.to_string()).unwrap();
+    run(&d.0, &["check", "invalid.tylb"], 1);
+}
+
+#[test]
+fn path_dependencies_are_explicit_and_root_only() {
+    let d = temp("path-errors");
+    let app = d.0.join("app");
+    let lib = d.0.join("lib");
+    fs::create_dir(&app).unwrap();
+    fs::create_dir(&lib).unwrap();
+    run(&app, &["init", "app"], 0);
+    fs::write(
+        lib.join("tyle.toml"),
+        "[package]\nname='lib'\n[dependencies]\nx={path='../app'}",
+    )
+    .unwrap();
+    run(&app, &["add", "lib", "--path", "../lib"], 1);
+    fs::write(lib.join("tyle.toml"), "[package]\nname='lib'").unwrap();
+    fs::write(lib.join("a.tyl"), "pub fn answer()->i64{42}").unwrap();
+    run(&app, &["add", "lib", "--path", "../lib", "--tag", "v1"], 1);
+    run(
+        &app,
+        &["add", "lib", "--path", "../lib", "--package", ".."],
+        1,
+    );
+    run(&app, &["add", "lib", "--path", "../lib"], 0);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../lib", app.join("alias")).unwrap();
+        run(&app, &["add", "bad", "--path", "alias"], 1);
+    }
+    fs::write(app.join("tyle.toml"),"[package]\nname='app'\n[dependencies]\nx={path='../lib',git='https://example.org/lib',tag='v1'}").unwrap();
+    run(&app, &["fetch"], 1);
+}
+
+#[test]
+fn single_file_bundle_checks_before_replacing_and_rejects_unknown_versions() {
+    let d = temp("bundle-file");
+    let source = d.0.join("main.tyl");
+    fs::write(&source, include_str!("../../../examples/quickstart.tyl")).unwrap();
+    run(&d.0, &["bundle", "main.tyl", "-o", "demo.tylb"], 0);
+    fs::write(&source, "invalid").unwrap();
+    run(&d.0, &["bundle", "main.tyl", "-o", "demo.tylb"], 1);
+    run(&d.0, &["bundle", "main.tyl", "-o", "main.tyl"], 3);
+    assert_eq!(run(&d.0, &["run", "demo.tylb"], 0).stdout, b"42\n");
+    run(&d.0, &["test", "demo.tylb"], 0);
+    run(&d.0, &["run", "--fuel", "1", "demo.tylb"], 2);
+    fs::write(
+        d.0.join("demo.tylb"),
+        r#"{"version":2,"content":{"file":"fn main(){}"}}"#,
+    )
+    .unwrap();
+    let err = run(&d.0, &["check", "--json", "demo.tylb"], 1);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&err.stderr).unwrap()["code"],
+        "E420"
+    );
+}
+
+#[test]
+fn shared_cache_locks_and_vendoring_are_independent() {
+    let dir = temp("shared-cache");
+    let cache = dir.0.join("cache");
+    let repo = dir.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    run(&repo, &["init", "example.org/lib"], 0);
+    fs::write(repo.join("lib.tyl"), "pub fn value()->i64{42}").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "first"]);
+    git(&repo, &["tag", "v1"]);
+    let rev = git(&repo, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", repo.display());
+    let app = |name: &str| {
+        let p = dir.0.join(name);
+        fs::create_dir(&p).unwrap();
+        run(&p, &["init", name], 0);
+        fs::write(
+            p.join("main.tyl"),
+            r#"import "lib";fn main()->i64{lib::value()}"#,
+        )
+        .unwrap();
+        p
+    };
+    let a = app("first");
+    let b = app("second");
+    let c = app("third");
+    let add = ["add", "lib", "--git", &url, "--tag", "v1"];
+    run_cached(&a, &cache, &add, 0);
+    let lock = fs::read(a.join("tyle.lock")).unwrap();
+    assert!(!a.join(".tyle-cache").exists());
+    let hash = fs::read_dir(cache.join("v1"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "json"))
+        .unwrap();
+    fs::write(&hash, "broken").unwrap();
+    run_cached(&a, &cache, &["run", "."], 1);
+    run_cached(&a, &cache, &["fetch"], 0);
+    assert_eq!(lock, fs::read(a.join("tyle.lock")).unwrap());
+    // With no upstream, a new lock can be generated from either reference.
+    fs::remove_dir_all(&repo).unwrap();
+    run_cached(&b, &cache, &add, 0);
+    run_cached(&c, &cache, &["add", "lib", "--git", &url, "--rev", &rev], 0);
+    for p in [&a, &b, &c] {
+        assert_eq!(run_cached(p, &cache, &["run", "."], 0).stdout, b"42\n");
+    }
+    // Reject unpinned input even when the shared index knows the tag.
+    fs::remove_file(c.join("tyle.lock")).unwrap();
+    run_cached(&c, &cache, &["check", "."], 1);
+    run_cached(&c, &cache, &["vendor"], 1);
+    #[cfg(unix)]
+    {
+        let external = dir.0.join("outside");
+        fs::create_dir(&external).unwrap();
+        std::os::unix::fs::symlink(&external, a.join("vendor")).unwrap();
+        run_cached(&a, &cache, &["vendor"], 1);
+        assert!(fs::read_dir(external).unwrap().next().is_none());
+        fs::remove_file(a.join("vendor")).unwrap();
+    }
+    run_cached(&a, &cache, &["vendor"], 0);
+    let snapshot = a.join("vendor/tyle").join(hash.file_name().unwrap());
+    let bytes = fs::read(&snapshot).unwrap();
+    fs::write(&snapshot, "{}").unwrap();
+    run_cached(&a, &cache, &["check", "."], 1);
+    fs::write(&snapshot, &bytes).unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+    run_cached(&a, &cache, &["vendor"], 0);
+    assert_eq!(run_cached(&a, &cache, &["run", "."], 0).stdout, b"42\n");
+    run_cached(&b, &cache, &["check", "."], 1);
+    assert!(!cache.exists());
+    // A legacy local cache is read without writes until an explicit fetch.
+    fs::create_dir(b.join(".tyle-cache")).unwrap();
+    fs::write(
+        b.join(".tyle-cache").join(hash.file_stem().unwrap()),
+        &bytes,
+    )
+    .unwrap();
+    run_cached(&b, &cache, &["check", "."], 0);
+    assert!(!cache.exists());
+    run_cached(&b, &cache, &["fetch"], 0);
+    assert_eq!(fs::read(hash).unwrap(), bytes);
+    assert_eq!(fs::read(a.join("tyle.lock")).unwrap(), lock);
+}
+
+#[test]
+fn cache_location_is_configurable_and_read_only() {
+    let d = temp("xdg-cache");
+    let output = Command::new(env!("CARGO_BIN_EXE_tyle"))
+        .env_remove("TYLE_MODULE_CACHE")
+        .env("XDG_CACHE_HOME", &d.0)
+        .args(["cache", "dir"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        d.0.join("tyle/modules").to_str().unwrap()
+    );
+    assert!(!d.0.join("tyle").exists());
+    run_cached(&d.0, Path::new("relative"), &["cache", "dir"], 1);
+}
+
+#[test]
+fn tree_shaking_drops_unused_packages_and_preserves_file_aliases() {
+    let d = temp("shake-project");
+    let root = &d.0;
+    run(root, &["init", "example.org/shake"], 0);
+    for (name, n) in [("one", 40), ("two", 2), ("debug", 100)] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(
+            root.join(name).join("helpers.tyl"),
+            format!("pub fn value()->i64{{{n}}} pub fn unused()->i64{{-1}}"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("main.tyl"),
+        r#"import "local/one" as ui;
+        import "local/debug" as dev;
+        pub fn diagnostics()->i64{dev::value()}
+        fn main()->i64{ui::value()+second()}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("second.tyl"),
+        r#"import "local/two" as ui;fn second()->i64{ui::value()}"#,
+    )
+    .unwrap();
+    run(
+        root,
+        &["bundle", ".", "--tree-shake", "-o", "default.tylb"],
+        0,
+    );
+    assert!(
+        fs::read_to_string(root.join("default.tylb"))
+            .unwrap()
+            .contains("diagnostics")
+    );
+    run(
+        root,
+        &["bundle", ".", "--entry", "main", "-o", "app.tylb"],
+        0,
+    );
+    let archive = fs::read_to_string(root.join("app.tylb")).unwrap();
+    for removed in ["unused", "diagnostics", "debug"] {
+        assert!(!archive.contains(removed), "{archive}");
+    }
+    assert_eq!(run(root, &["run", "app.tylb"], 0).stdout, b"42\n");
+    run(
+        root,
+        &["bundle", ".", "--entry", "absent", "-o", "app.tylb"],
+        1,
+    );
+    assert_eq!(fs::read_to_string(root.join("app.tylb")).unwrap(), archive);
+}
+
+#[test]
+fn usage_commands_reject_duplicate_scalars_and_accept_multiple_entries() {
+    let d = temp("usage");
+    let dir = &d.0;
+    fs::write(
+        dir.join("app.tyl"),
+        include_bytes!("../../../examples/inspect.tyl"),
+    )
+    .unwrap();
+    let help = run(dir, &["bundle", "--help"], 0);
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("--tree-shake")
+    );
+    for args in [
+        &["check", "--json", "--json", "app.tyl"][..],
+        &["run", "--fuel", "1", "--fuel", "2", "app.tyl"],
+        &["bundle", "app.tyl", "-o", "a.tylb", "--output", "b.tylb"],
+    ] {
+        assert!(run(dir, args, 3).stderr.starts_with(b"E400"));
+    }
+    run(
+        dir,
+        &[
+            "bundle",
+            "app.tyl",
+            "--entry",
+            "main",
+            "--entry",
+            "debug_upload",
+            "--output",
+            "both.tylb",
+        ],
+        0,
+    );
+    let archive = fs::read_to_string(dir.join("both.tylb")).unwrap();
+    assert!(
+        archive.contains("debug_upload")
+            && archive.contains("upload")
+            && !archive.contains("unused")
+    );
 }

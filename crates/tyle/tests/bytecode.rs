@@ -18,16 +18,29 @@ fn load_without_source_compiler() {
         op,
         span: Span { start: 0, end: 1 },
     };
-    let ir = ir::verify(Box::new([Function {
-        name: "main".into(),
-        params: 0,
-        result: Type::I64,
-        regs: Box::new([Type::I64]),
-        code: Box::new([ins(Op::Const(0, Value::I64(42))), ins(Op::Return(0))]),
-    }]))
+    let mut registry = tyle::Registry::default();
+    registry.expose("main").unwrap();
+    let ir = ir::verify_with(
+        registry,
+        Box::new([Function {
+            name: "main".into(),
+            params: 0,
+            result: Type::I64,
+            regs: Box::new([Type::I64]),
+            code: Box::new([ins(Op::Const(0, Value::I64(42))), ins(Op::Return(0))]),
+        }]),
+    )
     .unwrap();
     let mut bytes = ir.to_bytecode().unwrap();
-    run(&Module::from_bytecode(&bytes).unwrap());
+    let loaded = Module::from_bytecode(&bytes).unwrap();
+    run(&loaded);
+    #[tyle::import]
+    trait Entry {
+        fn main() -> i64;
+    }
+    let entry = Entry::new(&loaded).unwrap();
+    drop(loaded);
+    assert_eq!(entry.main().unwrap(), 42);
     for n in 0..bytes.len() {
         assert!(Module::from_bytecode(&bytes[..n]).is_err());
     }

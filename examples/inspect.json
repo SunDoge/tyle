@@ -1,0 +1,5 @@
+{
+  "image": { "component": "image", "resource": 0, "feature": "svg", "rust": "image", "cost": 10 },
+  "translate": { "translation": 0, "rust": "translate", "cost": 2 },
+  "upload": { "capability": "network" }
+}

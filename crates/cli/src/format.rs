@@ -1,6 +1,5 @@
 //! Format only whitespace. Re-lex the result before offering a replacement.
 use std::{
-    ffi::OsString,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -295,21 +294,7 @@ fn stdin(check: bool) -> Result<bool, String> {
     Ok(true)
 }
 
-pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
-    let mut check = false;
-    let mut paths = Vec::<PathBuf>::new();
-    for arg in args {
-        if arg == "--check" && !check {
-            check = true
-        } else if arg == "-" {
-            paths.push(arg.into())
-        } else if arg.to_string_lossy().starts_with('-') {
-            eprintln!("E400 usage: tyle fmt [--check] [PATH ...]");
-            return ExitCode::from(3);
-        } else {
-            paths.push(arg.into())
-        }
-    }
+pub fn command(check: bool, mut paths: Vec<PathBuf>) -> ExitCode {
     if paths.iter().any(|p| p == Path::new("-")) {
         if paths.len() != 1 {
             eprintln!("E400 stdin cannot be combined with file paths");

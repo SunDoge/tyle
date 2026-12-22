@@ -325,3 +325,28 @@ fn recursive_return_keeps_pending_cleanup() {
         },
     );
 }
+
+#[test]
+fn guard_evaluates_once_and_drains_only_exited_scopes() {
+    exercise(
+        r#"
+        import fn release(id:i64);
+        fn test(x:i64)->bool { release(x); x==1 }
+        fn reason()->i64 { release(3); 42 }
+        fn main()->i64 {
+            defer release(6);
+            let r=try {
+                defer release(4);
+                ensure(test(1), reason())?;
+                ensure(test(2), reason())?;
+                1/0
+            };
+            release(5);
+            r.err().unwrap_or(0)
+        }"#,
+        |vm, events| {
+            assert_eq!(vm.call("main", &[], 5000), Ok(Value::I64(42)));
+            assert_eq!(*events.lock().unwrap(), [1, 2, 3, 4, 5, 6]);
+        },
+    );
+}

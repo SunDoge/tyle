@@ -177,6 +177,12 @@ impl Host {
         self.depth = depth;
         self
     }
+    /// Include argument and result types from a `#[tyle::import]` group in
+    /// the generated SDK. This grants no access to Rust functions.
+    pub fn imports<I: Imports>(mut self) -> Self {
+        I::collect_types(&mut self.types);
+        self
+    }
     /// Add a type used only by script entry points.
     pub fn ty<T: Tyle>(mut self) -> Self {
         self.types.add::<T>();
@@ -256,13 +262,17 @@ impl Host {
             install,
         ))
     }
-    fn append_sdk(&self, input: &mut String) -> Result<(), BindError> {
+    fn validate_bindings(&self) -> Result<(), BindError> {
         if let Some(name) = &self.invalid {
             return Err(BindError::InvalidName { name: name.clone() });
         }
         if let Some(name) = &self.types.conflict {
             return Err(BindError::TypeConflict { name: name.clone() });
         }
+        Ok(())
+    }
+    fn append_sdk(&self, input: &mut String) -> Result<(), BindError> {
+        self.validate_bindings()?;
         if !self.types.text.is_empty() || !self.imports.is_empty() {
             if !input.is_empty() {
                 input.push('\n');
@@ -347,8 +357,24 @@ impl Host {
         check_source_size(source.len())?;
         let mut input = source.to_owned();
         self.append_sdk(&mut input)?;
-        let grants: Vec<_> = self.imports.into_iter().map(|b| b.install).collect();
         let (verified, artifacts) = compiler.compile(input)?;
+        Ok((self.attach(verified)?, artifacts))
+    }
+
+    /// Attach explicit grants to an already verified module. The source must
+    /// include its own SDK declarations. All links are checked before return.
+    pub fn link(self, verified: vm::VerifiedModule) -> Result<Script, BindError> {
+        let script = self.attach(verified)?;
+        script.runtime()?;
+        Ok(script)
+    }
+
+    fn attach(self, verified: vm::VerifiedModule) -> Result<Script, BindError> {
+        self.validate_bindings()?;
+        if self.depth == 0 {
+            return Err(Trap::StackLimit.into());
+        }
+        let grants: Vec<_> = self.imports.into_iter().map(|b| b.install).collect();
         // Compile before packing the IR to avoid retaining an expanded copy.
         #[cfg(feature = "jit")]
         let jit = host_jit::Entries::compile(self.jit, &verified, self.depth)?;
@@ -376,7 +402,7 @@ impl Host {
             step_limit: self.step_limit,
             fuel: self.fuel,
         };
-        Ok((script, artifacts))
+        Ok(script)
     }
 }
 

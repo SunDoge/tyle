@@ -1,4 +1,6 @@
+pub mod bundle;
 pub mod extension;
+pub mod inspect;
 mod tail_recursion;
 mod target;
 pub use target::{Target, Width};

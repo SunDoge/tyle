@@ -1,4 +1,5 @@
 //! Rust bindings generate ordinary Tyle declarations and explicit grants.
+mod imports;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
@@ -639,4 +640,23 @@ fn opaque_methods(item: &syn::ItemImpl) -> syn::Result<Tokens> {
             }
         }
     })
+}
+
+/// Turn a trait-shaped list of public Tyle functions into an owned Rust caller.
+/// Bind once with `Api::new(&module)`. Each synchronous method returns
+/// `Result<ReturnType, tyle::Failure>` and uses a fresh VM without host grants.
+/// Defaults are 32 frames and 50,000 fuel. Override on the group or method.
+///
+/// ```ignore
+/// #[tyle::import(depth = 16)]
+/// pub trait Api {
+///     #[tyle(fuel = 500)]
+///     fn add(a: i64, b: i64) -> i64;
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn import(attr: TokenStream, input: TokenStream) -> TokenStream {
+    imports::expand(attr.into(), parse_macro_input!(input as syn::ItemTrait))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }

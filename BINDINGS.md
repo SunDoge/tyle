@@ -21,6 +21,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 低层使用 `runtime.grant_output(module.registry(), OutputStream::Stdout, out.clone())`。未授权的流在链接时返回 PermissionDenied。每个调用在持锁状态下同步写入并刷新，失败触发 T015 HostError，可能已经写出部分内容。不要在进入脚本时持有同一把锁。共享缓冲区跨调用保留，处理外部输入时请给 writer 设置容量和超时限制。fuel 不限制宿主阻塞时间。
 
+## 从 Rust 绑定一组 Tyle 入口
+
+`#[tyle::import]` 将一组函数声明转换为同名 Rust 结构体。构造时一次检查所有入口的可见性、参数顺序和返回类型，成功后可直接调用方法。
+
+```rust
+#[tyle::import]
+trait Panel {
+    fn title() -> String;
+    #[tyle(depth = 8, fuel = 500)]
+    fn add(left: i64, right: i64) -> i64;
+}
+
+let module = tyle::Module::compile(r#"
+    pub fn title() -> str { return "Panel"; }
+    pub fn add(left: i64, right: i64) -> i64 { return left + right; }
+"#).unwrap();
+let panel = Panel::new(&module).unwrap();
+assert_eq!(panel.title().unwrap(), "Panel");
+assert_eq!(panel.add(2, 3).unwrap(), 5);
+```
+
+- 构建时用 `tyle::Host::new().imports::<Panel>().sdk()?` 自动收集输入和输出的类型声明，包含实现 `#[derive(tyle::Tyle)]` 的嵌套类型。脚本仍需显式定义同名公开函数。
+- 运行时可用 `Module::from_bytecode` 替代源码编译。生成的调用器仅依赖 VM，持有原模块和已验证的函数索引。热更新时先构造新调用器并校验业务数据，全部成功后再替换旧实例。
+- 签名省略 `self`。生成的方法接收 `&self`，返回 `Result<T, tyle::Failure>`。绑定失败时 `tyle::ImportError` 包含入口名和具体的 `Trap`。方法名 `new` 保留给构造函数。
+- 每次调用创建独立 VM，默认栈深 32、执行预算 50,000。可用 `#[tyle::import(depth = 16, fuel = 1000)]` 统一调整，方法级参数优先。支持同步函数和自有返回值。需要共享堆、宿主授权或异步运行时，使用 `Module::function` 及 `Callback` 手动传入 VM。
+- `#[tyle::export]` 用于相反方向，向脚本开放 Rust 函数。`Host::imports` 只收集类型，不授予脚本调用宿主函数的权限。
+
 ## 最短路径
 
 在 Rust 宿主中依赖 `tyle`，用 `Host` 声明脚本可以调用的函数。下面的脚本直接调用 Rust 闭包。

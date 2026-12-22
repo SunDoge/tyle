@@ -7,6 +7,7 @@ pub(super) struct Boundary {
     // Every error edge initializes the same payload register. The tail
     // determines the success type, so defer constructing Err until the join.
     cleanup_base: usize,
+    hint: Option<Type>,
     error: Option<Reg>,
     pub exits: Vec<usize>,
 }
@@ -32,6 +33,7 @@ impl<'a> Builder<'a> {
         let base = self.defers.len();
         self.tries.push(Boundary {
             cleanup_base: base,
+            hint: hint.map(|(_, e)| e),
             ..Boundary::default()
         });
         self.scopes.push(BTreeMap::new());
@@ -68,6 +70,45 @@ impl<'a> Builder<'a> {
             self.patch(done);
         }
         Ok(out)
+    }
+
+    // Produce a normal Result. Only the caller's explicit ? propagates it.
+    pub(super) fn ensure(
+        &mut self,
+        args: &[Expr<'a>],
+        expected: Option<Annotation>,
+        s: Span,
+    ) -> Result<Reg> {
+        let [cond, error] = args else {
+            return Err(arity(s));
+        };
+        let unit = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
+        let condition = self.check(cond, Type::Bool)?;
+        let failed = self.emit(Op::JumpIfFalse(condition, 0), cond.span);
+        let done = self.emit(Op::Jump(0), s);
+        self.patch(failed);
+        let hint = expected
+            .and_then(|a| self.types.result_parts(a.ty).map(|(_, e)| e))
+            .or_else(|| {
+                // Shorthand variants need an enum even when ? infers its operand.
+                if !matches!(error.kind, Expression::Construct(None, ..)) {
+                    return None;
+                }
+                match self.tries.last() {
+                    Some(b) => b.hint.or_else(|| b.error.map(|r| self.regs[r])),
+                    None => self.types.result_parts(self.result).map(|(_, e)| e),
+                }
+            });
+        let value = self.contextual(error, hint.map(Annotation::plain))?;
+        let ty = self.result_type(unit, self.regs[value], s)?;
+        let result = self.reg(ty, s)?;
+        self.emit(Op::Pack(result, 1, Box::new([value])), error.span);
+        let end = self.emit(Op::Jump(0), s);
+        self.patch(done);
+        let ok = self.void_value(unit, s)?;
+        self.emit(Op::Pack(result, 0, Box::new([ok])), s);
+        self.patch(end);
+        Ok(result)
     }
 
     pub(super) fn propagate(&mut self, e: &Expr<'a>, s: Span) -> Result<Reg> {
