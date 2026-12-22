@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1](https://github.com/SunDoge/tyle/compare/v0.3.0...v0.3.1) - 2026-12-22
+
+### Added
+
+- *(cli)* expose formatter and language server for embedded hosts
+- *(cli)* parse commands with usage-rs and expose bundle tree shaking
+- *(package)* share verified Git snapshots and vendor locked dependencies
+- *(package)* support local path dependencies and portable source bundles
+- *(inspect)* analyze reachable host imports and generate Rust bindings
+- *(runtime)* add host-controlled output and improve GC under allocation pressure
+- add C AOT, bidirectional Rust bindings and typed isolate messaging
+- *(bindings)* generate typed Rust callers with #[tyle::import]
+- *(vm)* merge optional bytecode loading through verified shared IR
+- *(vm)* load verified bytecode without linking the compiler
+- *(compiler)* tree shake source bundles from selected entry points
+- *(compiler)* support ensure and eager or lazy error context
+- *(compiler)* merge Option and Result helpers with current type checking
+- *(compiler)* merge optional semicolons for standalone trailing blocks
+- *(compiler)* allow standalone trailing blocks to omit semicolons
+- *(compiler)* add lazy recovery, conversions and nested Option and Result helpers
+
+### Other
+
+- *(vm)* add runtime feature selection, metered map probes and idle GC steps
+
 ## [0.3.0](https://github.com/SunDoge/tyle/compare/v0.2.1...v0.3.0) - 2026-12-20
 
 ### Added
