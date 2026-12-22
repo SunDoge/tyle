@@ -153,3 +153,76 @@ fn trailing_method_defaults_and_labels_skip_the_receiver() {
     assert_eq!(result(&src.replace("b: 4", "b: 5, a: 3")), Value::I64(36));
     assert!(compile(src.replace("b: 4", "self: p").as_bytes()).is_err());
 }
+
+#[test]
+fn block_calls_are_self_delimiting_statements() {
+    let src = r#"
+        #[trailing] fn panel(#[noescape] body:fn()->void) { body(); }
+        struct Row { id:i64 }
+        impl Row {
+            #[trailing] fn show(self, #[noescape] body:fn(i64)->void) { body(self.id); }
+        }
+        fn main()->i64 {
+            let mut n=0;
+            let row=Row {id:2};
+            panel() {
+                row.show() |x| { n=n+x; }
+                panel() { n=n+1; }
+            }
+            if true { panel() { n=n+4; } }
+            if false { panel() {} } else { panel() { n=n+8; } }
+            for i in 0..2 { panel() { n=n+1; } }
+            panel() { if true { n=n+16; } else { row.show() |_| {} } }
+            panel() { if false { panel() {} } else { n=n+32; } };
+            n
+        }
+    "#;
+    assert_eq!(result(src), Value::I64(65));
+}
+
+#[test]
+fn implicit_block_terminator_preserves_value_rules() {
+    let header = "#[trailing] fn get(#[noescape] body:fn()->i64)->i64 { body() }";
+    assert_eq!(
+        result(&format!("{header} fn main()->i64 {{ get() {{ 42 }} }}")),
+        Value::I64(42)
+    );
+    for body in [
+        "get() { 1 } 42",
+        "if true { get() { 1 } } 42",
+        "let n=get() { 1 } n",
+        "return get() { 1 }",
+        "if true { get() { 1 } } else {}",
+        "if true {} else { get() { 1 } }",
+    ] {
+        assert!(
+            compile(format!("{header} fn main()->i64 {{ {body} }}").as_bytes()).is_err(),
+            "{body}"
+        );
+    }
+    assert!(compile(b"fn plain(){} fn main(){ plain() plain(); }").is_err());
+}
+
+#[test]
+fn expression_continuations_take_priority_over_block_terminators() {
+    let header = "#[trailing] fn get(#[noescape] body:fn()->i64)->i64 { body() }";
+    for expr in [
+        "get() { 43 }\n- 1",
+        "if true { get() { 43 } } else { get() { 0 } }\n- 1",
+        "if false { get() { 1 } } else if true { get() { 43 } } else { get() { 0 } } - 1",
+    ] {
+        assert_eq!(
+            result(&format!("{header} fn main()->i64 {{ {expr} }}")),
+            Value::I64(42)
+        );
+    }
+    let panel = "#[trailing] fn panel(#[noescape] body:fn()->void) { body(); }";
+    for next in ["(42)", "-42", "[42].len()"] {
+        let src = format!("{panel} fn main()->i64 {{ panel() {{}}\n{next} }}");
+        assert!(compile(src.as_bytes()).is_err(), "{src}");
+        assert!(
+            compile(src.replace("}\n", "};\n").as_bytes()).is_ok(),
+            "{src}"
+        );
+    }
+}

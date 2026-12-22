@@ -101,6 +101,16 @@ pub struct Expr<'a> {
     pub kind: Expression<'a>,
     height: usize,
 }
+
+impl Expr<'_> {
+    fn is_block_call(&self) -> bool {
+        matches!(
+            self.kind,
+            Expression::Trailing(..) | Expression::MethodTrailing(..)
+        )
+    }
+}
+
 pub struct Arm<'a> {
     pub pattern: Expr<'a>,
     pub guard: Option<Expr<'a>>,
@@ -635,7 +645,7 @@ fn parse_tokens<'a>(
         }
         if owner.is_none() && p.peek().text == "const" {
             let t = p.peek();
-            let kind = p.simple_statement(t, 0)?;
+            let kind = p.simple_statement(t, 0, false)?;
             constants.push(Stmt {
                 span: p.range(t),
                 kind,
@@ -1228,7 +1238,7 @@ impl<'a> Parser<'a> {
                 }
                 "if" => {
                     self.take()?;
-                    match self.conditional(t, depth, false)? {
+                    match self.conditional(t, depth, false, tail)? {
                         Tail(expr) => {
                             let expr = self.tail(expr, 0, depth, true)?;
                             if tail && self.peek().text == "}" {
@@ -1240,30 +1250,7 @@ impl<'a> Parser<'a> {
                         stmt => stmt,
                     }
                 }
-                _ if tail
-                    && !matches!(
-                        t.text,
-                        "const"
-                            | "let"
-                            | "return"
-                            | "defer"
-                            | "task"
-                            | "yield"
-                            | "break"
-                            | "continue"
-                    )
-                    && self.assignment().is_none() =>
-                {
-                    let expr = self.expr(0, 0)?;
-                    if self.eat(";") {
-                        VoidCall(expr)
-                    } else if self.peek().text == "}" {
-                        Tail(expr)
-                    } else {
-                        return Err(syntax(self.peek().span));
-                    }
-                }
-                _ => self.simple_statement(t, depth)?,
+                _ => self.simple_statement(t, depth, tail)?,
             };
             out.push(Stmt {
                 span: self.range(t),
@@ -1316,7 +1303,7 @@ impl<'a> Parser<'a> {
                 .is_some_and(|t| t.text == "=" && rest[n - 1].span.end == t.span.start))
         .then_some((Some(op), n + 1))
     }
-    fn simple_statement(&mut self, t: Token, depth: usize) -> Result<Statement<'a>> {
+    fn simple_statement(&mut self, t: Token, depth: usize, tail: bool) -> Result<Statement<'a>> {
         use Statement::*;
         let stmt = match t.text {
             "const" => {
@@ -1433,21 +1420,45 @@ impl<'a> Parser<'a> {
                 }
                 Assign(name, value)
             }
-            _ => VoidCall(self.expr(0, 0)?),
+            _ => {
+                let expr = self.expr(0, 0)?;
+                if tail && self.peek().text == "}" {
+                    return Ok(Tail(expr));
+                }
+                if expr.is_block_call() && self.tokens[self.pos - 1].text == "}" {
+                    self.eat(";");
+                } else {
+                    self.expect(";")?;
+                }
+                return Ok(VoidCall(expr));
+            }
         };
         self.expect(";")?;
         Ok(stmt)
     }
-    fn conditional(&mut self, t: Token, depth: usize, required: bool) -> Result<Statement<'a>> {
+    // Preserve the ordinary expression grammar across a closing brace,
+    // including when an operator starts the next line.
+    fn can_continue_tail(&self) -> bool {
+        matches!(self.peek().text, "}" | "?" | "." | "(" | "[" | ".." | "..=")
+            || infix(&self.tokens[self.pos..]).is_some()
+    }
+
+    fn conditional(
+        &mut self,
+        t: Token,
+        depth: usize,
+        required: bool,
+        tail: bool,
+    ) -> Result<Statement<'a>> {
         let cond = self.expression(0, 0, false)?;
-        let yes = self.block_inner(depth + 1, true)?;
+        let mut yes = self.block_inner(depth + 1, true)?;
         let has_else = self.eat("else");
-        let no = if !has_else {
+        let mut no = if !has_else {
             vec![]
         } else if self.peek().text == "if" {
             self.node(depth + 1)?;
             let next = self.take()?;
-            let kind = self.conditional(next, depth + 1, required)?;
+            let kind = self.conditional(next, depth + 1, required, tail)?;
             vec![Stmt {
                 kind,
                 span: self.range(next),
@@ -1455,6 +1466,19 @@ impl<'a> Parser<'a> {
         } else {
             self.block_inner(depth + 1, true)?
         };
+        // A closing brace alone does not make a block call a branch result
+        // when the enclosing if is a statement.
+        if !required && (!has_else || !tail || !self.can_continue_tail()) {
+            for branch in [&mut yes, &mut no] {
+                if let Some(mut last) = branch.pop() {
+                    last.kind = match last.kind {
+                        Statement::Tail(expr) if expr.is_block_call() => Statement::VoidCall(expr),
+                        kind => kind,
+                    };
+                    branch.push(last);
+                }
+            }
+        }
         let has_value =
             |branch: &[Stmt]| matches!(branch.last().map(|s| &s.kind), Some(Statement::Tail(_)));
         if !required && !has_value(&yes) && !has_value(&no) {
@@ -1800,7 +1824,7 @@ impl<'a> Parser<'a> {
         let kind = match t.text {
             "if" => {
                 self.nested += depth + 1;
-                let Statement::Tail(expr) = self.conditional(t, 0, true)? else {
+                let Statement::Tail(expr) = self.conditional(t, 0, true, true)? else {
                     unreachable!()
                 };
                 self.nested -= depth + 1;

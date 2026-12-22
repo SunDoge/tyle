@@ -353,10 +353,14 @@ impl<'a> Builder<'a> {
         if self.types.name(self.result) != "void" {
             return Err(mismatch(s));
         }
-        let r = self.reg(self.result, s)?;
-        self.emit(Op::Pack(r, 0, Box::new([])), s);
+        let r = self.void_value(self.result, s)?;
         self.emit(Op::Return(r), s);
         Ok(())
+    }
+    fn void_value(&mut self, ty: Type, s: Span) -> Result<Reg> {
+        let r = self.reg(ty, s)?;
+        self.emit(Op::Pack(r, 0, Box::new([])), s);
+        Ok(r)
     }
     fn check_binding(&self, t: Token) -> Result<()> {
         if t.text == "_"
@@ -884,6 +888,11 @@ impl<'a> Builder<'a> {
             Some(value)
         } else if self.statements(body)? {
             None
+        } else if let Some(hint) = expected
+            && self.types.name(hint.ty) == "void"
+        {
+            // A statement-only branch can join a void trailing call.
+            Some(self.void_value(hint.ty, s)?)
         } else {
             return Err(diag("E252", "branch must produce a value or exit", s));
         };
