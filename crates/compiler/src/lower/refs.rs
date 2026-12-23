@@ -24,7 +24,10 @@ impl<'a> Builder<'a> {
     // Allocate once at the declaration, including on each loop iteration.
     // Conditional address-taking must never split the storage of a binding.
     pub(super) fn promote(&mut self, name: Token, reg: Reg, mutable: bool) -> Result<()> {
-        let Some(uses) = self.addressed.and_then(|names| names.get(name.text)) else {
+        let Some(uses) = self
+            .addressed
+            .and_then(|names| names.get(local_name(name.text)))
+        else {
             return Ok(());
         };
         *self.work = self

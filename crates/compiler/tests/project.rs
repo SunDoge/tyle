@@ -689,3 +689,69 @@ fn reference_permissions_cross_package_boundaries() {
         Ok(Value::I64(42))
     );
 }
+
+#[test]
+fn entry_function_does_not_reserve_locals_in_sdk_or_dependencies() {
+    for prelude in [true, false] {
+        let mut files = Files::default();
+        let entry = if prelude {
+            "fn flag()->i64{40} fn main()->i64{flag()+strip()}"
+        } else {
+            r#"import "sdk"; fn flag()->i64{40} fn main()->i64{flag()+sdk::strip()}"#
+        };
+        files.add("entry", "main", entry);
+        let sdk = "pub fn strip()->i64{let flag=2;flag}";
+        files.add("sdk", "sdk", sdk);
+        let mut p = Project::default();
+        p.enable_index();
+        let m = if prelude {
+            p.compile_with_prelude("entry", &mut files, true, "sdk")
+        } else {
+            p.compile("entry", &mut files, true)
+        }
+        .unwrap();
+        let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+        let mut frames = [Frame::default(); 8];
+        assert_eq!(
+            Vm::new(&m, &mut slots, &mut frames).call("main", &[], 1000),
+            Ok(Value::I64(42))
+        );
+        assert_eq!(
+            p.local_at(Some("sdk/sdk.tyl"), sdk.rfind("flag").unwrap())
+                .unwrap()
+                .1,
+            "i64"
+        );
+    }
+}
+
+#[test]
+fn sdk_locals_keep_lexical_scope_when_entry_defines_a_function() {
+    let compile = |sdk: &str| {
+        let mut files = Files::default();
+        files.add(
+            "entry",
+            "main",
+            "fn flag()->i64{40} fn main()->i64{flag()+strip()}",
+        );
+        files.add("sdk", "sdk", sdk);
+        Project::default().compile_with_prelude("entry", &mut files, true, "sdk")
+    };
+    let m = compile(
+        "struct Options{flag:i64}
+        fn read(flag:i64)->i64{Options{flag}.flag}
+        pub fn strip()->i64{let mut flag=1;let p=&mut flag;p.*+=1;read(flag:flag)}",
+    )
+    .unwrap();
+    let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    assert_eq!(
+        Vm::new(&m, &mut slots, &mut frames).call("main", &[], 1000),
+        Ok(Value::I64(42))
+    );
+    for body in ["flag()", "if false {let flag=1;} flag()", "let f=flag;f()"] {
+        let e = compile(&format!("pub fn strip()->i64{{{body}}}")).unwrap_err();
+        assert_eq!(e.code, "E251", "{body} {e:?}");
+        assert!(!e.message.contains('$'));
+    }
+}

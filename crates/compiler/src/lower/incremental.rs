@@ -26,7 +26,8 @@ fn tokens(ts: &[Token], base: Option<usize>) -> Vec<u8> {
                 | ((t.validates as u8) << 1)
                 | ((t.type_parameter as u8) << 2)
                 | ((t.protected as u8) << 3)
-                | ((t.attribute.is_some() as u8) << 4),
+                | ((t.attribute.is_some() as u8) << 4)
+                | ((t.local_only as u8) << 5),
         );
         if let Some(attr) = t.attribute {
             key = postcard::to_extend(&attr, key).expect("infallible attribute encoding");

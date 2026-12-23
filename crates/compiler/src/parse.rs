@@ -20,8 +20,16 @@ pub struct Token<'a> {
     pub(crate) validates: bool,
     pub(crate) attribute: Option<Attribute>,
     pub(crate) protected: bool,
+    pub(crate) local_only: bool,
     pub type_parameter: bool,
 }
+// The lexer cannot produce '$'. A package-local lookup may never fall
+// through to an unqualified entry function with the same spelling.
+pub(crate) const LOCAL_PREFIX: &str = "local$";
+pub(crate) fn local_name(name: &str) -> &str {
+    name.strip_prefix(LOCAL_PREFIX).unwrap_or(name)
+}
+
 impl<'a> Token<'a> {
     pub(super) fn new(text: &'a str, span: Span) -> Self {
         Self {
@@ -32,6 +40,7 @@ impl<'a> Token<'a> {
             validates: false,
             attribute: None,
             protected: false,
+            local_only: false,
             type_parameter: false,
         }
     }
@@ -123,7 +132,7 @@ impl<'a> Expr<'a> {
         let mut path = Vec::new();
         loop {
             match &expr.kind {
-                Expression::Name(name) => return Some((name, path)),
+                Expression::Name(name) => return Some((local_name(name), path)),
                 Expression::Field(base, field) => {
                     path.push(Some(field.text));
                     expr = base;
@@ -1244,7 +1253,12 @@ impl<'a> Parser<'a> {
                     }
                 };
                 *height = (*height).max(1 + e.height);
-                fields.push((n, e));
+                // In a shorthand initializer only the value is a lexical lookup.
+                let label = n.map(|field| Token {
+                    text: local_name(field.text),
+                    ..field
+                });
+                fields.push((label, e));
                 if self.eat(end) {
                     break;
                 }
