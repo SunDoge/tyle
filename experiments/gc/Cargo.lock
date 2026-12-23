@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-compiler"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bumpalo",
  "serde",
@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-ir"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "arrayvec",
  "snafu",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-vm"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "arrayvec",
  "snafu",
