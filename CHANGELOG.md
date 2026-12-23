@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/SunDoge/tyle/compare/v0.3.1...v0.4.0) - 2026-12-23
+
+### Added
+
+- *(compiler)* reuse checked packages across incremental builds
+- *(bindgen)* generate Rust export catalogs and validate receiver-free interface SDKs
+- *(language)* [**breaking**] add explicit references and simplify interface declarations
+- *(language)* [**breaking**] add explicit mut parameters and shared Ref field updates
+- *(test)* support parameterized cases, static discovery and JSON reports
+- *(lsp)* cache diagnostics and symbol indexes with Salsa
+- *(analysis)* add source lints, strict checks and host call policies
+- *(compiler)* support first-argument pipelines with |>
+
+### Fixed
+
+- *(compiler)* reduce recursive parser stack usage for nested blocks and expressions
+
+### Other
+
+- *(merge)* sync main and align bindgen with workspace 0.3.1
+- *(merge)* integrate feat/typed-script-imports into main
+- *(vm)* optimize struct field updates and eliminate non-escaping local references
+
 ## [0.3.1](https://github.com/SunDoge/tyle/compare/v0.3.0...v0.3.1) - 2026-12-22
 
 ### Added
