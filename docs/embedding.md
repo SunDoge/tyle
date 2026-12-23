@@ -162,7 +162,7 @@ cargo test --locked -p tyle-compiler --test host_allocator --test allocator_edge
 
 | 特性 | 启用的脚本能力 |
 |---|---|
-| `collections` | Vec 和 Map 的构建、访问与更新，Cell 的集合操作 |
+| `collections` | Vec 和 Map 的构建、访问与更新，Ref 的集合操作 |
 | `stdlib` | Library 指令，包括数学、位运算、格式化、字符串和集合方法，自动启用 collections |
 | `json` | JSON 编解码，自动启用 collections |
 | `reflection` | 运行时查询名称、字段、变体和方法，自动启用 collections |

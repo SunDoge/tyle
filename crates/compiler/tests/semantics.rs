@@ -10,7 +10,7 @@ fn reject(src: &str, code: &str) {
 
 #[test]
 fn comparison_is_a_type_property() {
-    for x in ["Vec<i64>()", "Map<str,i64>()", "Cell<i64>(1)", "[] || 1"] {
+    for x in ["Vec<i64>()", "Map<str,i64>()", "Ref<i64>(1)", "[] || 1"] {
         reject(&format!("fn f()->bool{{let a={x};a==a}}"), "E202");
     }
     reject(
@@ -167,7 +167,7 @@ fn collection_content_comparison_is_explicit_and_metered() {
     assert_eq!(run(src), Ok(Value::Bool(true)));
     assert_eq!(support::run_main::<24>(src, 30), Err(Trap::OutOfFuel));
     reject(
-        "fn main()->bool{let x=Vec<Cell<i64>>();x.content_eq(x)}",
+        "fn main()->bool{let x=Vec<Ref<i64>>();x.content_eq(x)}",
         "E202",
     );
     reject(

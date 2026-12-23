@@ -18,12 +18,12 @@ fn opcode(n: u16, operation: usize) -> usize {
 impl Bridge {
     pub(in crate::aot) fn cell_call(&self, t: Type, op: &Native, args: &[Reg]) -> Option<String> {
         let operation = match op {
-            Native::CellNew(_) => NEW,
-            Native::CellGet => GET,
-            Native::CellSet => SET,
-            Native::CellPush => PUSH,
-            Native::CellInsertUnique => UNIQUE,
-            Native::CellRemoveValue => REMOVE,
+            Native::RefNew(_) => NEW,
+            Native::RefGet => GET,
+            Native::RefSet => SET,
+            Native::RefPush => PUSH,
+            Native::RefInsertUnique => UNIQUE,
+            Native::RefRemoveValue => REMOVE,
             _ => return None,
         };
         let id = codec::id(t);
@@ -85,12 +85,12 @@ impl codec::Codecs {
             GET,
             format!(
                 r#"
-            let value=cell.try_borrow().map_err(|_|"Cell already mutably borrowed")?;
+            let value=cell.try_borrow().map_err(|_|"Ref already mutably borrowed")?;
             enc{elem}(&value,&mut ctx.arena,budget)"#
             ),
         );
         let borrow =
-            r#"let mut current=cell.try_borrow_mut().map_err(|_|"Cell already borrowed")?;"#;
+            r#"let mut current=cell.try_borrow_mut().map_err(|_|"Ref already borrowed")?;"#;
         emit(
             SET,
             format!(
@@ -115,7 +115,7 @@ impl codec::Codecs {
         if *item == Type::I64 {
             emit(
                 LEN,
-                r#"let current=cell.try_borrow().map_err(|_|"Cell already borrowed")?;
+                r#"let current=cell.try_borrow().map_err(|_|"Ref already borrowed")?;
                 Ok(Raw::num(current.len() as u64))"#
                     .into(),
             );

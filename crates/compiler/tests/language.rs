@@ -249,7 +249,7 @@ fn mutual_recursion_and_extreme_literals() {
 }
 
 #[test]
-fn mut_is_a_local_binding_modifier() {
+fn mut_binding_syntax() {
     assert_eq!(
         run("fn main()->i64{let mut var:i64=1;let mut n=2;var=n; n=40;return var+n;}"),
         Ok(Value::I64(42))
@@ -262,7 +262,7 @@ fn mut_is_a_local_binding_modifier() {
         "fn f()->i64{let mut _=1;return 0;}",
         "fn f()->i64{let mut mut x=1;return x;}",
         "fn f()->i64{let mut x:i64;return 1;}",
-        "fn f(mut x:i64)->i64{return x;}",
+        "fn f(mut mut x:i64)->i64{return x;}",
         "fn f()->i64{for mut x in 0..1{}return 1;}",
         "fn f()->i64{let mut=1;return 1;}",
     ] {

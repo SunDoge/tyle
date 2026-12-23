@@ -297,7 +297,7 @@ Rust 调用 Tyle 导出时，顶层 `Vec<T>` 和 `Map<K,V>` 参数分别接受 `
 | `Settings`、`Edit` | `panel::types::Settings`、`panel::types::Edit` |
 | `Option<T>`、`Result<T,E>` | 标准库同名类型 |
 | `Page<str>`、`Reply<Page<str>>` | 具体类型 `types::Page__str`、`types::Reply__Page__str` |
-| `Cell<T>` | `std::rc::Rc<std::cell::RefCell<T>>`，要求 T 是 Sendable 数据 |
+| `Ref<T>` | `std::rc::Rc<std::cell::RefCell<T>>`，要求 T 是 Sendable 数据 |
 | `Vec<T>`、`Array<T,N>` | `Vec<T>`、`[T; N]` |
 | `Map<K,V>` | `Vec<(K,V)>`，保留顺序，拒绝重复键 |
 | 复合类型内的 `str`、`bytes` | `String`、`Vec<u8>` |
@@ -330,7 +330,7 @@ assert_eq!(result, Err("font too small".into()));
 
 支持通过 Vec 或 Map 间接递归的类型，例如 `struct Node { key: str, children: Vec<Node> }`。[菜单树测试](../crates/cli/tests/fixtures/aot/tree.tyl)和 [Rust 调用方](../crates/cli/tests/fixtures/aot/tree.rs)展示 JSON 导入、修改和返回。跨语言时按值展开，每组转换最多 65,536 个字段与集合元素，解码另有 64 MiB 的文本与动态集合容量预算。生成绑定时类型展开深度限制为 32，运行时每条嵌套路径最多 64 层复合值，Node 和 children 各占一层。过深的值返回 T009，Isolate 仍可复用。宿主自行构造极深的 Rust 树时，需另行考虑 Rust 自身的析构栈深。
 
-### 在 Rust 与 Tyle 之间共享 Cell
+### 在 Rust 与 Tyle 之间共享 Ref
 
 [编辑器示例](../examples/aot-rust/src/main.rs)由 Rust 持有当前设置。Tyle 的 `apply_edit` 先调用宿主持久化，成功后才调用 `current.set(saved)`。传入同一个 Rc 的多个克隆会访问同一份数据。执行期间已发生的修改在 Trap、业务错误或取消后仍然有效。需要事务语义时请像示例一样把修改放在所有可能失败的步骤之后。
 
@@ -339,9 +339,9 @@ let current = std::rc::Rc::new(std::cell::RefCell::new(settings));
 let saved = isolate.apply_edit(&mut editor, current.clone(), edit)?;
 ```
 
-- 出现在 Rust 边界的 Cell 特化通过本次调用的句柄表访问，包括 Tyle 创建的同型 Cell。其余 Cell 继续用原生堆。每次外层调用最多保留 65,536 个不同的 Rust Cell 和 Arc 句柄，退出或取消时释放表内引用。宿主保留的 Rc 可以在下次调用时继续使用。
-- `get()` 返回快照，`set()` 替换内容。避免持有 RefCell 的借用调用可能冲突的操作。借用冲突返回带说明的 T015。Cell 本身仅限本线程，不允许通过 Isolate 消息传递。载荷要求 Sendable，禁止嵌套 Cell、闭包或 opaque 句柄。
-- 去重和删除按扫描长度预扣 fuel。通过脚本创建、写入或追加到共享 Cell 的 Rust 载荷每次调用累计估算上限 64 MiB。该预算不包含宿主已有数据、分配器开销及 Rust 回调自主分配的内存。参见[借用、别名和取消测试](../crates/cli/tests/fixtures/aot/cell.rs)。
+- 出现在 Rust 边界的 Ref 特化通过本次调用的句柄表访问，包括 Tyle 创建的同型 Ref。其余 Ref 继续用原生堆。每次外层调用最多保留 65,536 个不同的 Rust Ref 和 Arc 句柄，退出或取消时释放表内引用。宿主保留的 Rc 可以在下次调用时继续使用。
+- `get()` 返回快照，`set()` 替换内容。避免持有 RefCell 的借用调用可能冲突的操作。借用冲突返回带说明的 T015。Ref 本身仅限本线程，不允许通过 Isolate 消息传递。载荷要求 Sendable，禁止嵌套 Ref、闭包或 opaque 句柄。
+- 去重和删除按扫描长度预扣 fuel。通过脚本创建、写入或追加到共享 Ref 的 Rust 载荷每次调用累计估算上限 64 MiB。该预算不包含宿主已有数据、分配器开销及 Rust 回调自主分配的内存。参见[借用、别名和取消测试](../crates/cli/tests/fixtures/aot/cell.rs)。
 
 ### 接口与 Rust 对象
 
@@ -364,7 +364,7 @@ Window 通过 `opaque Window` 和 `impl Window { import fn ... }` 加入模块�
 [编辑器](../examples/aot-rust/panel.tyl)把共享设置捕获到闭包中。Rust 保存这个返回值，在后续事件中调用它。
 
 ```tyl
-pub fn on_apply(current: Cell<Settings>) -> fn(Edit) -> Result<Settings, str> {
+pub fn on_apply(current: Ref<Settings>) -> fn(Edit) -> Result<Settings, str> {
     [current] |edit| apply_edit(current, edit)
 }
 ```
@@ -374,7 +374,7 @@ let on_apply = panel::on_apply(current.clone())?;
 let saved = on_apply.call_in(&mut isolate, &mut editor, edit)?;
 ```
 
-- `call` 使用新的 Isolate，`call_in` 借用已有的空闲 Isolate。每次进入脚本都重新设置 fuel 和工作区。回调不保存 C 栈或堆地址。普通捕获按值转换，Cell 和 opaque 保留原来的对象身份。回调使用 Rc，限当前线程使用。
+- `call` 使用新的 Isolate，`call_in` 借用已有的空闲 Isolate。每次进入脚本都重新设置 fuel 和工作区。回调不保存 C 栈或堆地址。普通捕获按值转换，Ref 和 opaque 保留原来的对象身份。回调使用 Rc，限当前线程使用。
 - 如果签名相同的任一闭包需要宿主、Providers 或动作列表，该签名的调用方法会要求对应参数。涉及挂起操作时使用 `.await`，取消和清理规则与普通异步导出相同。即使使用 `--export` 只选择工厂函数，返回的闭包仍能调用。生成器会保留该签名的所有分发分支，因此相关的捕获类型也必须支持转换。
 - 宿主导入可以接收、保存或返回回调。当前调用期间再次触发脚本时，需使用独立的 Isolate。宿主负责限制跨调用递归与总执行时间。Rust 侧自行构造的 Rc 循环引用需由宿主打破。
 
@@ -546,7 +546,7 @@ target/div
 
 ## 两种并发边界
 
-[示例脚本](../examples/isolate.tyl)在一个 Isolate 内用两个 `task` 共享 Cell，生成包含 Vec 和 Map 的 Update。[示例宿主](../examples/isolate.c)用四个线程并行处理 128 个输入，再从一个独立线程取回消息。生产者的堆已经释放，主线程仍能收到结果。预期输出 `42`。
+[示例脚本](../examples/isolate.tyl)在一个 Isolate 内用两个 `task` 共享 Ref，生成包含 Vec 和 Map 的 Update。[示例宿主](../examples/isolate.c)用四个线程并行处理 128 个输入，再从一个独立线程取回消息。生产者的堆已经释放，主线程仍能收到结果。预期输出 `42`。
 
 ```sh
 "$tyle" aot --route prepare:apply examples/isolate.tyl > target/update.c
@@ -562,8 +562,8 @@ target/isolate
 
 ## 运行时与限制
 
-- 支持定宽整数、浮点、类型值、调用、分支、循环、结构体、枚举、闭包、Cell、固定数组、Vec、Map、字符串和字节串。整数算术使用检查运算。数学函数使用目标 C 数学库。浮点插值与 JSON 复用十进制转换，极端舍入可能与 VM 不同。CLI 直接打印浮点返回值时使用 C 的 9 或 17 位有效数字。
-- [标准库互调示例](../crates/cli/tests/fixtures/aot/library.tyl)覆盖 UTF-8 查找、拆分、替换、大小写转换、插值、大小端读写、向量编辑、Map 查询、Cell 去重和数学运算。字符串查找返回字节偏移，找不到返回 -1。空分隔符用于 split 或 replace 时触发 T012。大小写表按可达操作生成，数据来自构建 CLI 的 Rust 工具链。搜索按最坏比较次数预扣 fuel，超长模式可能比 VM 更早耗尽预算。
+- 支持定宽整数、浮点、类型值、调用、分支、循环、结构体、枚举、闭包、Ref、固定数组、Vec、Map、字符串和字节串。整数算术使用检查运算。数学函数使用目标 C 数学库。浮点插值与 JSON 复用十进制转换，极端舍入可能与 VM 不同。CLI 直接打印浮点返回值时使用 C 的 9 或 17 位有效数字。
+- [标准库互调示例](../crates/cli/tests/fixtures/aot/library.tyl)覆盖 UTF-8 查找、拆分、替换、大小写转换、插值、大小端读写、向量编辑、Map 查询、Ref 去重和数学运算。字符串查找返回字节偏移，找不到返回 -1。空分隔符用于 split 或 replace 时触发 T012。大小写表按可达操作生成，数据来自构建 CLI 的 Rust 工具链。搜索按最坏比较次数预扣 fuel，超长模式可能比 VM 更早耗尽预算。
 - 每个 Isolate 使用独立的非移动标记清扫堆，扫描活跃和暂停的显式帧、入口结果以及传递可达对象。堆按对象和载荷估算限制为 64 MiB，未计入帧、分配器开销和在途消息。每组最多 32 条任务通道（含入口），每个任务最多 128 帧。每条消息单次复制最多 65,536 个节点、1 MiB 文本及字节内容、64 层对象深度。
 - 默认每次运行 1,000,000 fuel，可用 `--fuel N` 修改。每条 IR 指令执行前扣费，部分容器操作另收载荷费用。GC、消息复制和部分库操作的成本与 VM 不完全一致。C 代码没有进程隔离和生产级资源保证。对不可信脚本继续使用受限 VM。
 - 未绑定的宿主导入和未支持的可达指令报告 E410。Provider 查询、动作声明、异步请求和 select 仅在 `--rust-out` 下可用。独立程序也支持对已绑定的同步 C 导入执行 `defer`，正常退出或 Trap 时按逆序清理。C 接口尚无稳定 ABI。C 资源句柄限本次调用使用。原生执行失败返回 2。C 编译器或输出错误报告 E402。

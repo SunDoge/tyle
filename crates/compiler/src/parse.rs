@@ -57,7 +57,8 @@ pub struct Decl<'a> {
     pub ignored: bool,
     pub case: bool,
     pub imported: bool,
-    pub mutable_receiver: bool,
+    /// Parameter indices written back on return, including mut self.
+    pub mutable_params: Vec<usize>,
     pub no_suspend: bool,
     pub suspend: bool,
     pub pure: bool,
@@ -76,6 +77,7 @@ pub enum Statement<'a> {
     Bind(bool, Token<'a>, Option<Annotation>, Expr<'a>),
     Destructure(Box<Expr<'a>>, Box<Expr<'a>>, Option<Vec<Stmt<'a>>>),
     Assign(Token<'a>, Expr<'a>),
+    FieldAssign(Box<Expr<'a>>, Token<'a>, Option<Infix>, Expr<'a>),
     Defer(Expr<'a>),
     Start(Token<'a>, Expr<'a>),
     Spawn(Expr<'a>),
@@ -140,6 +142,7 @@ pub struct MethodBlock<'a> {
 }
 pub enum Expression<'a> {
     Select(Vec<SelectArm<'a>>),
+    MutArg(Token<'a>),
     NamedArg(Token<'a>, Box<Expr<'a>>),
     Loop(Option<Token<'a>>, Vec<Stmt<'a>>),
     Literal(Value),
@@ -241,15 +244,7 @@ pub(super) fn builtin(s: &str) -> Option<Type> {
 pub(super) fn intrinsic(s: &str) -> bool {
     matches!(
         s,
-        "implements"
-            | "type_info"
-            | "type_of"
-            | "Type"
-            | "Tuple"
-            | "Array"
-            | "Vec"
-            | "Cell"
-            | "Map"
+        "implements" | "type_info" | "type_of" | "Type" | "Tuple" | "Array" | "Vec" | "Ref" | "Map"
     )
 }
 fn keyword(s: &str) -> bool {
@@ -674,6 +669,10 @@ fn parse_tokens<'a>(
         let mut callback = None;
         let mut params = Vec::new();
         let mutable_receiver = owner.is_some() && p.eat("mut");
+        let mut mutable_params = vec![];
+        if mutable_receiver {
+            mutable_params.push(0);
+        }
         if let Some((ty, _)) = owner {
             let receiver = p.peek();
             p.expect("self")?;
@@ -684,7 +683,18 @@ fn parse_tokens<'a>(
         }
         if !p.eat(")") {
             loop {
+                let mutable = p.eat("mut");
                 let param = p.name()?;
+                if mutable {
+                    if owner.is_some() || imported || pure || marked || param.attribute.is_some() {
+                        return Err(diag(
+                            "E268",
+                            "mut parameters require an ordinary script function",
+                            param.span,
+                        ));
+                    }
+                    mutable_params.push(params.len());
+                }
                 p.expect(":")?;
                 if param.attribute == Some(Attribute::NoEscape) {
                     p.expect("fn")?;
@@ -714,6 +724,13 @@ fn parse_tokens<'a>(
                 }
                 params.push((param, p.annotation()?));
                 if p.eat("=") {
+                    if mutable {
+                        return Err(diag(
+                            "E268",
+                            "mut parameters cannot have default values",
+                            param.span,
+                        ));
+                    }
                     let value = p.default_value()?;
                     let index = params.len() - 1;
                     if owner.is_some() {
@@ -749,6 +766,16 @@ fn parse_tokens<'a>(
             ));
         }
         let result = p.annotation()?;
+        if !mutable_params.is_empty()
+            && owner.is_none()
+            && (callback.is_some() || marker == Some(Attribute::Sendable))
+        {
+            return Err(diag(
+                "E268",
+                "mut parameters cannot be combined with callbacks or Sendable",
+                name.span,
+            ));
+        }
         if marker == Some(Attribute::Sendable) {
             if callback.is_some() {
                 return Err(diag("E266", "callbacks are not Sendable", name.span));
@@ -861,7 +888,7 @@ fn parse_tokens<'a>(
             ignored,
             case,
             imported,
-            mutable_receiver,
+            mutable_params,
             no_suspend: marker == Some(Attribute::NoSuspend),
             suspend: marker == Some(Attribute::Suspend),
             pure,
@@ -1313,8 +1340,8 @@ impl<'a> Parser<'a> {
             fallback,
         ))
     }
-    fn assignment(&self) -> Option<(Option<Infix>, usize)> {
-        let rest = self.tokens.get(self.pos + 1..)?;
+    fn assignment_at(&self, pos: usize) -> Option<(Option<Infix>, usize)> {
+        let rest = self.tokens.get(pos..)?;
         if rest.first()?.text == "=" {
             return Some((None, 1));
         }
@@ -1420,8 +1447,8 @@ impl<'a> Parser<'a> {
                     Return(self.expr(0, 0)?)
                 }
             }
-            _ if self.assignment().is_some() => {
-                let (op, count) = self.assignment().unwrap();
+            _ if self.assignment_at(self.pos + 1).is_some() => {
+                let (op, count) = self.assignment_at(self.pos + 1).unwrap();
                 let name = self.name()?;
                 self.pos += count;
                 let mut value = self.expr(0, 0)?;
@@ -1444,6 +1471,16 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let expr = self.expr(0, 0)?;
+                if let Some((op, count)) = self.assignment_at(self.pos) {
+                    let Expression::Field(base, name) = expr.kind else {
+                        return Err(syntax(expr.span));
+                    };
+                    self.uses_blocks = true;
+                    self.pos += count;
+                    let rhs = self.expr(0, 0)?;
+                    self.expect(";")?;
+                    return Ok(FieldAssign(base, name, op, rhs));
+                }
                 if tail && self.peek().text == "}" {
                     return Ok(Tail(expr));
                 }
@@ -2022,7 +2059,29 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            let arg = self.expr(0, depth + 1)?;
+            let arg = if self.eat("mut") {
+                self.node(depth + 1)?;
+                // Earlier operands must keep their value even if this call writes them.
+                self.uses_blocks = true;
+                let t = self
+                    .name()
+                    .map_err(|e| diag("E268", "expected a mutable variable after mut", e.span))?;
+                if !matches!(self.peek().text, "," | ")") {
+                    return Err(diag(
+                        "E268",
+                        "expected a mutable variable after mut",
+                        t.span,
+                    ));
+                }
+                Expr {
+                    kind: Expression::MutArg(t),
+                    span: t.span,
+                    height: 1,
+                    inferred: Default::default(),
+                }
+            } else {
+                self.expr(0, depth + 1)?
+            };
             *height = (*height).max(1 + arg.height);
             if *height > DEPTH {
                 return Err(limit(arg.span));
@@ -2176,7 +2235,10 @@ impl<'a> Parser<'a> {
             let Some((prec, op, count)) = infix(&self.tokens[self.pos..]) else {
                 break;
             };
-            if prec < min {
+            if prec < min
+                || (matches!(left.kind, Expression::Field(..))
+                    && self.assignment_at(self.pos).is_some())
+            {
                 break;
             }
             self.node(depth)?;

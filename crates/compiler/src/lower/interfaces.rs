@@ -248,8 +248,16 @@ impl<'a> Builder<'a> {
         }
     }
     pub(super) fn check_write(&self, reg: Reg, span: Span) -> Result<()> {
-        if let Some((_, outer)) = self.pending_receivers.iter().find(|(r, _)| *r == reg) {
-            return Err(Diagnostic{code:"E265",span,message:format!("cannot write the receiver while evaluating arguments of the mutable method at byte {}. Bind the argument first",outer.start).into()});
+        if let Some((_, outer)) = self.pending_writes.iter().find(|(r, _)| *r == reg) {
+            return Err(Diagnostic {
+                code: "E265",
+                span,
+                message: format!(
+                    "binding already reserved for writeback at byte {}. Bind the argument first",
+                    outer.start
+                )
+                .into(),
+            });
         }
         Ok(())
     }
@@ -297,6 +305,7 @@ impl<'a> Builder<'a> {
             arguments::actuals(args),
             sig.inputs.len(),
             |i| arguments::Formal {
+                mutable: false,
                 name: &sig.labels[i],
                 annotation: sig.inputs[i],
                 default: defaults.and_then(|d| d.get(&i)).map(|(_, e)| e),
@@ -318,6 +327,14 @@ impl<'a> Builder<'a> {
         target: Option<Reg>,
         expected: Option<Annotation>,
     ) -> Result<Reg> {
+        // Ref's own operations take precedence over methods on the payload.
+        if self.is_ref(r)
+            && let Some(result) = self.library_method(r, n, args, s)?
+        {
+            return Ok(result);
+        }
+        let (r, owner) = self.deref_receiver(r, s)?;
+        let target = owner.map(|_| r).or(target);
         if let Some(result) = self.explicit_method_block(r, n, args, s)? {
             return Ok(result);
         }
@@ -349,39 +366,35 @@ impl<'a> Builder<'a> {
                 diag("E254", "method requires a mutable receiver binding", n.span)
             })?;
             self.check_write(dest, n.span)?;
-            self.pending_receivers.push((dest, n.span));
+            self.pending_writes.push((dest, n.span));
         }
         let mut inputs = self.method_inputs(r, n.text, args, s)?;
         if sig.mutable {
-            self.pending_receivers.pop();
+            self.pending_writes.pop();
         }
-        self.dispatch(r, sig.result, s, |b, x| {
+        let result = self.dispatch(r, sig.result, s, |b, x| {
             *b.work = b.work.checked_sub(inputs.len()).ok_or_else(|| limit(s))?;
             let key = format!("{}${}", b.types.name(b.regs[x]), n.text);
-            let &(id, _) = b
+            let &(id, f) = b
                 .signatures
                 .get(key.as_str())
                 .ok_or_else(|| unknown(n.text, n.span))?;
             inputs[0] = x;
-            let result = b.reg(sig.result.ty, s)?;
-            b.known[result] = sig.result.exact;
             if sig.mutable {
                 let dest = target.ok_or_else(|| {
                     diag("E254", "method requires a mutable receiver binding", n.span)
                 })?;
-                let ty = b.specialization("Tuple", &[b.regs[x], sig.result.ty], s)?;
-                let pair = b.reg(ty, s)?;
-                b.emit(Op::Call(pair, id, inputs.clone().into()), s);
-                let updated = b.reg(b.regs[x], s)?;
-                b.emit(Op::Read(updated, pair, 0, 0), s);
-                let updated = b.coerce_interface(updated, Annotation::plain(b.regs[dest]), s)?;
-                b.emit(Op::Move(dest, updated), s);
-                b.emit(Op::Read(result, pair, 0, 1), s);
+                b.writeback_call(id, f, inputs.clone(), &[dest], s)
             } else {
-                b.emit(Op::Call(result, id, inputs.clone().into()), s);
+                b.emit_call(id, sig.result, inputs.clone().into(), s)
             }
-            Ok(result)
-        })
+        })?;
+        if sig.mutable
+            && let Some(owner) = owner
+        {
+            self.native(Native::RefSet, vec![owner, r], s)?;
+        }
+        Ok(result)
     }
 
     pub(super) fn implements(&mut self, args: &[Expr<'a>], s: Span) -> Result<Reg> {

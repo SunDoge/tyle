@@ -30,8 +30,8 @@ pub(crate) fn missing_native(
         {
             Some("collections")
         }
-        Array(_) | Map(_) | Push | Put | Keys(_) | KeyAt | ValueAt | CellPush | CellRemoveValue
-        | CellInsertUnique | CollectPush | CollectFinish
+        Array(_) | Map(_) | Push | Put | Keys(_) | KeyAt | ValueAt | RefPush | RefRemoveValue
+        | RefInsertUnique | CollectPush | CollectFinish
             if !cfg!(feature = "collections") =>
         {
             Some("collections")

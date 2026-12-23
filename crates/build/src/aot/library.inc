@@ -207,7 +207,7 @@ TY_API TyValue ty_quote(TyIsolate *s, TyObject *o) {
     *p = '"';
     return (TyValue){0, out};
 }
-// A vector returned by Cell.get() remains an immutable snapshot.
+// A vector returned by Ref.get() remains an immutable snapshot.
 TY_API TyValue ty_cell_edit(TyIsolate *s, TyObject *cell, TyValue value, bool remove) {
     TyValue old = cell->fields.data[0];
     ty_debit(s, old.obj->size);

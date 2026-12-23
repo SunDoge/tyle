@@ -112,6 +112,13 @@ impl<'a> Builder<'a> {
                 if f.callback.is_some() {
                     return Err(trailing::missing(span));
                 }
+                if !f.mutable_params.is_empty() {
+                    return Err(diag(
+                        "E268",
+                        "mut parameters require explicit arguments",
+                        span,
+                    ));
+                }
                 self.check_registers(f, inputs, span, |_| span)?;
                 self.emit_call(id, f.result, inputs.into(), span)
             }

@@ -410,7 +410,7 @@ impl<'a> Expand<'a> {
             && !tuple
             && (function
                 || g.get(*i).is_none_or(|v| v.text != "<")
-                || (!matches!(t.text, "Map" | "Array" | "Vec" | "Cell" | "Type" | "Tuple")
+                || (!matches!(t.text, "Map" | "Array" | "Vec" | "Ref" | "Type" | "Tuple")
                     && !self.templates.contains_key(t.text)))
         {
             return Ok(t);
@@ -477,7 +477,7 @@ impl<'a> Expand<'a> {
             "Tuple" if args.len() >= 2 => self.containers.push((t.text, args)),
             "fn" => self.containers.push((t.text, args)),
             "Map" | "Array" if args.len() == 2 => self.containers.push((t.text, args)),
-            "Vec" | "Cell" if args.len() == 1 => self.containers.push((t.text, args)),
+            "Vec" | "Ref" if args.len() == 1 => self.containers.push((t.text, args)),
             "Type" if args.len() == 1 => {}
             _ => {
                 let (params, body) = self.templates.get(name).ok_or_else(|| bad(t.span))?;
@@ -616,7 +616,7 @@ pub(super) fn expand_prepared<'a>(
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
         g.iter().any(|t| {
-            matches!(t.text, "void" | "loop" | "Cell" | "ensure")
+            matches!(t.text, "void" | "loop" | "Ref" | "ensure")
                 || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
         }) || g
             .windows(2)
@@ -900,7 +900,7 @@ pub(super) fn expand_prepared<'a>(
         let mut call = vec![tok(arena.alloc_str(&request.name))];
         if !matches!(
             request.name.as_str(),
-            "Result" | "fn" | "Vec" | "Array" | "Option" | "Tuple"
+            "Result" | "fn" | "Vec" | "Ref" | "Array" | "Option" | "Tuple"
         ) {
             call.push(tok("::"));
         }
@@ -981,8 +981,13 @@ fn signature(
     }
     let mut inputs = vec![];
     let mut labels = vec![];
+    let mut mutable_params = vec![];
     if !eat(&mut i, ")") {
         loop {
+            let mutable = eat(&mut i, "mut");
+            if mutable {
+                mutable_params.push(labels.len());
+            }
             labels.push(item.get(i).ok_or_else(error)?.text.to_owned());
             i += 1;
             if !eat(&mut i, ":") {
@@ -992,6 +997,13 @@ fn signature(
             // Defaults don't participate in inference. Parse them on the
             // specialized declaration, once the parameter types are known.
             if eat(&mut i, "=") {
+                if mutable {
+                    return Err(diag(
+                        "E268",
+                        "mut parameters cannot have default values",
+                        item[i - 1].span,
+                    ));
+                }
                 while !matches!(item.get(i).ok_or_else(error)?.text, "," | ")") {
                     if item[i].text == "{" {
                         i = end(item, i, "{", "}")?;
@@ -1015,6 +1027,7 @@ fn signature(
         vars: vars.iter().map(|s| s.to_string()).collect(),
         inputs,
         labels,
+        mutable_params,
         result,
     })
 }
@@ -1112,8 +1125,8 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
                 shape: Shape::Tuple,
                 fields,
             })
-        } else if name.starts_with("Cell<") {
-            Kind::Cell(resolve(args[0])?)
+        } else if name.starts_with("Ref<") {
+            Kind::Ref(resolve(args[0])?)
         } else if args.len() == 1 {
             Kind::Array(resolve(args[0])?)
         } else {

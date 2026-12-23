@@ -830,9 +830,9 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             | IntegerSlice
                             | ScalarArray
                             | SmallArray
-                            | CellPlain
-                            | CellGet
-                            | CellSet
+                            | RefPlain
+                            | RefGet
+                            | RefSet
                             | ClosureIs
                             | Capture
                             | Select
@@ -1353,7 +1353,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                     }
                     // Verification fixes these signatures. Preserve the native
                     // payload charges, GC safe points and one PC per operation.
-                    CellPlain => {
+                    RefPlain => {
                         let ty = types.decode_type(c as u64).unwrap();
                         let width = types.width(ty);
                         fuel = fuel
@@ -1366,7 +1366,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             .map_err(fail)?;
                         store_fields(slots, d, width, data).map_err(fail)?;
                     }
-                    CellGet | CellSet | ClosureIs | Capture => {
+                    RefGet | RefSet | ClosureIs | Capture => {
                         let Op::Native(target, ref n, ref regs) = *source_map.payload(f, here)
                         else {
                             unreachable!()
@@ -1375,12 +1375,12 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             .decode(f.regs[regs[0]], types, self.runtime.heap.identity())
                             .map_err(fail)?;
                         let value = match op {
-                            CellGet => {
+                            RefGet => {
                                 charge(&mut fuel, c as usize)?;
                                 fuel = fuel.checked_sub(2).ok_or_else(|| fail(OutOfFuel))?;
                                 self.runtime.heap.read_cell(v, &mut fuel).map_err(fail)?
                             }
-                            CellSet => {
+                            RefSet => {
                                 let ty = f.regs[regs[1]];
                                 charge(&mut fuel, width(regs[1]))?;
                                 if types.inline(ty) {

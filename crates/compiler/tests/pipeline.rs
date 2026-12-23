@@ -30,10 +30,10 @@ fn precedence_and_first_argument() {
 fn left_side_runs_once_before_explicit_arguments() {
     assert_eq!(
         run(r#"
-        fn next(c:Cell<i64>)->i64{c.set(c.get()+1); c.get()}
+        fn next(c:Ref<i64>)->i64{c.set(c.get()+1); c.get()}
         fn pack(x:i64,y:i64,z:i64)->i64{x*100+y*10+z}
         fn main()->i64{
-            let c=Cell<i64>(0);
+            let c=Ref<i64>(0);
             next(c) |> pack(z:next(c),y:next(c))
         }
     "#),

@@ -307,3 +307,11 @@ fn pipeline_fuel_parity() {
         Ok(Value::I64(42)),
     );
 }
+
+#[test]
+fn mutable_parameter_writeback() {
+    check(
+        include_str!("../../../examples/mut_params.tyl"),
+        Ok(Value::I64(42)),
+    );
+}

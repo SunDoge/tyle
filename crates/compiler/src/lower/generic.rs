@@ -24,6 +24,7 @@ pub(crate) struct Signature {
     pub vars: Vec<String>,
     pub inputs: Vec<String>,
     pub labels: Vec<String>,
+    pub mutable_params: Vec<usize>,
     pub result: String,
 }
 fn unresolved(span: Span) -> Diagnostic {
@@ -232,6 +233,7 @@ impl<'a> Builder<'a> {
             )?),
             Arguments::Registers(_) => None,
         };
+        let pending = self.pending_writes.len();
         let mut evidence = Vec::new();
         let mut numbers = Vec::new();
         for source in 0..count {
@@ -242,11 +244,14 @@ impl<'a> Builder<'a> {
                 .checked_sub(formal.len())
                 .ok_or_else(|| limit(span))?;
             let context = solution.expected(formal);
+            let mutable = sig.mutable_params.binary_search(&index).is_ok();
             let (r, location) = match args {
                 Arguments::Expressions(_) => {
                     let arg = ordered.as_ref().unwrap()[source].1;
                     locations[index] = arg.span;
-                    if let Expression::Number(n) = arg.kind
+                    if mutable {
+                        (self.mutable_input(arg)?, arg.span)
+                    } else if let Expression::Number(n) = arg.kind
                         && n.suffix.is_none()
                         && context.is_none()
                     {
@@ -256,8 +261,16 @@ impl<'a> Builder<'a> {
                         numbers.push((formal, r, pc, arg.span, n));
                         inputs[index] = r;
                         continue;
+                    } else {
+                        (self.contextual(arg, context)?, arg.span)
                     }
-                    (self.contextual(arg, context)?, arg.span)
+                }
+                Arguments::Registers(_) if mutable => {
+                    return Err(diag(
+                        "E268",
+                        "mut parameters require explicit arguments",
+                        span,
+                    ));
                 }
                 Arguments::Registers(rs) => (rs[index], span),
             };
@@ -301,6 +314,10 @@ impl<'a> Builder<'a> {
                 span,
             )?;
         }
-        self.emit_call(id, f.result, inputs.into(), span)
+        self.pending_writes.truncate(pending);
+        for &i in &f.mutable_params {
+            self.check_mut_type(inputs[i], f.params[i].1, locations[i])?;
+        }
+        self.direct_call(id, f, inputs, span)
     }
 }

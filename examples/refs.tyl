@@ -1,10 +1,12 @@
 struct Point { x: i64 }
+
 fn main() -> i64 {
-    let point = Cell<Point>(Point { x: 1 });
+    let point = Ref(Point { x: 0 });
     let alias = point;
+    point.x = 1;
     let advance = [point] || {
-        point.set(Point { x: point.get().x + 41 });
+        point.x += 41;
     };
     advance();
-    alias.get().x
+    alias.x
 }

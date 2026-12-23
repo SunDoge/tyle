@@ -14,7 +14,7 @@ static const char src[] =
     "pub fn first(b:Batch)->Change { b.edits[0] }"
     "pub fn valid(b:Batch)->bool { b.flags[\"ok\"] && b.pair[1]==22 }"
     "pub fn echo(t:type)->type {t}"
-    "pub fn cell(c:Cell<i64>)->i64{c.get()}";
+    "pub fn cell(c:Ref<i64>)->i64{c.get()}";
 
 static uint32_t get_tag(Tyle *vm, const char *name) {
     uint32_t tag=0;
@@ -47,7 +47,7 @@ int main(void) {
     uint32_t edits=get_tag(vm,"Vec<Change>"), map=get_tag(vm,"Map<str,bool>"), pair=get_tag(vm,"Array<i64,2>");
     assert(batch==get_tag(vm,"Batch") && batch!=get_tag(other,"Batch"));
     uint32_t unknown;
-    assert(tyle_type(vm,"Cell<i64>",9,&unknown,&err)!=TYLE_OK);
+    assert(tyle_type(vm,"Ref<i64>",8,&unknown,&err)!=TYLE_OK);
     assert(tyle_type(vm,"No",2,&unknown,&err)!=TYLE_OK);
     assert(!tyle_grant(vm,"accept",6,&batch,1,batch,1,accept,batch,&err));
     TyleValue props[]={{TYLE_STR,0,(const uint8_t *)"a\0b",3},{TYLE_U64,UINT64_MAX,NULL,0}};

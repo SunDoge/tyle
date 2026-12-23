@@ -93,16 +93,16 @@ python3 /path/to/tyle/experiments/plico/window_stats.py 40-live1.csv
 
 ### 复测 SignalView
 
-只在独立的基准副本中操作。让 Plico 使用包含 Cell 支持的 Tyle 工作区，在 plico-tyle 的 tyle 依赖上启用 signals。沿用上节的窗口探针、profiling 和 Weston 设置。
+只在独立的基准副本中操作。让 Plico 使用包含 Ref 支持的 Tyle 工作区，在 plico-tyle 的 tyle 依赖上启用 signals。沿用上节的窗口探针、profiling 和 Weston 设置。
 
 1. 复制 signal_view.rs 到 src，在 src/content.rs 末尾加入 `include!("signal_view.rs");`，在 src/lib.rs 导出 `pub use content::SignalView;`。当前版本将 compile_module 最后的 `Module::compile(source)` 换成 `tyle::signals::compile(&source)`。本节历史数据使用已删除的 Rust 图，新版结果见下节。
 2. 基准副本的 Bindings::new 在声明导入后还缺少 Signal 和 replace_label 的授权。将该方法中提前执行的 runtime.link 延后到注册完成，由 ReactiveVm::new 统一检查全部导入。
 3. 复制 window.rs 为 examples/sig.rs，把 FrameScript 换成 SignalView。删除 BODY 和 source 拼接，改用 `let view = SignalView::mount()?;`，移除针对 FrameScript::error 的断言。SignalView 内部会校验每次提交。
 4. 运行 `cargo build --release --features desktop --example sig`。按上节方式设置 PLICO_FRAME_FILE 并运行 sig，使用 window_stats.py 处理同名 CSV 和 JSONL。
 
-## Cell 版 Signal 窗口复测 · 2026-12-18
+## Ref 版 Signal 窗口复测 · 2026-12-18
 
-沿用上述独立 Plico 快照和桌面探针，保留 Plico 分支的尾随方法闭包与批量导入扩展。同步当前编译器和 VM 的 Cell 改动，替换整个 signals 目录，仅调用 `tyle::signals::compile`。Intel Graphics ARL、Vulkan、Mailbox、Weston GL。物理输出为 59.997 Hz，以下时间戳来自独立 Wayland 合成器。每帧只改变首行，核对全部提交编号、文本写入、3002 个节点及呈现反馈。
+沿用上述独立 Plico 快照和桌面探针，保留 Plico 分支的尾随方法闭包与批量导入扩展。同步当前编译器和 VM 的 Ref 改动，替换整个 signals 目录，仅调用 `tyle::signals::compile`。Intel Graphics ARL、Vulkan、Mailbox、Weston GL。物理输出为 59.997 Hz，以下时间戳来自独立 Wayland 合成器。每帧只改变首行，核对全部提交编号、文本写入、3002 个节点及呈现反馈。
 
 原更新预算 100 万 fuel 在第 178 次更新触发 OutOfFuel。将探针每次更新上限改为 1000 万，保持挂载 5000 万、自动增量 GC 和节点上限 2048。下节记录定位结果。复现本组原始数据时，移除探针中的 compaction_pending 分支并将 change 上限改回 1000 万。该上限不代表实际消耗，也不保证更长时间运行一定足够。
 

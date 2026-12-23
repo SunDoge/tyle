@@ -452,7 +452,7 @@ fn native(
         if matches!(op, Close(..) | ClosureIs(_) | Capture(..))
             || matches!(
                 types.descriptor(f.regs[*r]).map(|d| &d.kind),
-                Some(Kind::Opaque | Kind::Cell(_))
+                Some(Kind::Opaque | Kind::Ref(_))
             )
         {
             code.push_str("ty_debit(s,1);");
@@ -481,7 +481,7 @@ fn native(
     }
     if let Some(bridge) = &bindings.rust {
         if let Some(first) = a.first() {
-            let t = if let CellNew(t) = op {
+            let t = if let RefNew(t) = op {
                 *t
             } else {
                 f.regs[*first]
@@ -717,19 +717,19 @@ fn native(
             usize::from(!matches!(op, Keys(_)))
         ),
         Library(Lib::ContainsKey) => format!("ty_num(ty_find({},{})!=SIZE_MAX)", obj(), y()),
-        CellNew(_) => format!("ty_record(s,TY_CELL,0,{})", args(a)),
-        CellGet => format!("{}->fields.data[0]", obj()),
-        CellSet => {
+        RefNew(_) => format!("ty_record(s,TY_CELL,0,{})", args(a)),
+        RefGet => format!("{}->fields.data[0]", obj()),
+        RefSet => {
             write!(code, "{}->fields.data[0]={};", obj(), y()).unwrap();
             "ty_num(1)".into()
         }
-        CellInsertUnique | CellRemoveValue => format!(
+        RefInsertUnique | RefRemoveValue => format!(
             "ty_cell_edit(s,{},{},{})",
             obj(),
             y(),
-            matches!(op, CellRemoveValue)
+            matches!(op, RefRemoveValue)
         ),
-        CellPush => {
+        RefPush => {
             write!(
                 code,
                 "{}->fields.data[0]=ty_update(s,{}->fields.data[0],ty_num(0),{});",

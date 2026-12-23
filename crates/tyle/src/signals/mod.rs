@@ -179,7 +179,7 @@ impl ReactiveWorkspace {
         }
     }
 
-    /// Returning Err rolls back Signal subscriptions and Cell writes. The host
+    /// Returning Err rolls back Signal subscriptions and Ref writes. The host
     /// must stage any external effects until the last fallible operation.
     pub fn transaction<T, E: From<Failure>>(
         &mut self,

@@ -160,10 +160,10 @@ impl Codecs {
                     let ty = self.declare_callback(n, d)?;
                     self.pending_callbacks.push((t, depth));
                     return Ok(ty);
-                } else if let Kind::Cell(inner) = d.kind {
+                } else if let Kind::Ref(inner) = d.kind {
                     if !types.is_sendable(inner) {
                         return Err(format!(
-                            "Rust Cell payload must be Sendable: {}",
+                            "Rust Ref payload must be Sendable: {}",
                             types.name(inner)
                         ));
                     }
