@@ -108,6 +108,24 @@ impl Compiler {
             Target::HOST,
             Some(self),
         )?;
+        self.extract(checked)
+    }
+
+    /// Reuse ordinary helpers, always run extensions against fresh checked syntax.
+    #[cfg(feature = "incremental")]
+    pub fn compile_in(
+        &self,
+        project: &mut Project,
+        source: impl AsRef<[u8]>,
+    ) -> Result<(VerifiedModule, Artifacts)> {
+        let arena = bumpalo::Bump::new();
+        let checked =
+            project.check_file(source.as_ref(), &arena, Registry::default(), Some(self))?;
+        let (ir, artifacts) = self.extract(checked)?;
+        Ok((project.lower_verified(ir), artifacts))
+    }
+
+    fn extract(&self, checked: parse::Checked) -> Result<(VerifiedIr, Artifacts)> {
         let mut artifacts = Artifacts::default();
         let (module, _) = finish_with(checked, false, |functions, module| {
             for f in functions {

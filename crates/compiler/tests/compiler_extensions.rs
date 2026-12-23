@@ -176,3 +176,20 @@ fn host_extension_reads_address_syntax_and_grants_a_typed_import() {
         });
     assert_eq!(vm.call("main", &[], 1000), Ok(Value::I64(42)));
 }
+
+#[cfg(feature = "incremental")]
+#[test]
+fn incremental_extraction_has_fresh_annotations() {
+    let mut compiler = Compiler::default();
+    let calls = Rc::new(Cell::new(0));
+    compiler.register(Observe(calls.clone())).unwrap();
+    let mut project = tyle_compiler::Project::incremental();
+    for prefix in ["", "// edit\n"] {
+        let source =
+            format!("{prefix}fn helper()->i64{{42}} #[observe] fn view()->i64{{helper()}}");
+        let (_, artifacts) = compiler.compile_in(&mut project, source).unwrap();
+        assert_eq!(artifacts.get::<Observe>("view").unwrap(), "i64");
+    }
+    assert_eq!(calls.get(), 2);
+    assert_eq!(project.incremental_stats().checked, 2);
+}

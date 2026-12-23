@@ -15,11 +15,11 @@ const MAX_TOKENS: usize = 131072;
 pub struct Token<'a> {
     pub text: &'a str,
     pub span: Span,
-    public: bool,
+    pub(crate) public: bool,
     assertion: Option<&'a [Token<'a>]>,
-    validates: bool,
-    attribute: Option<Attribute>,
-    protected: bool,
+    pub(crate) validates: bool,
+    pub(crate) attribute: Option<Attribute>,
+    pub(crate) protected: bool,
     pub type_parameter: bool,
 }
 impl<'a> Token<'a> {
@@ -54,6 +54,8 @@ type ReceiverUse<'a> = Option<(&'a str, ReceiverPath<'a>)>;
 pub type AddressUses<'a> =
     std::collections::BTreeMap<&'a str, std::collections::BTreeSet<ReceiverUse<'a>>>;
 pub struct Decl<'a> {
+    #[cfg(feature = "incremental")]
+    pub(crate) cache_key: Option<lower::incremental::Key>,
     pub extension: Option<u16>,
     pub name: Token<'a>,
     pub params: Vec<(Token<'a>, Annotation)>,
@@ -520,7 +522,7 @@ struct Parser<'a> {
     in_pattern: bool,
     types: Registry,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Locals {
     pub positions: std::collections::BTreeMap<usize, Option<(Span, Type)>>,
     pub bindings: std::collections::BTreeMap<usize, (Span, String)>,
@@ -546,7 +548,7 @@ pub fn module<'a>(
         types,
         arena,
         extensions,
-        false,
+        Default::default(),
     )
 }
 // Omit spans, whitespace and named-field order from interface identity.
@@ -627,6 +629,8 @@ fn parse_tokens<'a>(
     };
     let mut out = Vec::new();
     let mut owner = None;
+    #[cfg(feature = "incremental")]
+    let mut context_start = 0;
     // Equal defaults in independently declared parent interfaces must have
     // the same identity, regardless of source spans or declaration order.
     let mut default_ids = std::collections::BTreeMap::new();
@@ -906,13 +910,32 @@ fn parse_tokens<'a>(
             name.text = arena.alloc_str(&format!("{}${}", p.types.name(ty), name.text));
         }
         p.uses_blocks = marked || callback.is_some();
+        #[cfg(feature = "incremental")]
+        let body_start = p.pos;
         let body = if imported {
             p.expect(";")?;
             vec![]
         } else {
             p.block_inner(0, true)?
         };
+        #[cfg(feature = "incremental")]
+        let cache_key = generics.context.as_mut().map(|context| {
+            // Keep the complete declaration environment, excluding ordinary
+            // function bodies. Method headers affect structural conformance.
+            let end = if callback.is_some() {
+                p.pos
+            } else if owner.is_some() {
+                body_start
+            } else {
+                method_start
+            };
+            context.extend_from_slice(&p.tokens[context_start..end]);
+            context_start = p.pos;
+            lower::incremental::Key::new(&p.tokens[method_start..p.pos], body_start - method_start)
+        });
         out.push(Decl {
+            #[cfg(feature = "incremental")]
+            cache_key,
             extension: if let Some(Attribute::Extension(key)) = marker {
                 Some(key)
             } else {
@@ -962,6 +985,10 @@ fn parse_tokens<'a>(
                 span,
             });
         }
+    }
+    #[cfg(feature = "incremental")]
+    if let Some(context) = generics.context.as_mut() {
+        context.extend_from_slice(&p.tokens[context_start..]);
     }
     generics.fields.extend(p.fields);
     generics.equality.extend(p.equality);

@@ -3,7 +3,8 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Attribute {
+#[cfg_attr(feature = "incremental", derive(serde::Serialize))]
+pub(crate) enum Attribute {
     Extension(u16),
     Test { ignored: bool, case: bool },
     TestTemplate { ignored: bool },

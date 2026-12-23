@@ -13,6 +13,8 @@ struct Dispatch {
     span: Span,
 }
 pub(super) struct State {
+    #[cfg(feature = "incremental")]
+    pub(super) touched: bool,
     pub(super) constants: BTreeMap<String, (usize, Annotation)>,
     count: usize,
     base: usize,
@@ -23,6 +25,8 @@ impl State {
     pub(super) fn new(base: usize) -> Self {
         Self {
             base,
+            #[cfg(feature = "incremental")]
+            touched: false,
             constants: BTreeMap::new(),
             count: 0,
             generated: vec![],
@@ -55,6 +59,10 @@ impl State {
         Ok(id)
     }
     fn reserve(&mut self, span: Span) -> Result<usize> {
+        #[cfg(feature = "incremental")]
+        {
+            self.touched = true;
+        }
         let id = self.base + self.generated.len();
         // Every generated body requires at least one instruction.
         if id >= MAX_CODE {
@@ -64,6 +72,10 @@ impl State {
         Ok(id)
     }
     fn dispatcher(&mut self, ty: Type, span: Span) -> Result<&mut Dispatch> {
+        #[cfg(feature = "incremental")]
+        {
+            self.touched = true;
+        }
         if !self.dispatch.contains_key(&ty) {
             let id = self.reserve(span)?;
             self.dispatch.insert(

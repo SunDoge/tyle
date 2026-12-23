@@ -5,6 +5,8 @@ use std::cell::Cell;
 
 #[derive(Default)]
 pub(crate) struct Generics<'a> {
+    #[cfg(feature = "incremental")]
+    pub context: Option<Vec<Token<'a>>>,
     pub locals: Option<std::cell::RefCell<Locals>>,
     pub fields: BTreeMap<(Type, usize, usize), Expr<'a>>,
     pub method_defaults: Vec<BTreeMap<usize, (Annotation, Expr<'a>)>>,
@@ -20,6 +22,7 @@ pub(crate) struct Request {
     pub args: Vec<String>,
     pub span: Span,
 }
+#[cfg_attr(feature = "incremental", derive(serde::Serialize))]
 pub(crate) struct Signature {
     pub vars: Vec<String>,
     pub inputs: Vec<String>,

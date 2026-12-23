@@ -227,6 +227,7 @@ fn stage<'a>(
         Token::new("", span),
         transforms,
         Default::default(),
+        None,
     )?;
     let m = crate::constants::fold(verify_with(types, ir).map_err(|_| invalid())?)?;
     let Some(g) = expr else { return Ok(vec![]) };

@@ -9,6 +9,8 @@ mod constructors;
 mod literals;
 mod local_refs;
 mod lower;
+#[cfg(feature = "incremental")]
+pub use lower::incremental::IncrementalStats;
 mod parse;
 pub use parse::project::valid as is_identifier;
 pub use parse::project::{

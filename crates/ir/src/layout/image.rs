@@ -89,17 +89,8 @@ impl VerifiedModule {
         }
         let data = bytes.strip_prefix(MAGIC).ok_or_else(invalid)?;
         let mut r = Registry::default();
-        let (image, rest): (Image, _) = OWNER
-            .with(|owner| {
-                struct Restore<'a>(&'a Cell<u32>, u32);
-                impl Drop for Restore<'_> {
-                    fn drop(&mut self) {
-                        self.0.set(self.1);
-                    }
-                }
-                let _restore = Restore(owner, owner.replace(r.owner));
-                postcard::take_from_bytes(data)
-            })
+        let (image, rest): (Image, _) = r
+            .with_owner(|| postcard::take_from_bytes(data))
             .map_err(|_| invalid())?;
         if !rest.is_empty() {
             return Err(invalid());
@@ -119,5 +110,39 @@ impl VerifiedModule {
         r.validators = image.validators;
         r.json = image.json;
         Ok(verify_with(r, image.functions)?)
+    }
+}
+
+impl Registry {
+    fn with_owner<T>(&self, f: impl FnOnce() -> T) -> T {
+        OWNER.with(|owner| {
+            struct Restore<'a>(&'a Cell<u32>, u32);
+            impl Drop for Restore<'_> {
+                fn drop(&mut self) {
+                    self.0.set(self.1);
+                }
+            }
+            let _restore = Restore(owner, owner.replace(self.owner));
+            f()
+        })
+    }
+
+    /// Ordered type definitions without process-local registry IDs. Only
+    /// identical layouts can share lowered instructions across revisions.
+    pub fn layout_key(&self) -> Option<Vec<u8>> {
+        let definitions: Vec<_> = self.types.iter().map(|d| (&d.name, &d.kind)).collect();
+        postcard::to_allocvec(&definitions).ok()
+    }
+}
+
+/// An unverified IR snapshot. Named types require rebinding to a registry
+/// with the same ordered layout before the next full verification.
+pub struct FunctionSnapshot(Vec<u8>);
+impl FunctionSnapshot {
+    pub fn capture(function: &Function) -> Option<Self> {
+        postcard::to_allocvec(function).ok().map(Self)
+    }
+    pub fn restore(&self, registry: &Registry) -> Option<Function> {
+        registry.with_owner(|| postcard::from_bytes(&self.0).ok())
     }
 }

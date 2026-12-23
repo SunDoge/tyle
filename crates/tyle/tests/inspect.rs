@@ -51,3 +51,26 @@ fn bundle_recompiles_before_host_linking() {
         .unwrap();
     assert_eq!(script.call::<i64>("main", (), 1000).unwrap(), 42);
 }
+
+#[cfg(feature = "incremental")]
+#[test]
+fn cached_host_compilation_does_not_cache_grants() {
+    let mut project = tyle::Project::incremental();
+    let compiler = tyle::extension::Compiler::default();
+    let src = r#"pub fn main()->i64{translate("search.title")}"#;
+    let build = |p: &mut tyle::Project| {
+        Host::new()
+            .exports([translate::binding(2)])
+            .compile_with_in(p, &compiler, src)
+    };
+    let (script, _) = build(&mut project).unwrap();
+    assert!(
+        Host::new()
+            .compile_with_in(&mut project, &compiler, src)
+            .is_err()
+    );
+    assert_eq!(script.call::<i64>("main", (), 1000).unwrap(), 2);
+    build(&mut project).unwrap();
+    build(&mut project).unwrap();
+    assert!(project.reused_tokens() > 0);
+}

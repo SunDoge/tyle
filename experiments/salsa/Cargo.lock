@@ -396,7 +396,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "tyle-compiler"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bumpalo",
  "serde",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-ir"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arrayvec",
  "snafu",
@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-vm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arrayvec",
  "snafu",

@@ -21,6 +21,7 @@ tyle-jit = { workspace = true, optional = true }
 [features]
 default = ["compiler"]
 compiler = ["dep:tyle-compiler"]
+incremental = ["compiler", "tyle-compiler/incremental"]
 bytecode = ["tyle-vm/bytecode"]
 signals = ["compiler"]
 jit = ["dep:tyle-jit", "compiler"]

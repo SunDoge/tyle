@@ -1,5 +1,7 @@
 //! Typed Rust bindings. The low-level VM remains usable without this crate.
 use std::{marker::PhantomData, sync::Arc};
+#[cfg(feature = "incremental")]
+pub use tyle_compiler::IncrementalStats;
 #[cfg(feature = "compiler")]
 pub use tyle_compiler::extension;
 #[cfg(feature = "compiler")]

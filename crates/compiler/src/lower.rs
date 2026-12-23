@@ -4,7 +4,13 @@ mod combinators;
 mod equality;
 mod extensions;
 pub(crate) mod generic;
+#[cfg(feature = "incremental")]
+pub(crate) mod incremental;
 pub(crate) mod interfaces;
+#[cfg(feature = "incremental")]
+pub(crate) use incremental::Session;
+#[cfg(not(feature = "incremental"))]
+pub(crate) enum Session {}
 mod iter;
 mod library;
 mod loops;
@@ -21,6 +27,7 @@ use crate::parse::*;
 use std::collections::BTreeMap;
 
 type Signatures<'a> = BTreeMap<&'a str, (usize, &'a Decl<'a>)>;
+
 #[derive(Clone, Copy)]
 struct Binding {
     declaration: Span,
@@ -95,6 +102,7 @@ pub fn module(
     stage: bool,
     generics: &generic::Generics,
     work: &mut usize,
+    _cache: Option<&mut Session>,
 ) -> Result<Box<[Function]>> {
     let mut signatures = Signatures::new();
     for (id, f) in decls.iter().enumerate() {
@@ -146,7 +154,21 @@ pub fn module(
         let value = b.initialize(*hint, expr, BTreeMap::new())?;
         closures.constants.insert(t.text.into(), value);
     }
+    #[cfg(feature = "incremental")]
+    let mut reuse = _cache.and_then(|session| session.prepare(decls, types, generics));
     for f in decls {
+        #[cfg(feature = "incremental")]
+        let saved = if let Some(pass) = reuse.as_mut() {
+            if let Some((function, effects)) = pass.lookup(graph.len(), generics, work) {
+                graph.push(effects);
+                out.push(function);
+                continue;
+            }
+            closures.touched = false;
+            generics.locals.as_ref().map(|l| l.take())
+        } else {
+            None
+        };
         let mut b = Builder::new(
             &mut closures,
             generics,
@@ -214,17 +236,34 @@ pub fn module(
                 return Err(diag("E204", "missing return", f.name.span));
             }
         }
-        graph.push(b.effects);
-        if f.callback.is_some() {
-            continue;
-        }
-        out.push(Function {
+        let effects = b.effects;
+        let function = Function {
             name: f.name.text.into(),
             params: f.params.len(),
             result: f.result.ty,
             regs: b.regs.into(),
             code: b.code.into(),
-        });
+        };
+        #[cfg(feature = "incremental")]
+        if let Some(pass) = reuse.as_mut() {
+            let locals = saved.map(|prior| generics.locals.as_ref().unwrap().replace(prior));
+            if f.extension.is_none() && f.callback.is_none() && !closures.touched {
+                pass.record(
+                    (graph.len(), f.cache_key.as_ref().unwrap().extent),
+                    &function,
+                    &effects,
+                    locals.as_ref(),
+                    *work,
+                );
+            }
+            if let Some(local) = locals {
+                local.merge(generics);
+            }
+        }
+        graph.push(effects);
+        if f.callback.is_none() {
+            out.push(function);
+        }
     }
     let skipped = decls.len() - out.len();
     closures.finish(types, &mut out, &mut graph)?;
@@ -305,6 +344,10 @@ impl<'a> Builder<'a> {
         Ok((id, annotation))
     }
     fn load_constant(&mut self, (id, ann): (usize, Annotation), s: Span) -> Result<Reg> {
+        #[cfg(feature = "incremental")]
+        {
+            self.closures.touched = true;
+        }
         let r = self.reg(ann.ty, s)?;
         self.known[r] = ann.exact;
         self.emit(Op::Call(r, id, Box::new([])), s);
@@ -1351,7 +1394,7 @@ impl<'a> Builder<'a> {
 
 // Record edges even for an unused trailing callback. A reverse worklist
 // propagates suspension through recursion and all possible dispatch targets.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Effects {
     direct: Option<Span>,
     forbidden: Option<Span>,
