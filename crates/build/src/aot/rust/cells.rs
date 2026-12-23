@@ -19,6 +19,12 @@ impl Bridge {
     pub(in crate::aot) fn rust_cell(&self, t: Type) -> bool {
         self.codecs.cells.contains(&codec::id(t))
     }
+    pub(in crate::aot) fn cell_store_field(&self, t: Type, cell: Reg) -> String {
+        format!(
+            "ty_rust_import(s,SIZE_MAX/2+{},(TyRaw[]){{ty_raw(r[{cell}]),ty_raw(next)}})",
+            opcode(codec::id(t), SET)
+        )
+    }
     pub(in crate::aot) fn cell_call(&self, t: Type, op: &Native, args: &[Reg]) -> Option<String> {
         let operation = match op {
             Native::RefNew(_) => NEW,

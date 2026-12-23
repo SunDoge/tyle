@@ -65,6 +65,7 @@ pub(super) fn fold(decls: &[parse::Decl], m: VerifiedIr) -> Result<VerifiedIr> {
                 | Neg(d, _)
                 | Binary(d, ..)
                 | Convert(d, _)
+                | SetField(d, ..)
                 | Pack(d, ..)
                 | Read(d, ..)
                 | Is(d, ..) => (*d, None),

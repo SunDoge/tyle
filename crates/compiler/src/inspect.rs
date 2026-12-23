@@ -280,6 +280,7 @@ pub fn analyze<'a>(module: &'a VerifiedModule, roots: &[&str]) -> Result<Report<
                 | Op::TypeOf(d, ..)
                 | Op::Call(d, ..)
                 | Op::Native(d, ..)
+                | Op::SetField(d, ..)
                 | Op::Pack(d, ..)
                 | Op::Is(d, ..)
                 | Op::Read(d, ..) => known[*d] = None,

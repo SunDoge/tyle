@@ -114,6 +114,11 @@ impl Builder {
     /// Emit bindings to OUT_DIR, link the companion archive and tell Cargo
     /// what to invalidate. This never fetches packages or runs the script.
     pub fn compile(&self, input: impl AsRef<Path>) -> io::Result<()> {
+        self.compile_in(&mut Project::default(), input)
+    }
+
+    /// Reuse a host's compiler session for repeated builds in one process.
+    pub fn compile_in(&self, project: &mut Project, input: impl AsRef<Path>) -> io::Result<()> {
         let name = &self.name;
         if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
             return Err(io::Error::other(
@@ -168,7 +173,6 @@ impl Builder {
                 "Tyle and Cargo target pointer widths differ",
             ));
         }
-        let mut project = Project::default();
         project.set_target(Target { pointer });
         let mut bytes = Vec::new();
         let module = if input.is_dir() {
@@ -176,10 +180,10 @@ impl Builder {
             // files, the manifest, lock and content-addressed snapshots.
             let mut packages = package::Packages::open(input).map_err(io::Error::other)?;
             let entry = packages.entry.clone();
-            project.compile(&entry, &mut packages, false)
+            project.compile_ir(&entry, &mut packages, false)
         } else {
             bytes = package::read_file(input, MAX_BYTES).map_err(io::Error::other)?;
-            project.compile_file(&bytes, false)
+            project.compile_file_ir(&bytes, false)
         };
         let diagnostic = |e: Diagnostic| {
             let (path, bytes, span) = project.locate(e.span).unwrap_or((source, &bytes, e.span));

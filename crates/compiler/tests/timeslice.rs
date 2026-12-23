@@ -43,6 +43,7 @@ fn all_fuel_boundaries_match_unsliced_execution() {
     );
     for source in [
         dispatch,
+        "struct S{x:i64,y:i64}fn bump(p:&mut S){p.x+=1;}fn main()->i64{let mut a=S{x:40,y:0};a.y=1;bump(&mut a);a.x+a.y}",
         "fn id(n:i64)->i64{n} fn sq(n:i64)->i64{n*n} fn inc(n:i64)->i64{n+1} fn main()->i64{sq(inc(id(2)))}",
         "fn inc(n:i64)->i64{n+1} fn main()->i64{inc(9223372036854775807)}",
         "fn main()->i64{let mut x=13;let mut i=0;while i<10{if x<127{x=x*3+7;}else{x=x-97;}i=i+1;}x}",

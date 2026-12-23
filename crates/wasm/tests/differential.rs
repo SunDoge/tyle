@@ -8,6 +8,8 @@ fn parity() {
         "struct S{} impl S{fn a(self){}}fn main()->bool{type_info(S).methods.len()>2}",
         "fn main()->bool{let a=Vec<i64>(1,2);a.content_eq(Vec<i64>(1,2)) && a.get(2).is_none()}",
         include_str!("../../../examples/refs.tyl"),
+        "struct S{a:i64,b:i64}fn bump(p:&mut S){p.a+=1;}fn main()->i64{let mut s=S{a:40,b:0};bump(&mut s);let mut v=s;v.b=1;v.a+v.b}",
+        "struct P{x:i64}struct S{p:P}fn main()->i64{let mut s=S{p:P{x:0}};s.p=P{x:42};s.p.x}",
         "struct Pair{x:i64,y:i64} fn main()->i64{let p=Pair{x:1,y:2};let x=40;let q=Pair{x,..p};q.x+q.y}",
         include_str!("../../../examples/branches.tyl"),
         "fn main()->i64{let x=if true {42}else{1/0};x}",

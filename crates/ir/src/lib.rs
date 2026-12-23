@@ -148,6 +148,8 @@ pub enum Op {
     Spawn(usize, Box<[Reg]>),
     Yield(Option<Reg>),
     Return(Reg),
+    /// Replace field k of an initialized inline struct register.
+    SetField(Reg, usize, Reg),
 }
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]

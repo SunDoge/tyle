@@ -96,6 +96,8 @@ pub enum Native {
     Host(String, Box<[Type]>, Type),
     Defer(String, Box<[Type]>, Type),
     Drain(usize),
+    RefLoadField(usize),
+    RefStoreField(usize),
 }
 fn container(types: &Registry, t: Type) -> Option<&Kind> {
     Some(&types.descriptor(t)?.kind)
@@ -168,6 +170,25 @@ impl Native {
                         Some(*out)
                     }
                     _ => None,
+                }
+            }
+            (RefLoadField(k), [t]) | (RefStoreField(k), [t, _]) => {
+                let inner = match container(types, *t)? {
+                    Kind::MutRef(v) => *v,
+                    Kind::Ref(v) if args.len() == 1 => *v,
+                    _ => return None,
+                };
+                let Kind::Struct(record) = container(types, inner)? else {
+                    return None;
+                };
+                let field = record.fields.get(*k)?.1;
+                if !field.is_numeric() && field != Bool {
+                    return None;
+                }
+                if args.len() == 1 {
+                    Some(field)
+                } else {
+                    (args[1] == field).then_some(Bool)
                 }
             }
             (RefGet, [t]) => match container(types, *t)? {

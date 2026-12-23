@@ -70,3 +70,133 @@ fn a_trapping_rhs_does_not_publish_a_field_update() {
     );
     assert_eq!(vm.call("read", &[p], 10000), Ok(Value::I64(42)));
 }
+
+#[test]
+fn field_updates_keep_snapshots_and_rhs_alias_effects() {
+    check(
+        "struct P{x:i64,y:i64}
+        fn rhs(p:&mut P)->i64{p.x=99;p.y=20;1}
+        fn main()->i64{let mut a=P{x:20,y:1};let old=a;
+           let b=&mut a;b.x+=rhs(b);b.x+b.y+old.y}",
+    );
+    check(
+        "struct P{x:i64,y:i64} struct Outer{p:P}
+        fn update(p:&mut P){p.x+=1;}
+        fn main()->i64{let mut s=Outer{p:P{x:40,y:1}};update(&mut s.p);s.p.x+s.p.y}",
+    );
+    check(
+        "struct P{x:i64,y:i64}
+        fn escape()->&mut P{let mut p=P{x:0,y:1};let a=&mut p;a.x=41;a}
+        fn main()->i64{let p=escape();p.x+p.y}",
+    );
+}
+
+#[test]
+fn local_references_and_scalar_projections_use_no_heap() {
+    use tyle_vm::*;
+    for (setup, field) in [("let b=&mut a;", "b.x"), ("let b=&mut a.x;", "b.*")] {
+        let source = format!(
+            "struct S{{x:i64,y:i64}} fn main()->i64{{let mut a=S{{x:0,y:2}};{setup}for i in 0..40 {{{field}+=1;}}a.x+a.y}}"
+        );
+        let m = compile(source.as_bytes()).unwrap();
+        let f = m.function("main").unwrap();
+        assert!(
+            !f.code
+                .iter()
+                .any(|i| matches!(i.op, Op::Native(_, Native::RefNew(_), _))),
+            "{:?}",
+            f.code
+        );
+        let mut slots = [Slot::default(); 128];
+        let mut frames = [Frame::default(); 4];
+        let mut vm = Vm::new(&m, &mut slots, &mut frames);
+        assert_eq!(vm.call("main", &[], 2000), Ok(Value::I64(42)));
+        assert_eq!(vm.runtime.heap.live(), 0);
+    }
+}
+
+#[test]
+fn scalar_field_store_preserves_gc_edges_snapshots_and_rollback() {
+    use tyle_vm::*;
+    let module = compile(
+        br#"
+        struct S{label:str,x:i64}
+        fn make()->&mut S{Ref(S{label:"keep",x:40})}
+        fn inc(p:&mut S)->i64{p.x+=1;p.x}
+        fn read(p:&S)->i64{p.x}
+        fn value(p:&mut S)->i64{p.x}
+        fn label(p:&mut S)->str{p.label}
+    "#,
+    )
+    .unwrap();
+    let mut slots = [Slot::default(); 128];
+    let mut frames = [Frame::default(); 4];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    let p = vm.call("make", &[], 1000).unwrap();
+    let snapshot = vm
+        .runtime
+        .invoke(module.registry(), &Native::RefGet, &[p], &mut 1000)
+        .unwrap();
+    vm.call("inc", &[p], 1000).unwrap();
+    vm.call("inc", &[p], 1000).unwrap();
+    assert_eq!(vm.runtime.heap.values(snapshot).unwrap()[2], Value::I64(40));
+    vm.runtime.heap.begin_cell_edits().unwrap();
+    vm.call("inc", &[p], 1000).unwrap();
+    let before = vm.runtime.heap.live();
+    for _ in 0..100 {
+        vm.call("inc", &[p], 1000).unwrap();
+    }
+    assert_eq!(vm.runtime.heap.live(), before);
+    vm.runtime.collect(&[p]);
+    vm.runtime.heap.finish_cell_edits(false).unwrap();
+    assert_eq!(vm.call("value", &[p], 1000), Ok(Value::I64(42)));
+    let label = vm.call("label", &[p], 1000).unwrap();
+    assert_eq!(vm.runtime.heap.as_str(label), Ok("keep"));
+}
+
+#[test]
+fn reject_forged_field_operations() {
+    use tyle_vm::*;
+    let source = b"struct S{x:i64,b:bool} fn main()->i64{let mut a=S{x:0,b:false};a.x=1;a.x}";
+    for index in [1, usize::MAX] {
+        let (types, mut ir) = compile(source).unwrap().into_ir();
+        let field = ir[0]
+            .code
+            .iter_mut()
+            .find_map(|i| {
+                if let Op::SetField(_, k, _) = &mut i.op {
+                    Some(k)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        *field = index;
+        assert!(verify_with(types, ir).is_err());
+    }
+    let (types, mut ir) = compile(source).unwrap().into_ir();
+    let (target, src) = ir[0]
+        .code
+        .iter()
+        .find_map(|i| match i.op {
+            Op::SetField(dst, _, src) => Some((dst, src)),
+            _ => None,
+        })
+        .unwrap();
+    ir[0].code[0].op = Op::Const(src, Value::I64(1));
+    ir[0].code[1].op = Op::SetField(target, 0, src);
+    assert_eq!(
+        verify_with(types, ir).unwrap_err().message,
+        "uninitialized register"
+    );
+    let m = compile(b"struct S{x:i64}fn f(s:&S)->i64{s.x}").unwrap();
+    let t = m.function("f").unwrap().regs[0];
+    assert_eq!(
+        Native::RefStoreField(0).signature(m.registry(), &[t, Type::I64]),
+        None
+    );
+    assert_eq!(
+        Native::RefLoadField(usize::MAX).signature(m.registry(), &[t]),
+        None
+    );
+}

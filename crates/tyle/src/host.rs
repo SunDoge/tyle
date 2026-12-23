@@ -350,6 +350,25 @@ impl Host {
         compiler: &extension::Compiler,
         source: &str,
     ) -> Result<(Script, extension::Artifacts), BindError> {
+        let input = self.input(source)?;
+        let (verified, artifacts) = compiler.compile(input)?;
+        Ok((self.attach(verified)?, artifacts))
+    }
+
+    /// Reuse compilation across edits. Host grants are linked anew each time.
+    #[cfg(feature = "incremental")]
+    pub fn compile_with_in(
+        self,
+        project: &mut crate::Project,
+        compiler: &extension::Compiler,
+        source: &str,
+    ) -> Result<(Script, extension::Artifacts), BindError> {
+        let input = self.input(source)?;
+        let (verified, artifacts) = compiler.compile_in(project, input)?;
+        Ok((self.link(verified)?, artifacts))
+    }
+
+    fn input(&self, source: &str) -> Result<String, BindError> {
         if self.depth == 0 {
             return Err(Trap::StackLimit.into());
         }
@@ -357,8 +376,7 @@ impl Host {
         check_source_size(source.len())?;
         let mut input = source.to_owned();
         self.append_sdk(&mut input)?;
-        let (verified, artifacts) = compiler.compile(input)?;
-        Ok((self.attach(verified)?, artifacts))
+        Ok(input)
     }
 
     /// Attach explicit grants to an already verified module. The source must

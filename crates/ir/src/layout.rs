@@ -2,7 +2,7 @@ use super::*;
 #[cfg(feature = "bytecode")]
 mod image;
 #[cfg(feature = "bytecode")]
-pub use image::ImageError;
+pub use image::{FunctionSnapshot, ImageError};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const INLINE_LIMIT: usize = 256;

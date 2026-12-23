@@ -7,7 +7,10 @@ pub use target::{Target, Width};
 mod constants;
 mod constructors;
 mod literals;
+mod local_refs;
 mod lower;
+#[cfg(feature = "incremental")]
+pub use lower::incremental::IncrementalStats;
 mod parse;
 pub use parse::project::valid as is_identifier;
 pub use parse::project::{
@@ -163,6 +166,7 @@ fn finish_with(
     }
     let module = literals::fold(pure::fold(&functions, module)?)?;
     let module = constructors::optimize(module);
+    let module = local_refs::optimize(module);
     let module = tail_recursion::optimize(module);
     inspect(&functions, &module)?;
     Ok((module, state))

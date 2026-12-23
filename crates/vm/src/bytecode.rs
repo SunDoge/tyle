@@ -92,6 +92,7 @@ opcodes!(
     ScalarArray,
     SmallArray,
     IntegerSlice,
+    SetField, RefLoadField, RefStoreField,
     RefPlain,
     RefGet,
     RefSet,
@@ -184,6 +185,10 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
             | Read(d, s, ..) => {
                 visit(*s, false);
                 visit(*d, true);
+            }
+            SetField(a, _, b) => {
+                visit(*a, false);
+                visit(*b, false);
             }
             Binary(d, _, a, b) => {
                 visit(*a, false);
@@ -536,6 +541,33 @@ impl Stream {
                     }
                 }
                 Op::Read(d, r, t, _) => Word(Read, at(d), at(r), t as u16),
+                Op::SetField(dst, k, v) => Word(
+                    SetField,
+                    at(dst) + types.field(f.regs[dst], 0, k).unwrap().0 as u16,
+                    at(v),
+                    types.width(f.regs[v]) as u16,
+                ),
+                Op::Native(
+                    d,
+                    crate::Native::RefLoadField(k) | crate::Native::RefStoreField(k),
+                    ref args,
+                ) => {
+                    let (Kind::Ref(t) | Kind::MutRef(t)) =
+                        types.descriptor(f.regs[args[0]]).unwrap().kind
+                    else {
+                        unreachable!()
+                    };
+                    Word(
+                        if args.len() == 1 {
+                            RefLoadField
+                        } else {
+                            RefStoreField
+                        },
+                        at(d),
+                        at(args[0]),
+                        types.field(t, 0, k).unwrap().0 as u16,
+                    )
+                }
                 Op::Pack(d, t, _) => Word(Pack, at(d), t as u16, types.width(f.regs[d]) as u16),
                 Op::Call(d, id, ref args)
                     if args.len() == 1 && types.width(f.regs[args[0]]) == 1 =>

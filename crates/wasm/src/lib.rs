@@ -178,6 +178,20 @@ impl State<'_> {
         let offsets = offsets(self.module, id);
         let at = |r: Reg| base + offsets[r];
         let (d, v) = match &f.code[pc].op {
+            // The emitted caller already paid for the inline result slots.
+            // Copy a private record directly into Wasm memory, without
+            // allocating or charging a second detached snapshot.
+            Op::Native(d, Native::RefGet, regs) if self.module.registry().inline(f.regs[*d]) => {
+                let cell = self.read(data, at(regs[0]), f.regs[regs[0]])?;
+                let types = self.module.registry();
+                self.runtime.heap.validate(types, cell)?;
+                *fuel = fuel.checked_sub(2).ok_or(Trap::OutOfFuel)?;
+                let payload = match self.runtime.heap.values(cell)? {
+                    &[value] if value.ty() == f.regs[*d] => value,
+                    _ => self.runtime.heap.read_ref(types, cell, fuel)?,
+                };
+                (*d, payload)
+            }
             Op::Native(d, n, regs) => {
                 let args = regs
                     .iter()

@@ -18,6 +18,29 @@ Rust 嵌入可直接使用 [tyle 强类型绑定](../BINDINGS.md)，支持 `pub 
 
 用 [Signal](../SIGNALS.md) 追踪状态依赖。[异步更新面板](../experiments/plico/UPDATES.md)演示脚本样式、Rust 函数和异步 HTTP 请求。[窗口测量](../experiments/plico/PANEL_WINDOW.md)记录 1000 行组件的挂载和更新开销。
 
+## 增量编译
+
+为 `tyle` 或 `tyle-compiler` 开启 `incremental` feature，并为每个持续编辑的项目保留一个 `Project`。LSP 已使用此模式。`Project::default()` 保持全量编译。缓存随会话释放，不跨进程共享。
+
+```rust
+// loader 实现 tyle_compiler::Loader，加载当前工作区的文本。
+let mut project = tyle_compiler::Project::incremental();
+let first = project.compile("app", &mut loader, true)?;
+// 编辑后用同一个 project 再次加载。
+let next = project.compile("app", &mut loader, true)?;
+let stats = project.incremental_stats();
+```
+
+文件负责组织源码，包负责共享命名空间和缓存检查结果，模块负责分发。宿主的 `Loader::resolve` 返回规范包标识，引用同一包的不同别名共享一份缓存。
+
+- 语法按文件缓存。单包项目直接重查整个包。多包项目中，修改文件会重查它所在的整个包，包括其他文件里的私有调用方。统计中的 `checked` 和 `reused` 按函数体计数。
+- 只修改普通函数体或私有参数名时，其他包可以复用 IR。改变导出函数签名时，直接导入该包的所有包一起重查。入口隐式依赖宿主提供的 prelude。编译器每轮重新执行全局效果检查、纯函数折叠和完整 IR 验证。
+- 缓存依赖当前项目的类型布局和函数编号。包集合、函数名和顺序、类型布局、全局声明或目标位宽变化可能导致全量检查。只复用完整的包，涉及闭包生成、常量引用或跨声明源码位置的包可能需要重查。泛型特化的后续轮次完整检查。
+- 当前在同一进程中顺序检查各包，最终生成一份已验证模块。缓存还不能作为独立的包产物跨进程链接。
+
+- 单文件 `compile_file`、`LiveModule::reload`、`extension::Compiler::compile_in` 和 `Host::compile_with_in` 只复用分词前缀，重新检查整份源码。宿主绑定每次重新授权，扩展每次重新提取产物。
+- 仅需已验证 IR 时，包项目用 `compile_ir`，单文件用 `compile_file_ir`。AOT 可以直接交给 `tyle_build::Native::compile`，同一进程内也可用 `Builder::compile_in` 复用项目。
+
 ## 使用独立寄存器 IR
 
 `tyle-ir` 定义类型注册表、寄存器指令、源码区间、内建操作签名、错误和验证器。它不依赖编译器、VM 或 Cranelift。函数的前 `params` 个寄存器存放实参，寄存器允许重复写入，跳转目标是函数内的指令索引。验证通过的模块只读。

@@ -1,5 +1,7 @@
 //! Optional host-owned state. Prepare a new module and heap before swapping.
-use super::{Diagnostic, compile_module};
+use super::Diagnostic;
+#[cfg(not(feature = "incremental"))]
+use super::compile_module;
 use std::sync::Arc;
 use tyle_vm::*;
 
@@ -32,6 +34,8 @@ pub struct LiveModule<'mem> {
     input: Vec<Value>,
     state: Value,
     version: u32,
+    #[cfg(feature = "incremental")]
+    compiler: Option<Box<crate::Project>>,
 }
 impl<'mem> LiveModule<'mem> {
     pub fn module(&self) -> &Arc<VerifiedModule> {
@@ -77,15 +81,32 @@ impl<'mem> LiveModule<'mem> {
         Ok(std::mem::replace(self, candidate))
     }
     fn prepare(
-        old: Option<&Self>,
+        old: Option<&mut Self>,
         src: &[u8],
         configure: impl FnOnce(&VerifiedModule) -> Result<Runtime<'mem>, Trap>,
         w: &mut Workspace,
     ) -> Result<Self, ReloadError> {
         let version = old
+            .as_deref()
             .map_or(0, Self::version)
             .checked_add(1)
             .ok_or(Trap::Overflow)?;
+        // Keep the session on the live generation even if compilation or
+        // migration fails. Only transfer it once the candidate is ready.
+        #[cfg(feature = "incremental")]
+        let mut old = old;
+        #[cfg(feature = "incremental")]
+        let mut initial = None;
+        #[cfg(feature = "incremental")]
+        let (module, state_type) = {
+            let slot = old.as_deref_mut().map_or(&mut initial, |m| &mut m.compiler);
+            let project = slot.get_or_insert_with(|| Box::new(crate::Project::incremental()));
+            let arena = bumpalo::Bump::new();
+            let checked = project.check_file(src, &arena, Registry::new("main", version), None)?;
+            let (ir, state) = crate::finish_with(checked, false, |_, _| Ok(()))?;
+            (project.lower_verified(ir), state)
+        };
+        #[cfg(not(feature = "incremental"))]
         let (module, state_type) = compile_module(src, false, Registry::new("main", version))?;
         let ty = state_type.context(MissingStateSnafu)?;
         let mut input = Vec::new();
@@ -102,7 +123,7 @@ impl<'mem> LiveModule<'mem> {
         runtime.check_links(&module)?;
         let mut vm = Vm::with_runtime(&module, w.slots, w.frames, runtime);
         let mut state = vm.call("init", &[], w.fuel)?;
-        if let Some(old) = old {
+        if let Some(old) = &old {
             let prev = old.module.registry();
             let next = module.registry();
             if prev.name(old.state.ty()) != next.name(ty) {
@@ -133,6 +154,8 @@ impl<'mem> LiveModule<'mem> {
         }
         let runtime = vm.runtime;
         Ok(Self {
+            #[cfg(feature = "incremental")]
+            compiler: old.and_then(|m| m.compiler.take()).or(initial),
             module: Arc::new(module),
             runtime: Some(runtime),
             input,

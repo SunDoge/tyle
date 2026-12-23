@@ -67,7 +67,7 @@ impl RootMap {
                     | Pack(d, ..)
                     | Native(d, ..)
                     | Call(d, ..) => next[d / 64] &= !(1 << (d % 64)),
-                    Yield(_) | Spawn(..) => {}
+                    Yield(_) | Spawn(..) | SetField(..) => {}
                 }
                 let mut read = |r: Reg| {
                     if types.references(f.regs[r]) {
@@ -84,7 +84,7 @@ impl RootMap {
                     | Is(_, r, _)
                     | Read(_, r, ..)
                     | JumpIfFalse(r, _) => read(*r),
-                    Binary(_, _, a, b) => {
+                    SetField(a, _, b) | Binary(_, _, a, b) => {
                         read(*a);
                         read(*b);
                     }

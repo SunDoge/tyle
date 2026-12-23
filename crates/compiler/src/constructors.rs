@@ -6,13 +6,18 @@ use super::*;
 const SITE_BUDGET: usize = 32;
 const MAX_DEPTH: usize = 4;
 
-fn operands(op: &mut Op, mut read: impl FnMut(&mut Reg)) -> Option<&mut Reg> {
+pub(super) fn operands(op: &mut Op, mut read: impl FnMut(&mut Reg)) -> Option<&mut Reg> {
     use Op::*;
     match op {
         Const(d, _) => Some(d),
         Move(d, s) | Neg(d, s) | Convert(d, s) | TypeOf(d, s) | Read(d, s, ..) | Is(d, s, _) => {
             read(s);
             Some(d)
+        }
+        SetField(dst, _, v) => {
+            read(dst);
+            read(v);
+            None
         }
         Binary(d, _, a, b) => {
             read(a);
@@ -164,7 +169,7 @@ fn rewrite(types: &Registry, fs: &[Function], f: &Function, work: &mut usize) ->
     (changed || optimized).then_some(out)
 }
 
-fn loop_ends(f: &Function) -> Vec<usize> {
+pub(super) fn loop_ends(f: &Function) -> Vec<usize> {
     let mut end = vec![0; f.code.len()];
     for (pc, i) in f.code.iter().enumerate() {
         if let Op::Jump(t) | Op::JumpIfFalse(_, t) = i.op
@@ -190,6 +195,9 @@ fn simplify(types: &Registry, f: &mut Function) -> bool {
         ) && pc + 1 < entry.len()
         {
             entry[pc + 1] = true;
+        }
+        if let Op::SetField(d, ..) = i.op {
+            writes[d] += 1;
         }
         if let Some(d) = operands(&mut i.op, |_| {}) {
             writes[*d] += 1;
@@ -341,7 +349,7 @@ fn invariants(
 
 // Wide registers have dedicated storage, even when unused. Drop those
 // eliminated by forwarding and retarget branches past deleted instructions.
-fn compact(f: &mut Function, keep: Vec<bool>, lifted: Vec<(usize, Instruction)>) {
+pub(super) fn compact(f: &mut Function, keep: Vec<bool>, lifted: Vec<(usize, Instruction)>) {
     let mut offsets = Vec::new();
     let mut code = Vec::new();
     let mut live = vec![false; f.regs.len()];

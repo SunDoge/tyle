@@ -40,6 +40,9 @@ pub struct Project {
     cases: Vec<TestCase>,
     end: usize,
     syntax_cache: Option<syntax::Cache>,
+    cache: Option<Box<lower::Session>>,
+    #[cfg(feature = "incremental")]
+    stats: IncrementalStats,
     index: Option<ProjectIndex>,
 }
 
@@ -284,6 +287,10 @@ impl Project {
         if self.target != target {
             self.reset();
             self.target = target;
+            #[cfg(feature = "incremental")]
+            if let Some(cache) = self.cache.as_mut() {
+                **cache = Default::default();
+            }
             if let Some(cache) = &mut self.syntax_cache {
                 *cache = syntax::Cache::default();
             }
@@ -295,11 +302,12 @@ impl Project {
     }
 
     /// Move the latest analysis (including source locations and the index)
-    /// out of this project, retaining its target and syntax cache for reuse.
+    /// out of this project, retaining its target and compilation caches for reuse.
     pub fn take_analysis(&mut self) -> Self {
         let mut result = std::mem::take(self);
         self.target = result.target;
         self.syntax_cache = result.syntax_cache.take();
+        self.cache = result.cache.take();
         if result.index.is_some() {
             self.enable_index();
         }
@@ -320,6 +328,18 @@ impl Project {
         }
     }
 
+    /// Reuse file syntax and checked IR for unchanged packages.
+    #[cfg(feature = "incremental")]
+    pub fn incremental() -> Self {
+        Self {
+            cache: Some(Box::default()),
+            ..Self::with_syntax_cache()
+        }
+    }
+    #[cfg(feature = "incremental")]
+    pub fn incremental_stats(&self) -> &IncrementalStats {
+        &self.stats
+    }
     /// Number of standalone tokens reused in the most recent compile_file.
     pub fn reused_tokens(&self) -> usize {
         self.syntax_cache
@@ -332,6 +352,11 @@ impl Project {
     }
 
     fn reset(&mut self) {
+        #[cfg(feature = "incremental")]
+        if let Some(cache) = self.cache.as_deref_mut() {
+            self.stats = Default::default();
+            cache.begin();
+        }
         self.files.clear();
         self.tests.clear();
         self.cases.clear();
@@ -423,21 +448,46 @@ impl Project {
         &self.tests
     }
     pub fn compile_file(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedModule> {
-        self.reset();
         let arena = Bump::new();
+        let checked = self.check_file(bytes, &arena, Registry::default(), None)?;
+        self.finish(checked, require_main, None, bytes)
+    }
+
+    /// Compile directly for an IR consumer without building VM dispatch tables.
+    pub fn compile_file_ir(&mut self, bytes: &[u8], require_main: bool) -> Result<VerifiedIr> {
+        let arena = Bump::new();
+        let checked = self.check_file(bytes, &arena, Registry::default(), None)?;
+        self.finish_ir(checked, require_main, None, bytes)
+    }
+
+    pub(crate) fn check_file<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        arena: &'a Bump,
+        registry: Registry,
+        extensions: Option<&extension::Compiler>,
+    ) -> Result<Checked<'a>> {
+        self.reset();
         let source = crate::source_text(bytes)?;
         let tokens = match &mut self.syntax_cache {
-            Some(cache) => cache.prefix.lex(source, &arena, self.target)?,
-            None => source_tokens(source, &arena, self.target)?,
+            Some(cache) => cache.prefix.lex(source, arena, self.target)?,
+            None => source_tokens(source, arena, self.target)?,
         };
-        let checked = expand::expand(
+        let result = expand::expand(
             tokens,
-            Registry::default(),
-            &arena,
-            None,
-            self.index.is_some(),
+            registry,
+            arena,
+            extensions,
+            expand::Analysis {
+                indexed: self.index.is_some(),
+                cache: None,
+            },
         )?;
-        self.finish(checked, require_main, None, bytes)
+        #[cfg(feature = "incremental")]
+        if let Some(session) = self.cache.as_mut() {
+            session.stats.checked = result.functions.len();
+        }
+        Ok(result)
     }
     pub fn compile(
         &mut self,
@@ -446,6 +496,18 @@ impl Project {
         require_main: bool,
     ) -> Result<VerifiedModule> {
         self.compile_project(entry, loader, require_main, None)
+    }
+
+    /// Compile a package graph directly to verified IR for a non-VM backend.
+    pub fn compile_ir(
+        &mut self,
+        entry: &str,
+        loader: &mut dyn Loader,
+        require_main: bool,
+    ) -> Result<VerifiedIr> {
+        let arena = Bump::new();
+        let checked = self.check_project(entry, loader, None, &arena)?;
+        self.finish_ir(checked, require_main, Some(entry), &[])
     }
 
     /// Load a host-supplied prelude package. Its exported names are available
@@ -511,6 +573,16 @@ impl Project {
         entry: Option<&str>,
         source: &[u8],
     ) -> Result<VerifiedModule> {
+        let ir = self.finish_ir(checked, require_main, entry, source)?;
+        Ok(self.lower_verified(ir))
+    }
+    fn finish_ir(
+        &mut self,
+        checked: Checked,
+        require_main: bool,
+        entry: Option<&str>,
+        source: &[u8],
+    ) -> Result<VerifiedIr> {
         if let (Some(index), Some(locals)) = (&mut self.index, checked.locals.as_ref()) {
             for &(_, ty) in locals.positions.values().flatten() {
                 index.receivers.entry(ty).or_insert_with(|| {
@@ -542,14 +614,25 @@ impl Project {
             })
             .map(|f| self.describe_test(f, source))
             .collect::<Result<_>>()?;
-        let (module, _) = crate::finish(checked, require_main)?;
+        let (ir, _) = crate::finish_with(checked, require_main, |_, _| Ok(()))?;
+        #[cfg(feature = "incremental")]
+        if let Some(cache) = self.cache.as_ref() {
+            self.stats = cache.stats.clone();
+        }
         self.tests = cases
             .iter()
             .filter(|c| !c.ignored)
             .map(|c| (c.id.clone(), c.span))
             .collect();
         self.cases = cases;
-        Ok(module)
+        Ok(ir)
+    }
+    pub(crate) fn lower_verified(&mut self, ir: VerifiedIr) -> VerifiedModule {
+        #[cfg(feature = "incremental")]
+        if let Some(cache) = self.cache.as_ref() {
+            self.stats = cache.stats.clone();
+        }
+        VerifiedModule::from_ir(ir)
     }
     fn describe_test(&self, f: &Decl, source: &[u8]) -> Result<TestCase> {
         let id = f.name.text;
@@ -658,7 +741,7 @@ impl<'a> Graph<'a> {
                 package: id.into(),
             });
             let file = project.files.last().unwrap();
-            let cache = if id == self.entry && project.index.is_none() {
+            let cache = if id == self.entry && project.index.is_none() && project.cache.is_none() {
                 None
             } else {
                 project.syntax_cache.as_mut()
@@ -902,6 +985,31 @@ impl<'a> Graph<'a> {
         prelude: Option<&str>,
     ) -> Result<Checked<'a>> {
         let arena = self.arena;
+        let multiple = self.loaded.len() > 1;
+        #[cfg(feature = "incremental")]
+        if multiple && let Some(cache) = project.cache.as_mut() {
+            let ids: BTreeMap<_, _> = self
+                .loaded
+                .iter()
+                .map(|id| (id.as_str(), cache.add_package(id)))
+                .collect();
+            for file in &project.files {
+                cache.add_file(
+                    ids[file.package.as_str()],
+                    file.start,
+                    &file.path,
+                    &file.bytes,
+                );
+            }
+            for unit in &self.units {
+                for (target, _) in unit.aliases.values() {
+                    cache.add_import(ids[unit.package.as_str()], ids[target.as_str()]);
+                }
+            }
+            if let Some(prelude) = prelude {
+                cache.add_import(ids[entry], ids[prelude]);
+            }
+        }
         let Qualified {
             mut all,
             types,
@@ -917,8 +1025,15 @@ impl<'a> Graph<'a> {
             eof,
             false,
             reserved,
-            project.index.is_some(),
+            expand::Analysis {
+                indexed: project.index.is_some(),
+                cache: project.cache.as_deref_mut().filter(|_| multiple),
+            },
         )?;
+        #[cfg(feature = "incremental")]
+        if !multiple && let Some(cache) = project.cache.as_mut() {
+            cache.stats.checked = checked.functions.len();
+        }
         access.check(project, &checked)?;
         Ok(checked)
     }

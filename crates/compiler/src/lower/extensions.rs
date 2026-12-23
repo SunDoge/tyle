@@ -18,6 +18,8 @@ impl<'a> Builder<'a> {
                     | Native::Suspend(..)
                     | Native::RefNew(_)
                     | Native::RefProject(..)
+                    | Native::RefLoadField(_)
+                    | Native::RefStoreField(_)
                     | Native::RefGet
                     | Native::RefSet
                     | Native::RefPush
@@ -128,7 +130,10 @@ impl<'a> Builder<'a> {
             };
             return self.native(n, vec![source], s);
         }
-        let source = self.infer(e)?;
+        let source = self.field_source(e)?;
+        if let Some((k, _)) = self.scalar_ref_field(source, name)? {
+            return self.native(Native::RefLoadField(k), vec![source], s);
+        }
         let (source, _) = self.deref_receiver(source, s)?;
         let (index, ty) = self.struct_field(self.regs[source], name)?;
         self.read_field(source, index, ty, s)

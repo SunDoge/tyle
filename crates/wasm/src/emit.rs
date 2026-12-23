@@ -204,6 +204,18 @@ pub fn emit(
                         store(d, "(local.get $v)".into())
                     )
                 }
+                SetField(d, k, v) => {
+                    let off = m.registry().field(f.regs[d], 0, k).unwrap().0 * 8;
+                    format!(
+                        "{} {}",
+                        charge(width(v) - 1),
+                        copy(
+                            format!("(i32.add {} (i32.const {off}))", addr(d)),
+                            addr(v),
+                            width(v)
+                        )
+                    )
+                }
                 Pack(d, tag, ref regs) => {
                     let mut b = format!(
                         "(memory.fill {} (i32.const 0) (i32.const {})) {}",

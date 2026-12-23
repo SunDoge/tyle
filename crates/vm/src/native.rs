@@ -800,8 +800,11 @@ impl<'a> Runtime<'a> {
             if index == 0 && matches!(n, CollectPush | CollectFinish) {
                 continue;
             }
-            // Captures copy handles, never traverse referenced payloads.
-            if matches!(n, Close(..) | ClosureIs(_) | Capture(..)) {
+            // Field access pays for one handle. Projected paths charge
+            // their own traversal inside scalar_field.
+            if matches!(n, Close(..) | ClosureIs(_) | Capture(..))
+                || (index == 0 && matches!(n, RefLoadField(_) | RefStoreField(_)))
+            {
                 cost = cost.checked_add(1).ok_or(Trap::OutOfFuel)?;
                 continue;
             }
@@ -941,6 +944,15 @@ impl<'a> Runtime<'a> {
             }
             RefNew(_) | Array(_) | Map(_) => h.insert_values(out, args)?,
             RefProject(_, field) => h.project(types, out, args, *field, fuel)?,
+            RefLoadField(k) | RefStoreField(k) => {
+                let Some(Kind::Ref(inner) | Kind::MutRef(inner)) =
+                    types.descriptor(args[0].ty()).map(|d| &d.kind)
+                else {
+                    return Err(Trap::SignatureMismatch);
+                };
+                let off = types.field(*inner, 0, *k).ok_or(Trap::SignatureMismatch)?.0;
+                h.scalar_field(types, args[0], off, args.get(1).copied(), fuel)?
+            }
             RefGet => h.read_reference(types, args[0], fuel)?,
             RefPush | RefInsertUnique | RefRemoveValue => {
                 Value::Bool(h.edit_array(types, args[0], args[1], n, fuel)?)

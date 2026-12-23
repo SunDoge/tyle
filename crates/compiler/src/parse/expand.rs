@@ -596,12 +596,17 @@ pub(super) fn explicit_results(tokens: Vec<Token<'_>>) -> Result<Vec<Token<'_>>>
     Ok(out)
 }
 
+#[derive(Default)]
+pub(super) struct Analysis<'a> {
+    pub indexed: bool,
+    pub cache: Option<&'a mut lower::Session>,
+}
 pub(super) fn expand<'a>(
     mut tokens: Tokens<'a>,
     mut types: Registry,
     arena: &'a Bump,
     extensions: Option<&extension::Compiler>,
-    indexed: bool,
+    analysis: Analysis<'_>,
 ) -> Result<Checked<'a>> {
     let eof = tokens.pop().unwrap();
     let tokens = explicit_results(tokens)?;
@@ -620,7 +625,7 @@ pub(super) fn expand<'a>(
         }
     }
     stage::evaluate(&mut all, arena)?;
-    expand_groups(all, types, arena, eof, false, reserved, indexed)
+    expand_groups(all, types, arena, eof, false, reserved, analysis)
 }
 pub(super) fn expand_groups<'a>(
     all: Vec<Tokens<'a>>,
@@ -629,15 +634,17 @@ pub(super) fn expand_groups<'a>(
     eof: Token<'a>,
     stage: bool,
     reserved: BTreeSet<String>,
-    indexed: bool,
+    analysis: Analysis<'_>,
 ) -> Result<Checked<'a>> {
     let generics = lower::generic::Generics {
-        locals: indexed.then(Default::default),
+        locals: analysis.indexed.then(Default::default),
+        #[cfg(feature = "incremental")]
+        context: analysis.cache.is_some().then(Vec::new),
         lengths: stage::array_lengths(&all, arena)?,
         reserved,
         ..Default::default()
     };
-    expand_prepared(all, types, arena, eof, stage, generics)
+    expand_prepared(all, types, arena, eof, stage, generics, analysis.cache)
 }
 
 pub(super) fn expand_prepared<'a>(
@@ -647,6 +654,7 @@ pub(super) fn expand_prepared<'a>(
     eof: Token<'a>,
     stage: bool,
     mut generics: lower::generic::Generics<'a>,
+    mut cache: Option<&mut lower::Session>,
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
         g.iter().any(|t| {
@@ -915,7 +923,13 @@ pub(super) fn expand_prepared<'a>(
             *map.get_mut() = Default::default();
         }
         let result = lower::module(
-            &functions, &constants, &mut types, stage, &generics, &mut work,
+            &functions,
+            &constants,
+            &mut types,
+            stage,
+            &generics,
+            &mut work,
+            cache.as_deref_mut(),
         );
         let Some(request) = generics.pending.take() else {
             return Ok(Checked {

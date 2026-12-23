@@ -141,7 +141,7 @@ fn preludes(value: &Json) -> Result<BTreeMap<String, String>, String> {
     Ok(entries)
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum AnalysisKey {
     Package(PathBuf, bool),
     Buffer(String),
