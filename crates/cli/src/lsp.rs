@@ -436,7 +436,7 @@ impl Server {
             .unwrap_or(Json::Null)
     }
 
-    fn respond(&mut self, msg: &Json) -> Option<Json> {
+    fn respond(&mut self, msg: &Json, options: Option<&Json>) -> Option<Json> {
         let id = &msg["id"];
         let method = msg["method"].as_str().unwrap_or("");
         let p = &msg["params"];
@@ -448,16 +448,15 @@ impl Server {
         }
         let result = match method {
             "initialize" if !self.initialized && request => {
-                self.preludes = match preludes(&p["initializationOptions"]["preludes"]) {
+                let options = options.unwrap_or(&p["initializationOptions"]);
+                self.preludes = match preludes(&options["preludes"]) {
                     Ok(map) => map,
                     Err(message) => return Some(error(id, -32602, &message)),
                 };
-                self.host =
-                    match project::HostPrelude::read(&p["initializationOptions"]["projectPrelude"])
-                    {
-                        Ok(host) => host,
-                        Err(message) => return Some(error(id, -32602, &message)),
-                    };
+                self.host = match project::HostPrelude::read(&options["projectPrelude"]) {
+                    Ok(host) => host,
+                    Err(message) => return Some(error(id, -32602, &message)),
+                };
                 self.initialized = true;
                 json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":true},"hoverProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"completionProvider":{"triggerCharacters":[":","."]},"definitionProvider":true},"serverInfo":{"name":"tyle"}})
             }
@@ -550,7 +549,13 @@ impl Server {
 fn publish(uri: &str, diagnostics: Vec<Json>) -> Json {
     json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"diagnostics":diagnostics}})
 }
-fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
+/// Serve one session. A host can supply its own initialization options
+/// instead of requiring every editor to send the SDK during initialize.
+pub fn serve(
+    mut input: impl BufRead,
+    mut output: impl Write,
+    options: Option<&Json>,
+) -> io::Result<bool> {
     let mut server = Server {
         cwd: std::env::current_dir()?.canonicalize()?,
         ..Server::default()
@@ -563,8 +568,8 @@ fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
         if msg["method"] == "exit" {
             break;
         }
-        if let Some(response) = server.respond(&msg) {
-            send(&mut output, response)?
+        if let Some(response) = server.respond(&msg, options) {
+            send(&mut output, response)?;
         }
         for notification in server.queued.drain(..) {
             send(&mut output, notification)?;
@@ -573,7 +578,7 @@ fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<bool> {
     Ok(server.shutdown)
 }
 pub fn command() -> ExitCode {
-    match serve(io::stdin().lock(), io::stdout().lock()) {
+    match serve(io::stdin().lock(), io::stdout().lock(), None) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {

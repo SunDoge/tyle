@@ -1,10 +1,9 @@
 mod checks;
 mod cli;
-mod format;
-mod lsp;
 mod testing;
 use std::{fs::File, io::Read, path::PathBuf, process::ExitCode};
 use tyle_build::package;
+use tyle_cli::{format, lsp};
 use tyle_compiler::{
     Diagnostic, MAX_BYTES,
     bundle::{Bundle, MAX_BUNDLE_BYTES},

@@ -269,7 +269,7 @@ fn update(path: &Path, check: bool) -> Result<bool, String> {
     if !meta.is_file() {
         return Err("expected regular file".into());
     }
-    let bytes = super::read(&path.to_owned()).map_err(|e| e.to_string())?;
+    let bytes = tyle_build::package::read_file(path, MAX_BYTES)?;
     let src = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
     let result = format(src)?;
     if result == src {
@@ -283,7 +283,9 @@ fn update(path: &Path, check: bool) -> Result<bool, String> {
             file.set_permissions(meta.permissions())?;
             file.sync_all()?;
             drop(file);
-            if super::read(&path.to_owned())? != bytes {
+            if tyle_build::package::read_file(path, MAX_BYTES).map_err(std::io::Error::other)?
+                != bytes
+            {
                 return Err(std::io::Error::other("source changed"));
             }
             fs::rename(&tmp, path)

@@ -1203,7 +1203,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "tyle"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "snafu",
  "tyle-compiler",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-analysis"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "petgraph",
  "tyle-compiler",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-bindgen"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "syn 2.0.119",
  "tyle",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-build"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "codespan-reporting",
  "salsa",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-compiler"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bumpalo",
  "proptest",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-ffi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "tyle-compiler",
  "tyle-vm",
@@ -1283,7 +1283,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-ir"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arrayvec",
  "postcard",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-jit"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-macros"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-vm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arrayvec",
  "snafu",
@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-wasm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "tyle-compiler",
  "tyle-vm",

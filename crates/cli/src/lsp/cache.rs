@@ -151,10 +151,17 @@ impl Cache {
     ) -> Result<Arc<Snapshot>, String> {
         let key = AnalysisKey::Package(root.to_owned(), host.is_some());
         self.reserve(&key);
+        // Host projects are keyed by the exact entry file, but their
+        // dependencies can be open anywhere under its parent directory.
+        let directory = if host.is_some() {
+            root.parent().ok_or("missing entry directory")?
+        } else {
+            root
+        };
         let mut files = BTreeMap::new();
         for (uri, (_, text)) in docs {
             if let Some(path) = project::path(cwd, uri)
-                && path.starts_with(root)
+                && path.starts_with(directory)
             {
                 files.insert(path, self.buffer(uri, text));
             }
