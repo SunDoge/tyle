@@ -68,7 +68,12 @@ pub(crate) fn eligible(f: &Function) -> bool {
                 | Native::TextCases(_),
                 _,
             ) => {}
-            Op::Select(..) | Op::Spawn(..) | Op::Yield(_) | Op::Native(..) | Op::Call(..) => {
+            Op::Select(..)
+            | Op::Spawn(..)
+            | Op::Yield(_)
+            | Op::Exchange(..)
+            | Op::Native(..)
+            | Op::Call(..) => {
                 return false;
             }
             _ => {}

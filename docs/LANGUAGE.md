@@ -360,7 +360,27 @@ fn main() -> i64 {
 }
 ```
 
-普通调用在同一协程的 VM 栈上执行。遇到 `yield;`、`yield expr;` 或等待宿主请求时，VM 保存整个调用链。恢复后从暂停点继续。各次 yield 可以产生不同类型的值，宿主不能把响应写入 yield。只有显式的 `task` 语句才启动另一条协程。
+普通调用在同一协程的 VM 栈上执行。遇到 `yield;`、`yield expr;` 或等待宿主请求时，VM 保存整个调用链。恢复后从暂停点继续。独立的 yield 语句只向宿主发送可选值。只有显式的 `task` 语句才启动另一条协程。
+
+需要宿主回复时，用带显式类型的局部绑定。请求和回复的类型相互独立。省略请求值时写 `let event: Event = yield;`。支持 `let mut`。回复类型可以是泛型参数或接口。每个暂停点只接收一个值。
+
+```tyle
+fn exchange<T>(request: T) -> T {
+    let reply: T = yield request;
+    reply
+}
+
+interface Number { fn number() -> i64; }
+struct Score { n: i64 }
+impl Score { fn number(self) -> i64 { self.n } }
+
+fn main() -> i64 {
+    let score: Number = yield Score { n: 40 };
+    score.number() + exchange(2)
+}
+```
+
+宿主原样回传两次请求时，结果为 42。泛型实例化决定每次回复的具体类型。接口接受对应的接口值，也接受当前模块已登记的具体实现。绑定需要运行时类型，不能用精确类型值标注 `Type<T>`。暂不支持在任意表达式中嵌入 `yield`。
 
 `task` 和 `yield` 是关键字。见 [Rust 驱动示例](embedding.md#协作式任务)。
 
@@ -706,6 +726,7 @@ TaskBinding  = "let", Identifier, "=", "task", FnName, Arguments, ";" ;
 SelectExpr   = "select", "{", SelectArm, { ",", SelectArm }, [ ",", "else", "=>", SelectBody ], [ "," ], "}" ;
 SelectArm    = ( Identifier | "_" ), "=", ( FnName, Arguments | Identifier ), "=>", SelectBody ;
 SelectBody   = Expression | BlockValue | "break", [ Label ], [ Expression ] | "continue", [ Label ] ;
+YieldBinding = "let", [ "mut" ], Identifier, ":", Type, "=", YieldStmt ;
 YieldStmt    = "yield", [ Expression ], ";" ;
 Trailing     = [ "|", Identifier, { ",", Identifier }, "|" ], BlockValue ;
 TryBlock     = "try", "{", { Statement }, Expression, "}" ;

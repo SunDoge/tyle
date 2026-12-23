@@ -10,6 +10,12 @@ pub(super) fn operands(op: &mut Op, mut read: impl FnMut(&mut Reg)) -> Option<&m
     use Op::*;
     match op {
         Const(d, _) => Some(d),
+        Exchange(d, s) => {
+            if let Some(s) = s {
+                read(s)
+            }
+            Some(d)
+        }
         Move(d, s) | Neg(d, s) | Convert(d, s) | TypeOf(d, s) | Read(d, s, ..) | Is(d, s, _) => {
             read(s);
             Some(d)

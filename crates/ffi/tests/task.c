@@ -32,6 +32,7 @@ static void stop(uint64_t user, size_t id) {
 int main(void){
     const char src[]=
         "#[suspend] import fn read(n:i64)->str;"
+        "pub fn exchange()->i64{let n:i64=yield;n}"
         "pub fn race()->str{yield 7; select {a=read(1)=>a,b=read(2)=>b+\"!\"}}"
         "import fn cleanup();"
         "pub fn wait()->str{defer cleanup();read(0)}"
@@ -46,6 +47,8 @@ int main(void){
     assert(tyle_call(vm,"wait",4,NULL,0,500,&out,&err)==TYLE_TRAP);
     assert(!strcmp(err.message,"WouldBlock") && !starts);
     size_t initial=cleanups;
+    assert(!BEGIN("exchange"));
+    assert(RUN()==TYLE_TRAP && !strcmp(err.message,"WouldBlock"));
     assert(!BEGIN("race"));
     assert(!tyle_cancel(vm,&err) && !starts);
     assert(!BEGIN("race"));

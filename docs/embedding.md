@@ -117,6 +117,23 @@ assert_eq!(task.next(), None);
 
 运行 `cargo run -q -p tyle-cli -- run examples/async.tyl` 输出 42。CLI、`Vm::call` 和 Wasm 同步执行至返回或 Trap，跳过中间值的导出。需要暂停时使用寄存器 VM 的 `task` 接口。见[语言规则](LANGUAGE.md#有栈协程)和[任务生命周期](RUNTIME.md#任务生命周期)。
 
+### 向协程回复
+
+```rust
+use tyle_vm::{Frame, Slot, Step, Type, Value, Vm};
+let module = tyle_compiler::compile(b"fn main()->i64{let n:i64=yield 21;n*2}").unwrap();
+let mut slots = vec![Slot::default(); module.slots_for_depth(2).unwrap()];
+let mut frames = [Frame::default(); 2];
+let mut vm = Vm::new(&module, &mut slots, &mut frames);
+let mut task = vm.task("main", &[], 100);
+assert_eq!(task.next(), Some(Ok(Step::Yielded(Some(Value::I64(21))))));
+assert_eq!(task.input_type(), Some(Type::I64));
+task.send(Value::I64(21)).unwrap();
+assert_eq!(task.next(), Some(Ok(Step::Returned(Value::I64(42)))));
+```
+
+收到 `Step::Yielded` 后查询 `input_type()`。返回 `None` 时可直接继续。需要回复时，用 `send` 写入，再调用 `next` 或 `resume`。可通过 `task.text`、`task.bytes` 和 `task.import_inline` 构造当前堆的值。类型不匹配或句柄失效时仍可重试。需要跨恢复保留的引用值请用 `task.persist` 注册。
+
 ## 异步宿主请求
 
 ```tyle

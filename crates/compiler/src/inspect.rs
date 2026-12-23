@@ -275,6 +275,7 @@ pub fn analyze<'a>(module: &'a VerifiedModule, roots: &[&str]) -> Result<Report<
                 }
                 Op::Move(d, s) => known[*d] = known[*s],
                 Op::Binary(d, ..)
+                | Op::Exchange(d, _)
                 | Op::Neg(d, ..)
                 | Op::Convert(d, ..)
                 | Op::TypeOf(d, ..)

@@ -100,6 +100,7 @@ pub enum Statement<'a> {
     Defer(Expr<'a>),
     Start(Token<'a>, Expr<'a>),
     Spawn(Expr<'a>),
+    Exchange(bool, Token<'a>, Type, Option<Expr<'a>>),
     Yield(Option<Expr<'a>>),
     Return(Expr<'a>),
     Tail(Expr<'a>),
@@ -1482,6 +1483,23 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect("=")?;
+                if self.eat("yield") {
+                    let Some(Annotation { ty, exact: None }) = ty.filter(|_| name.text != "_")
+                    else {
+                        return Err(diag(
+                            "E259",
+                            "yield reply requires a named binding with an explicit runtime type",
+                            name.span,
+                        ));
+                    };
+                    let request = if self.peek().text == ";" {
+                        None
+                    } else {
+                        Some(self.expr(0, 0)?)
+                    };
+                    self.expect(";")?;
+                    return Ok(Exchange(mutable, name, ty, request));
+                }
                 if self.eat("task") {
                     if mutable || ty.is_some() || name.text == "_" {
                         return Err(diag(

@@ -150,6 +150,8 @@ pub enum Op {
     Return(Reg),
     /// Replace field k of an initialized inline struct register.
     SetField(Reg, usize, Reg),
+    /// Suspend with an optional request and receive a typed host reply.
+    Exchange(Reg, Option<Reg>),
 }
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "bytecode", derive(serde::Serialize, serde::Deserialize))]

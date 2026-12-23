@@ -429,6 +429,25 @@ impl<'a> Builder<'a> {
         }
         Ok(())
     }
+    fn init_binding(
+        &mut self,
+        t: Token<'a>,
+        r: Reg,
+        mutable: bool,
+        init: Op,
+        s: Span,
+    ) -> Result<()> {
+        self.bind(t, r, mutable)?;
+        if let Some(index) = &self.generics.locals {
+            index
+                .borrow_mut()
+                .bindings
+                .entry(t.span.start)
+                .or_insert_with(|| (t.span, t.text.to_owned()));
+        }
+        self.emit(init, s);
+        self.promote(t, r, mutable)
+    }
     fn bind(&mut self, t: Token<'a>, reg: Reg, mutable: bool) -> Result<()> {
         self.check_binding(t)?;
         if self
@@ -543,6 +562,7 @@ impl<'a> Builder<'a> {
         match &op {
             Op::Select(..)
             | Op::Yield(_)
+            | Op::Exchange(..)
             | Op::Spawn(..)
             | Op::Native(_, Native::Suspend(..) | Native::Start(..), _) => {
                 self.effects.direct = Some(span);
@@ -1146,6 +1166,12 @@ impl<'a> Builder<'a> {
                     self.destructure(pattern, source, fallback.as_deref())?;
                     false
                 }
+                Exchange(mutable, t, ty, request) => {
+                    let src = request.as_ref().map(|e| self.infer(e)).transpose()?;
+                    let r = self.reg(*ty, s)?;
+                    self.init_binding(*t, r, *mutable, Op::Exchange(r, src), s)?;
+                    false
+                }
                 Bind(mutable, t, ty, e) => {
                     let a = self.contextual(e, *ty)?;
                     let r = self.reg(self.regs[a], s)?;
@@ -1154,16 +1180,7 @@ impl<'a> Builder<'a> {
                         None if !mutable => self.known[a],
                         _ => None,
                     };
-                    self.bind(*t, r, *mutable)?;
-                    if let Some(index) = &self.generics.locals {
-                        index
-                            .borrow_mut()
-                            .bindings
-                            .entry(t.span.start)
-                            .or_insert_with(|| (t.span, t.text.to_owned()));
-                    }
-                    self.emit(Op::Move(r, a), s);
-                    self.promote(*t, r, *mutable)?;
+                    self.init_binding(*t, r, *mutable, Op::Move(r, a), s)?;
                     false
                 }
                 DerefAssign(pointer, op, rhs) => {

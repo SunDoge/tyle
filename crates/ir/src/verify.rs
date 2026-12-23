@@ -285,6 +285,7 @@ fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
                 && args.len() == g.params
                 && args.iter().zip(&g.regs).all(|(&a, &t)| ty(a) == Some(t))
         }),
+        Exchange(d, r) => ty(d).is_some() && r.is_none_or(|s| ty(s).is_some()),
         Yield(r) => r.is_none_or(|s| ty(s).is_some()),
         Return(s) => ty(s) == Some(f.result),
     }
@@ -346,7 +347,7 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
         let mut out = inputs[pc].unwrap();
         let reads = match &i.op {
             Select(cases, _) => cases.iter().all(|c| c.args.iter().all(|&r| out.has(r))),
-            Const(..) | Jump(_) | InvalidVariant | Yield(None) => true,
+            Const(..) | Jump(_) | InvalidVariant | Yield(None) | Exchange(_, None) => true,
             Is(_, s, _)
             | Read(_, s, ..)
             | Move(_, s)
@@ -354,6 +355,7 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
             | Neg(_, s)
             | TypeOf(_, s)
             | Yield(Some(s))
+            | Exchange(_, Some(s))
             | Return(s)
             | JumpIfFalse(s, _) => out.has(*s),
             SetField(a, _, b) | Binary(_, _, a, b) => out.has(*a) && out.has(*b),
@@ -375,6 +377,7 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
             | Neg(d, _)
             | Binary(d, ..)
             | TypeOf(d, _)
+            | Exchange(d, _)
             | Call(d, ..) => out.insert(d),
             Return(_) | InvalidVariant => continue,
             _ => {}

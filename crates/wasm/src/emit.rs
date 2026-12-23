@@ -285,7 +285,7 @@ pub fn emit(
                     b
                 }
                 // Synchronous calls immediately resume without exporting payloads.
-                Select(..) | Spawn(..) => {
+                Select(..) | Spawn(..) | Exchange(..) => {
                     return Err("task scheduling requires the register VM".into());
                 }
                 Yield(_) => String::new(),

@@ -392,6 +392,7 @@ fn lower(
             args(a)
         ),
         Spawn(id, ref a) => format!("ty_spawn(s,{id},{});", args(a)),
+        Exchange(..) => return Err("bidirectional yield requires the register VM".into()),
         Yield(_) => format!("f->pc={next};ty_enqueue(s,s->current);s->yielded=true;return;"),
         Return(a) => format!("ty_return(s,f,r[{a}]);return;"),
         SetField(d, k, v) => format!(

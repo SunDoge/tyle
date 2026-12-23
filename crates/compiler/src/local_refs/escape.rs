@@ -148,7 +148,7 @@ fn summarize(
                         result.retained.union_with(&origins[r]);
                     }
                 }
-                Op::Yield(Some(r)) | Op::SetField(_, _, r) => {
+                Op::Yield(Some(r)) | Op::Exchange(_, Some(r)) | Op::SetField(_, _, r) => {
                     result.retained.union_with(&origins[*r])
                 }
                 Op::Const(..)
@@ -161,7 +161,8 @@ fn summarize(
                 | Op::Is(..)
                 | Op::Read(..)
                 | Op::InvalidVariant
-                | Op::Yield(None) => {}
+                | Op::Yield(None)
+                | Op::Exchange(_, None) => {}
             }
         }
         if !changed {

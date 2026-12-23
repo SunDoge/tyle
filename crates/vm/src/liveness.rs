@@ -66,6 +66,7 @@ impl RootMap {
                     | Read(d, ..)
                     | Pack(d, ..)
                     | Native(d, ..)
+                    | Exchange(d, _)
                     | Call(d, ..) => next[d / 64] &= !(1 << (d % 64)),
                     Yield(_) | Spawn(..) | SetField(..) => {}
                 }
@@ -77,6 +78,7 @@ impl RootMap {
                 match &ins.op {
                     Return(r)
                     | Yield(Some(r))
+                    | Exchange(_, Some(r))
                     | Move(_, r)
                     | Convert(_, r)
                     | Neg(_, r)
@@ -95,7 +97,7 @@ impl RootMap {
                         .iter()
                         .flat_map(|c| c.args.iter().copied())
                         .for_each(read),
-                    Const(..) | Yield(None) | Jump(_) | InvalidVariant => {}
+                    Const(..) | Yield(None) | Exchange(_, None) | Jump(_) | InvalidVariant => {}
                 }
                 changed |= next != live[pc];
                 live[pc] = next;
