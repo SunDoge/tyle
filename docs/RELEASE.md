@@ -4,7 +4,7 @@
 
 ## 快速体验
 
-Git 标签是 CLI 和 Rust crate 的共同版本。GitHub Release 提供版本说明。按 [README](../README.md#快速上手) 从标签安装 CLI，或从同一标签检出示例并编译。升级时将 CLI 和各 Rust crate 的 tag 一起更新，提交宿主 Cargo.lock。需要未发布的功能时可在 Cargo.toml 固定完整 rev，安装 CLI 时也使用同一个 `--rev`。
+Git 标签是 CLI 和 Rust crate 的共同版本。GitHub Release 提供版本说明。按 [README](README.zh-CN.md#快速上手) 从标签安装 CLI，或从同一标签检出示例并编译。升级时将 CLI 和各 Rust crate 的 tag 一起更新，提交宿主 Cargo.lock。需要未发布的功能时可在 Cargo.toml 固定完整 rev，安装 CLI 时也使用同一个 `--rev`。
 
 在源码目录中用已安装的 `tyle` 执行示例。
 

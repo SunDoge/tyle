@@ -1,5 +1,5 @@
 export const pages = [
-  ["开始使用", "start", "Tyle 简介", "README.md"],
+  ["开始使用", "start", "Tyle 简介", "docs/README.zh-CN.md"],
   ["开始使用", "cli", "安装与运行", "docs/cli.md"],
   ["开始使用", "tour", "语言导览", "docs/language-tour.md"],
   ["开始使用", "modules", "模块与依赖", "docs/MODULES.md"],

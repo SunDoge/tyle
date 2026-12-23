@@ -1,8 +1,8 @@
 # 从源码运行 Tyle
 
-[文档目录](README.md) · [项目首页](../README.md)
+[文档目录](README.md) · [项目首页](README.zh-CN.md)
 
-以下命令均从仓库根目录运行。首次使用可以先按[快速上手](../README.md#快速上手)构建 CLI。
+以下命令均从仓库根目录运行。首次使用可以先按[快速上手](README.zh-CN.md#快速上手)构建 CLI。
 
 使用 Rust 2024 edition 和 Rust 1.100 或以上工具链，实测 rustc 1.100.1。编译器和 VM 等核心 crate 禁止 unsafe Rust，独立的 tyle-ffi 在 C ABI 边界处理裸指针。Cargo.lock 固定依赖版本。
 

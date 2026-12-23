@@ -1,6 +1,6 @@
 # Tyle 语言导览
 
-[文档目录](README.md) · [项目首页](../README.md)
+[文档目录](README.md) · [项目首页](README.zh-CN.md)
 
 从[快速上手示例](../examples/quickstart.tyl)开始，了解函数、数据类型和控制流。完整语法与边界条件见[语言约定](LANGUAGE.md)。
 

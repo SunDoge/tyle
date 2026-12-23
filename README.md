@@ -1,35 +1,23 @@
 # Tyle
 
-Tyle 是用 Rust 实现的静态强类型嵌入式脚本语言。源码使用 `.tyl` 扩展名。编译器先检查类型，再由独立验证器检查指令，默认在寄存器 VM 上执行。宿主决定可调用的能力、内存和执行预算。
+**English** · [简体中文](docs/README.zh-CN.md)
 
-[网站开发](website/README.md) · [文档目录](docs/README.md) · [Core 1.0 兼容性](docs/stability.md) · [语言约定](docs/LANGUAGE.md) · [Rust 绑定](docs/BINDINGS.md) · [AOT 与 Rust 互调](docs/aot.md) · [C/C++ 嵌入](crates/ffi/README.md) · [版本说明](docs/RELEASE.md)
+Tyle is a statically typed scripting language written in Rust. Embed it in an application to let users configure behavior, write rules, or build UI components. The host controls which functions scripts can call, how much memory the VM can use, and how many instructions it can execute.
 
-## 快速上手
+The compiler type-checks `.tyl` source files. An independent verifier checks the generated instructions before the register-based VM runs them.
 
-Tyle 通过 Git 标签分发，需要 Rust 1.100 或更高版本。安装已发布的 CLI 并查看版本。
+[Playground](https://tyle.naiwa.dev/playground/) · [Documentation](docs/README.md) · [Core 1.0 compatibility](docs/stability.md) · [Release notes](docs/RELEASE.md)
+
+## Quick start
+
+Install the CLI from a Git tag with Rust 1.100 or later.
 
 ```sh
-cargo install --locked --git https://github.com/SunDoge/tyle.git --tag v0.3.0 tyle-cli
+cargo install --locked --git https://github.com/SunDoge/tyle.git --tag v0.3.1 tyle-cli
 tyle --version
 ```
 
-Rust 宿主可以在 Cargo.toml 中固定同一个标签。
-
-```toml
-[dependencies]
-tyle = { git = "https://github.com/SunDoge/tyle.git", tag = "v0.3.0" }
-```
-
-体验当前开发版的 [Anvix 路径依赖与单文件分发](docs/MODULES.md#打包离线源码)时，在本仓库根目录构建。
-
-```sh
-cargo build --release --locked -p tyle-cli
-target/release/tyle --version
-target/release/tyle run examples/quickstart.tyl    # 42
-target/release/tyle test examples/quickstart.tyl   # 2 passed, 0 failed
-```
-
-[完整示例](examples/quickstart.tyl)使用接口和 `Result` 计算分数，并测试负分和正常输入。下面的[类型值示例](examples/types.tyl)展示如何把类型作为参数和返回值传递。
+Types are first-class values in Tyle. Save this example as [types.tyl](examples/types.tyl) and run `tyle run types.tyl`.
 
 ```tyle
 fn select(flag: bool, a: type, b: type) -> type {
@@ -43,22 +31,48 @@ fn main() -> bool {
 }
 ```
 
-运行 `target/release/tyle run examples/types.tyl` 输出 `true`。
+The CLI prints `true`. With `flag` set to `false`, `select` returns its second type argument, `i64`, which is also the type of `42`.
 
-也可用 Anvix 管理构建。运行 `anvix run :tyle -- run examples/quickstart.tyl` 执行脚本，`anvix test :tests` 运行 Rust 工作区测试，`anvix run //website:dev` 启动[本地网站](website/README.md)。
+## Embed Tyle in Rust
 
-## 继续阅读
+Pin the same release in your application's `Cargo.toml`.
 
-| 目标 | 文档 |
+```toml
+[dependencies]
+tyle = { git = "https://github.com/SunDoge/tyle.git", tag = "v0.3.1" }
+```
+
+Follow the [embedding guide](docs/embedding.md) to compile a module, allocate VM workspace, and call a script function. The [Rust bindings guide](docs/BINDINGS.md) covers exposing host types and functions to scripts.
+
+## Build from source
+
+Run these commands from the repository root to try the development version, including [Anvix path dependencies and single-file bundles](docs/MODULES.md#打包离线源码).
+
+```sh
+cargo build --release --locked -p tyle-cli
+target/release/tyle --version
+target/release/tyle run examples/quickstart.tyl    # 42
+target/release/tyle test examples/quickstart.tyl   # 2 passed, 0 failed
+```
+
+The [quickstart example](examples/quickstart.tyl) uses an interface and `Result` to calculate a score. Its tests cover the bonus calculation and rejection of negative scores.
+
+If you use Anvix, run `anvix run :tyle -- run examples/quickstart.tyl` to execute the example, `anvix test :tests` to run the Rust workspace tests, or `anvix run //website:dev` to start the [local documentation site](website/README.md).
+
+## Further reading
+
+Most guides are currently in Simplified Chinese.
+
+| Topic | Guides |
 | --- | --- |
-| 运行脚本、管理依赖 | [CLI 与诊断](docs/cli.md) · [模块与 Git 依赖](docs/MODULES.md) |
-| 学习语法和类型系统 | [语言导览](docs/language-tour.md) · [示例目录](examples/) |
-| 在应用中嵌入 Tyle | [嵌入指南](docs/embedding.md) · [C/C++](crates/ffi/README.md) · [浏览器与 Node.js](web/README.md) |
-| 构建 GUI | [Plico 桌面示例](gui/README.md) · [异步网络面板](docs/experiments/plico/UPDATES.md) |
-| 开发和验证 | [测试与验收](docs/testing.md) · [性能测量](docs/MEASUREMENTS.md) |
+| Scripts and dependencies | [CLI and diagnostics](docs/cli.md) · [Modules and Git dependencies](docs/MODULES.md) |
+| Language and types | [Language tour](docs/language-tour.md) · [Language reference](docs/LANGUAGE.md) · [Examples](examples/) |
+| Integration | [C and C++](crates/ffi/README.md) · [Browsers and Node.js](web/README.md) · [Experimental AOT and Rust interop](docs/aot.md) |
+| GUI development | [Plico desktop example](gui/README.md) · [Async network panel](docs/experiments/plico/UPDATES.md) |
+| Development | [Testing](docs/testing.md) · [Performance measurements](docs/MEASUREMENTS.md) |
 
-当前版本不承诺生产级隔离、稳定 ABI 或磁盘字节码兼容性。运行不可信脚本前请阅读[运行时安全边界](docs/RUNTIME.md#安全边界)。
+Read the [runtime security boundaries](docs/RUNTIME.md#安全边界) before running untrusted scripts. Tyle does not yet guarantee production-grade isolation, a stable ABI, or compatibility across versions for stored bytecode.
 
-## 许可证
+## License
 
-Tyle 使用 [Apache License 2.0](LICENSE)。
+[Apache License 2.0](LICENSE)

@@ -1,6 +1,6 @@
 # 嵌入 Tyle
 
-[文档目录](README.md) · [项目首页](../README.md)
+[文档目录](README.md) · [项目首页](README.zh-CN.md)
 
 ## 选择宿主接口
 

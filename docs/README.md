@@ -1,6 +1,6 @@
 # Tyle 文档
 
-[项目首页](../README.md) · [快速上手](../README.md#快速上手) · [可运行示例](../examples/)
+[项目首页](README.zh-CN.md) · [快速上手](README.zh-CN.md#快速上手) · [可运行示例](../examples/)
 
 ## 编写脚本
 

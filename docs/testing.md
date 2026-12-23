@@ -1,6 +1,6 @@
 # 测试与验收
 
-[文档目录](README.md) · [项目首页](../README.md)
+[文档目录](README.md) · [项目首页](README.zh-CN.md)
 
 在仓库根目录运行下列命令。构建环境见[从源码运行](cli.md)。
 
