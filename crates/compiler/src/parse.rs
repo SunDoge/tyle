@@ -1249,6 +1249,8 @@ impl<'a> Parser<'a> {
     fn block(&mut self, depth: usize) -> Result<Vec<Stmt<'a>>> {
         self.block_inner(depth, false)
     }
+    // Each nested block retains this frame while parsing its children.
+    // Keep loop and select temporaries in their own statement parsers.
     fn block_inner(&mut self, depth: usize, tail: bool) -> Result<Vec<Stmt<'a>>> {
         self.node(depth)?;
         self.expect("{")?;
@@ -1266,58 +1268,10 @@ impl<'a> Parser<'a> {
             use Statement::*;
             let kind = match t.text {
                 "{" => Block(self.block(depth + 1)?),
-                "for" => {
-                    self.take()?;
-                    let names = if self.eat("(") {
-                        let first = self.name()?;
-                        self.expect(",")?;
-                        let second = self.name()?;
-                        self.expect(")")?;
-                        vec![first, second]
-                    } else {
-                        vec![self.name()?]
-                    };
-                    self.expect("in")?;
-                    let source = self.expression(0, 0, false)?;
-                    For(label, names, source, self.block(depth + 1)?)
-                }
-                "loop" => {
-                    self.take()?;
-                    self.uses_blocks = true;
-                    let body = self.block(depth + 1)?;
-                    let expr = self.tail(
-                        Expr {
-                            inferred: Default::default(),
-                            kind: Expression::Loop(label, body),
-                            height: 1,
-                            span: self.range(label.unwrap_or(t)),
-                        },
-                        0,
-                        depth,
-                        true,
-                    )?;
-                    if tail && self.peek().text == "}" {
-                        Tail(expr)
-                    } else if let Expression::Loop(label, body) = expr.kind {
-                        self.eat(";");
-                        Loop(label, None, body)
-                    } else {
-                        self.expect(";")?;
-                        VoidCall(expr)
-                    }
-                }
+                "for" => self.for_statement(depth, label)?,
+                "loop" => self.loop_statement(depth, label, tail)?,
                 "select" if self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "{") => {
-                    let expr = self.expr(0, depth)?;
-                    if tail && self.peek().text == "}" {
-                        Tail(expr)
-                    } else {
-                        if matches!(expr.kind, Expression::Select(_)) {
-                            self.eat(";");
-                        } else {
-                            self.expect(";")?;
-                        }
-                        VoidCall(expr)
-                    }
+                    self.select_statement(depth, tail)?
                 }
                 "while" => {
                     self.take()?;
@@ -1346,6 +1300,67 @@ impl<'a> Parser<'a> {
             });
         }
         Ok(out)
+    }
+    fn for_statement(&mut self, depth: usize, label: Option<Token<'a>>) -> Result<Statement<'a>> {
+        use Statement::*;
+        self.take()?;
+        let names = if self.eat("(") {
+            let first = self.name()?;
+            self.expect(",")?;
+            let second = self.name()?;
+            self.expect(")")?;
+            vec![first, second]
+        } else {
+            vec![self.name()?]
+        };
+        self.expect("in")?;
+        let source = self.expression(0, 0, false)?;
+        Ok(For(label, names, source, self.block(depth + 1)?))
+    }
+    fn loop_statement(
+        &mut self,
+        depth: usize,
+        label: Option<Token<'a>>,
+        tail: bool,
+    ) -> Result<Statement<'a>> {
+        use Statement::*;
+        let t = self.take()?;
+        self.uses_blocks = true;
+        let body = self.block(depth + 1)?;
+        let expr = self.tail(
+            Expr {
+                inferred: Default::default(),
+                kind: Expression::Loop(label, body),
+                height: 1,
+                span: self.range(label.unwrap_or(t)),
+            },
+            0,
+            depth,
+            true,
+        )?;
+        Ok(if tail && self.peek().text == "}" {
+            Tail(expr)
+        } else if let Expression::Loop(label, body) = expr.kind {
+            self.eat(";");
+            Loop(label, None, body)
+        } else {
+            self.expect(";")?;
+            VoidCall(expr)
+        })
+    }
+    fn select_statement(&mut self, depth: usize, tail: bool) -> Result<Statement<'a>> {
+        use Statement::*;
+        let expr = self.expr(0, depth)?;
+        Ok(if tail && self.peek().text == "}" {
+            Tail(expr)
+        } else {
+            if matches!(expr.kind, Expression::Select(_)) {
+                self.eat(";");
+            } else {
+                self.expect(";")?;
+            }
+            VoidCall(expr)
+        })
     }
     fn destructure(&mut self, depth: usize) -> Result<Statement<'a>> {
         let previous = std::mem::replace(&mut self.in_pattern, true);
@@ -1931,6 +1946,8 @@ impl<'a> Parser<'a> {
             Name(s)
         })
     }
+    // Each recursive expression retains this frame until its operand returns.
+    // Keep branch-specific temporaries out of the common debug-build frame.
     fn expression(&mut self, min: u8, depth: usize, blocks: bool) -> Result<Expr<'a>> {
         self.node(depth)?;
         let label = self.loop_label()?;
@@ -1944,26 +1961,7 @@ impl<'a> Parser<'a> {
         let mut height = 1;
         use Expression::*;
         let kind = match t.text {
-            "&" => {
-                let writable = self.eat("mut");
-                let e = self.expression(PREFIX, depth + 1, blocks)?;
-                height += e.height;
-                if !matches!(e.kind, Literal(Value::Type(_))) {
-                    let (name, _) = e.receiver_path().ok_or_else(|| {
-                        diag(
-                            "E268",
-                            "expected a variable, field or array element",
-                            e.span,
-                        )
-                    })?;
-                    self.addressed.entry(name).or_default().insert(None);
-                    self.uses_blocks = true;
-                }
-                Address {
-                    place: Box::new(e),
-                    writable,
-                }
-            }
+            "&" => self.address_expr(depth, blocks, &mut height)?,
             "if" => {
                 self.nested += depth + 1;
                 let Statement::Tail(expr) = self.conditional(t, 0, true, true)? else {
@@ -1986,24 +1984,7 @@ impl<'a> Parser<'a> {
                 let variant = self.name()?;
                 self.construct(None, variant, depth, &mut height, blocks)?
             }
-            "try" => {
-                self.uses_blocks = true;
-                self.nested += depth + 2;
-                let mut body = self.block_inner(0, true)?;
-                self.nested -= depth + 2;
-                let Some(Stmt {
-                    kind: Statement::Tail(value),
-                    ..
-                }) = body.pop()
-                else {
-                    return Err(diag(
-                        "E233",
-                        "try requires a final expression without a semicolon",
-                        self.range(t),
-                    ));
-                };
-                TryBlock(body, Box::new(value))
-            }
+            "try" => self.try_expr(t, depth)?,
             "(" => {
                 let mut e = self.expr(0, depth + 1)?;
                 if self.eat(",") {
@@ -2054,43 +2035,8 @@ impl<'a> Parser<'a> {
                 )
             }
             "[" if self.capture_list(self.pos) => self.closure(t, depth, &mut height)?,
-            "[" => {
-                let mut items = vec![];
-                let mut repeat = None;
-                while !self.eat("]") {
-                    let e = self.expr(0, depth + 1)?;
-                    height = height.max(1 + e.height);
-                    items.push(e);
-                    if items.len() == 1 && self.eat(";") {
-                        repeat = Some(self.take()?);
-                        self.expect("]")?;
-                        break;
-                    }
-                    if self.eat("]") {
-                        break;
-                    }
-                    self.expect(",")?;
-                }
-                Array(items, repeat)
-            }
-            "|" => {
-                self.uses_blocks = true;
-                let mut params = vec![];
-                if !self.eat("|") {
-                    loop {
-                        params.push(self.name()?);
-                        if params.len() > MAX_REGS {
-                            return Err(limit(self.peek().span));
-                        }
-                        if self.eat("|") {
-                            break;
-                        }
-                        self.expect(",")?;
-                    }
-                }
-                let body = self.lambda_body(depth, &mut height)?;
-                Lambda(params, body)
-            }
+            "[" => self.array_expr(depth, &mut height)?,
+            "|" => self.lambda_expr(depth, &mut height)?,
             "select" if self.peek().text == "{" => {
                 self.uses_blocks = true;
                 self.nested += depth + 2;
@@ -2124,6 +2070,86 @@ impl<'a> Parser<'a> {
             depth,
             blocks,
         )
+    }
+    fn address_expr(
+        &mut self,
+        depth: usize,
+        blocks: bool,
+        height: &mut usize,
+    ) -> Result<Expression<'a>> {
+        let writable = self.eat("mut");
+        let e = self.expression(PREFIX, depth + 1, blocks)?;
+        *height += e.height;
+        if !matches!(e.kind, Expression::Literal(Value::Type(_))) {
+            let (name, _) = e.receiver_path().ok_or_else(|| {
+                diag(
+                    "E268",
+                    "expected a variable, field or array element",
+                    e.span,
+                )
+            })?;
+            self.addressed.entry(name).or_default().insert(None);
+            self.uses_blocks = true;
+        }
+        Ok(Expression::Address {
+            place: Box::new(e),
+            writable,
+        })
+    }
+    fn try_expr(&mut self, t: Token<'a>, depth: usize) -> Result<Expression<'a>> {
+        self.uses_blocks = true;
+        self.nested += depth + 2;
+        let mut body = self.block_inner(0, true)?;
+        self.nested -= depth + 2;
+        let Some(Stmt {
+            kind: Statement::Tail(value),
+            ..
+        }) = body.pop()
+        else {
+            return Err(diag(
+                "E233",
+                "try requires a final expression without a semicolon",
+                self.range(t),
+            ));
+        };
+        Ok(Expression::TryBlock(body, Box::new(value)))
+    }
+    fn array_expr(&mut self, depth: usize, height: &mut usize) -> Result<Expression<'a>> {
+        let mut items = vec![];
+        let mut repeat = None;
+        while !self.eat("]") {
+            let e = self.expr(0, depth + 1)?;
+            *height = (*height).max(1 + e.height);
+            items.push(e);
+            if items.len() == 1 && self.eat(";") {
+                repeat = Some(self.take()?);
+                self.expect("]")?;
+                break;
+            }
+            if self.eat("]") {
+                break;
+            }
+            self.expect(",")?;
+        }
+        Ok(Expression::Array(items, repeat))
+    }
+    fn lambda_expr(&mut self, depth: usize, height: &mut usize) -> Result<Expression<'a>> {
+        self.uses_blocks = true;
+        let mut params = vec![];
+        if !self.eat("|") {
+            loop {
+                params.push(self.name()?);
+                if params.len() > MAX_REGS {
+                    return Err(limit(self.peek().span));
+                }
+                if self.eat("|") {
+                    break;
+                }
+                self.expect(",")?;
+            }
+        }
+        let body = self.lambda_body(depth, height)?;
+        Ok(Expression::Lambda(params, body))
     }
     // The opening parenthesis has already been consumed.
     fn arguments(&mut self, depth: usize, height: &mut usize) -> Result<Vec<Expr<'a>>> {
