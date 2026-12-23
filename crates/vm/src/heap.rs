@@ -1329,7 +1329,7 @@ impl Heap<'_> {
     }
     pub(crate) fn close(&mut self, ty: Type, site: usize, args: &[Value]) -> Result<Value, Trap> {
         if args.is_empty() {
-            if self.owner.id() == 0 || site >= MAX_FUNCTIONS {
+            if self.owner.id() == 0 || site >= MAX_CODE {
                 return Err(Trap::HeapLimit);
             }
             return Ok(Value::Ref(

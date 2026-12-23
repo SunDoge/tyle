@@ -5,8 +5,8 @@ fn at(xs: Array<i64, N>, i: i64) -> i64 {
 }
 
 fn main() -> i64 {
-    let xs = [10, 20, 30];
+    let xs: Array<i64, N> = [10, 20, 30];
     let ys: Array<i64, N> = [2; N];
-    let zs: Vec<i64> = [10, 20];
+    let zs = [10, 20];
     at(xs, 1) + ys[0] + zs[1]
 }

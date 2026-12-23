@@ -56,7 +56,8 @@ impl State {
     }
     fn reserve(&mut self, span: Span) -> Result<usize> {
         let id = self.base + self.generated.len();
-        if id >= MAX_FUNCTIONS {
+        // Every generated body requires at least one instruction.
+        if id >= MAX_CODE {
             return Err(limit(span));
         }
         self.generated.push(None);
@@ -173,7 +174,6 @@ impl<'a> Builder<'a> {
         };
         if self.stage
             || f.callback.is_some()
-            || !f.mutable_params.is_empty()
             || *result != f.result.ty
             || !inputs
                 .iter()
@@ -237,6 +237,7 @@ impl<'a> Builder<'a> {
             self.types,
             self.work,
         );
+        nested.addressed = self.addressed;
         nested.closure_depth = self.closure_depth + 1;
         nested.infer_result = hint.is_none();
         nested.pure = false;

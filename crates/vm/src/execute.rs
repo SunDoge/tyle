@@ -1359,12 +1359,15 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         fuel = fuel
                             .checked_sub(width as u64 + 1)
                             .ok_or_else(|| fail(OutOfFuel))?;
-                        let data = self
-                            .runtime
-                            .heap
-                            .plain_fields(slots[l].0, ty)
-                            .map_err(fail)?;
-                        store_fields(slots, d, width, data).map_err(fail)?;
+                        let heap = &mut self.runtime.heap;
+                        if let Ok(data) = heap.plain_fields(slots[l].0, ty) {
+                            store_fields(slots, d, width, data).map_err(fail)?;
+                        } else {
+                            let value = heap
+                                .path_value(types, slots[l].0, None, &mut fuel)
+                                .map_err(fail)?;
+                            store_value(heap, types, slots, d, value).map_err(fail)?;
+                        }
                     }
                     RefGet | RefSet | ClosureIs | Capture => {
                         let Op::Native(target, ref n, ref regs) = *source_map.payload(f, here)
@@ -1378,7 +1381,10 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             RefGet => {
                                 charge(&mut fuel, c as usize)?;
                                 fuel = fuel.checked_sub(2).ok_or_else(|| fail(OutOfFuel))?;
-                                self.runtime.heap.read_cell(v, &mut fuel).map_err(fail)?
+                                self.runtime
+                                    .heap
+                                    .read_reference(types, v, &mut fuel)
+                                    .map_err(fail)?
                             }
                             RefSet => {
                                 let ty = f.regs[regs[1]];
@@ -1393,7 +1399,13 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                             types,
                                             ty,
                                             |i, t| slots[r + i].decode(t, types, owner),
-                                            |h, data| h.set_inline(v, ty, data),
+                                            |h, data| {
+                                                if h.values(v)?.len() == 1 {
+                                                    return h.set_inline(v, ty, data);
+                                                }
+                                                let value = h.insert_values(ty, data)?;
+                                                h.write_reference(types, v, value, &mut fuel)
+                                            },
                                         )
                                         .map_err(fail)?;
                                 } else {
@@ -1404,7 +1416,10 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                     fuel = fuel
                                         .checked_sub(2 + cost)
                                         .ok_or_else(|| fail(OutOfFuel))?;
-                                    self.runtime.heap.write_cell(v, x).map_err(fail)?;
+                                    self.runtime
+                                        .heap
+                                        .write_reference(types, v, x, &mut fuel)
+                                        .map_err(fail)?;
                                 }
                                 Value::Bool(true)
                             }
@@ -1579,6 +1594,20 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         for &s in regs {
                             slots.copy_within(at(s)..at(s) + width(s), to);
                             to += width(s);
+                        }
+                    }
+                    InterfaceDispatch => {
+                        let tag = slots[l].0;
+                        let table = &stream.dispatch[c as usize..];
+                        // Already paid for the first Is. If either budget runs
+                        // out mid-chain, take that one step normally so pause
+                        // and failure locations remain exact.
+                        if tag < u64::from(table[0]) && 2 * tag < fuel.min(*budget) {
+                            debit(&mut fuel, budget, 2 * tag + 1);
+                            slots[d] = Slot(1);
+                            pc = usize::from(table[1 + tag as usize]);
+                        } else {
+                            slots[d] = Slot(u64::from(tag == 0));
                         }
                     }
                     Is => slots[d] = Slot((slots[l].0 == c as u64) as u64),

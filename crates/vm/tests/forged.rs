@@ -103,14 +103,14 @@ fn hostile_counts() {
         reject(function(vec![Call(1, 0, vec![0; MAX_CODE * 4 + 1].into())])),
         "module limit exceeded"
     );
-    assert!(
-        verify(
-            (0..=MAX_FUNCTIONS)
-                .map(|_| function(vec![Jump(0)]))
-                .collect()
-        )
-        .is_err()
-    );
+    // The budget is shared across functions, even for many tiny bodies.
+    let funcs = (0..=MAX_CODE / 8)
+        .map(|i| Function {
+            name: format!("f{i}").into(),
+            ..function(vec![Jump(0); 8])
+        })
+        .collect();
+    assert_eq!(verify(funcs).unwrap_err().message, "module limit exceeded");
 }
 
 #[test]
@@ -308,4 +308,29 @@ fn collecting_a_branch_preserves_the_shorter_snapshot() {
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
     let result = vm.call("f", &[Value::I64(42)], 100).unwrap();
     assert_eq!(vm.runtime.heap.values(result).unwrap(), &[Value::I64(42)]);
+}
+
+#[test]
+fn projections_cannot_elevate_read_only_access() {
+    let mut types = Registry::default();
+    let read = types.declare("Read").unwrap();
+    let write = types.declare("Write").unwrap();
+    let vector = types.declare("Items").unwrap();
+    let view = types.declare("View").unwrap();
+    types.define(read, Kind::Ref(Type::I64)).unwrap();
+    types.define(write, Kind::MutRef(Type::I64)).unwrap();
+    types.define(vector, Kind::Array(Type::I64)).unwrap();
+    types.define(view, Kind::Ref(vector)).unwrap();
+    use tyle_vm::Native::{RefProject, RefPush, RefSet};
+    assert_eq!(RefSet.signature(&types, &[read, Type::I64]), None);
+    assert_eq!(RefPush.signature(&types, &[view, Type::I64]), None);
+    assert_eq!(RefProject(write, None).signature(&types, &[read]), None);
+    assert_eq!(
+        RefProject(write, None).signature(&types, &[view, Type::I64]),
+        None
+    );
+    assert_eq!(
+        RefProject(read, None).signature(&types, &[view, Type::I64]),
+        Some(read)
+    );
 }

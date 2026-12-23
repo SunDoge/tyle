@@ -12,6 +12,7 @@ description = "Command-line tools for the Tyle scripting language"
 workspace = true
 
 [dependencies]
+tyle-bindgen = { workspace = true, optional = true }
 salsa = { version = "0.29", default-features = false, features = ["macros", "inventory"] }
 tyle-analysis.workspace = true
 codespan-reporting = "0.13.1"
@@ -28,6 +29,7 @@ name = "tyle"
 path = "src/main.rs"
 
 [features]
+bindgen = ["dep:tyle-bindgen"]
 aot = ["tyle-build/aot"]
 wasm = ["dep:tyle-wasm"]
 

@@ -94,6 +94,7 @@ fn emitted_c_matches_vm_examples() {
         "inference",
         "iterator",
         "mut_params",
+        "references",
         "loops",
         "pure",
         "search",
@@ -173,7 +174,7 @@ fn deny_local_handles_wrong_signatures_and_unsupported_imports() {
     let b = Build::new("reject");
     for (src, reason) in [
         (
-            "pub fn p()->Ref<i64>{Ref<i64>(1)} pub fn h(x:Ref<i64>)->i64{x.get()}",
+            "pub fn p()->&mut i64{Ref(1)} pub fn h(x:&mut i64)->i64{x.get()}",
             "Sendable",
         ),
         (
@@ -423,7 +424,7 @@ fn rust_exports_require_visibility_and_supported_types() {
     let out = b.0.join("lib.rs");
     for src in [
         "fn bad()->i64{1}",
-        "pub fn bad(x:Ref<Ref<i64>>)->i64{x.get().get()}",
+        "pub fn bad(x:&mut &mut i64)->i64{x.get().get()}",
     ] {
         let err = b.emit(
             src,
@@ -884,7 +885,7 @@ fn rust_interfaces_dispatch_and_preserve_concrete_receivers() {
     b.rust_run(include_str!("fixtures/aot/widgets.rs"), &["widgets"]);
     let out = b.0.join("empty.rs");
     let result = b.emit(
-        "interface Empty {fn call(self);} pub fn bad(x: Empty)->Empty{x}",
+        "interface Empty {fn call();} pub fn bad(x: Empty)->Empty{x}",
         &["--rust-out", out.to_str().unwrap()],
     );
     assert!(!result.status.success());
@@ -1881,4 +1882,24 @@ fn main(){
         &["log"],
     );
     assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn shared_field_and_element_addresses() {
+    let b = Build::new("project");
+    let src = r#"
+        struct S{xs:Vec<i64>}
+        fn read(p:&i64)->i64{p.*}
+        fn main()->i64{
+            let mut s=S{xs:[20]};
+            let old=s;
+            let p=&mut s.xs[0];
+            p.*+=1;
+            s.xs[0]+=1;
+            read(p)+old.xs[0]
+        }
+    "#;
+    let out = b.run(src, &[], None);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n");
 }

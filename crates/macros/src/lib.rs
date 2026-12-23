@@ -456,7 +456,7 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
         methods.push(quote!{
             let (params,inputs)=::tyle::export_params(&[#((#names,<#args as ::tyle::Tyle>::name(),#defaults)),*],true);
             let ret=<#ret as ::tyle::Tyle>::name();
-            api.push_str(&format!("fn {}(self{})->{};", stringify!(#method),params,ret));
+            api.push_str(&format!("fn {}({})->{};", stringify!(#method),params.trim_start_matches(','),ret));
             imports.push_str(&format!("import fn {}(host_receiver:{}{})->{};",#import,#marker,params,ret));
             body.push_str(&format!("fn {}(self{})->{} {{ return {}(self.handle{}); }}",stringify!(#method),params,ret,#import,inputs));
         });

@@ -160,7 +160,7 @@ impl Codecs {
                     let ty = self.declare_callback(n, d)?;
                     self.pending_callbacks.push((t, depth));
                     return Ok(ty);
-                } else if let Kind::Ref(inner) = d.kind {
+                } else if let Kind::MutRef(inner) = d.kind {
                     if !types.is_sendable(inner) {
                         return Err(format!(
                             "Rust Ref payload must be Sendable: {}",

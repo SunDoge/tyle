@@ -320,7 +320,7 @@ pub(super) fn extract(f: FunctionView<'_>, source: &str, state: &str) -> Check<L
         r#"
 pub fn {factory}({arg}:{state},plicoBase:i64)->fn(i64,{state})->{state} {{
     {setup}
-    let plicoData=Ref<{state}>({arg});
+    let plicoData=Ref({arg});
     let mut plicoEffects=Vec<RxEffect>();
     let mut plicoWatches=Vec<Signal<i64>>();
     {effects}

@@ -93,3 +93,27 @@ fn preserve_json_defaults_and_validation() {
         "localhost:443, localhost:8080"
     );
 }
+
+#[cfg(feature = "compiler")]
+#[test]
+fn large_generated_sdk_round_trips() {
+    use std::fmt::Write;
+    let mut source = String::new();
+    for i in 0..8192 {
+        writeln!(source, "pub fn method_{i}() -> i64 {{ 42 }}").unwrap();
+    }
+    writeln!(source, "pub fn main() -> i64 {{ method_{}() }}", 8191).unwrap();
+    let module = Module::compile(&source).unwrap();
+    run(&module);
+    run(&Module::from_bytecode(&module.to_bytecode().unwrap()).unwrap());
+}
+
+#[cfg(feature = "compiler")]
+#[test]
+fn reference_permissions_and_projections_round_trip() {
+    let original=Module::compile("struct S{x:i64} fn read(p:&i64)->i64{p.*} pub fn main()->i64{let mut s=S{x:41};let p=&mut s.x;p.*+=1;read(p)}").unwrap();
+    let mut bytes = original.to_bytecode().unwrap();
+    run(&Module::from_bytecode(&bytes).unwrap());
+    bytes[4] = 1;
+    assert!(Module::from_bytecode(&bytes).is_err());
+}

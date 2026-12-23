@@ -44,8 +44,8 @@ struct Builder<'a> {
     inline_depth: usize,
     uses_blocks: bool,
     inline_result: Option<Reg>,
-    writeback: Option<(Reg, &'a [Reg])>,
-    pending_writes: Vec<(Reg, Span)>,
+    addressed: Option<&'a AddressUses<'a>>,
+    addresses: BTreeMap<Reg, Reg>,
     defers: Vec<Cleanup>,
     loops: Vec<LoopEdges<'a>>,
     tries: Vec<try_block::Boundary>,
@@ -157,6 +157,7 @@ pub fn module(
         );
         b.namespace = f.name.text.split_once("::").map(|(m, _)| m);
         b.uses_blocks = f.uses_blocks;
+        b.addressed = Some(&f.addressed);
         b.pure = f.pure;
         b.stage = stage;
         b.result = f.result.ty;
@@ -166,9 +167,8 @@ pub fn module(
             b.known[r] = ty.exact;
             b.bind(t, r, f.mutable_params.binary_search(&r).is_ok())?;
         }
-        if !f.mutable_params.is_empty() {
-            let result = b.writeback_type(f, f.name.span)?;
-            b.writeback = Some((b.reg(result, f.name.span)?, &f.mutable_params));
+        for (r, (token, _)) in f.params.iter().enumerate() {
+            b.promote(*token, r, f.mutable_params.binary_search(&r).is_ok())?;
         }
         for (r, (t, ty)) in f.params.iter().enumerate() {
             if let Some(expected) = ty.exact {
@@ -221,7 +221,7 @@ pub fn module(
         out.push(Function {
             name: f.name.text.into(),
             params: f.params.len(),
-            result: b.writeback.map_or(f.result.ty, |(r, _)| b.regs[r]),
+            result: f.result.ty,
             regs: b.regs.into(),
             code: b.code.into(),
         });
@@ -263,8 +263,8 @@ impl<'a> Builder<'a> {
             inline_depth: 0,
             uses_blocks: true,
             inline_result: None,
-            writeback: None,
-            pending_writes: vec![],
+            addressed: None,
+            addresses: BTreeMap::new(),
             defers: vec![],
             loops: vec![],
             tries: vec![],
@@ -520,14 +520,6 @@ impl<'a> Builder<'a> {
                 span,
             });
             Op::Jump(usize::MAX)
-        } else if let (Op::Return(src), Some((pair, params))) = (&op, self.writeback) {
-            // Updated parameters precede the user result on every return, including ?.
-            let fields = params.iter().copied().chain([*src]).collect();
-            self.code.push(Instruction {
-                op: Op::Pack(pair, 0, fields),
-                span,
-            });
-            Op::Return(pair)
         } else {
             op
         };
@@ -552,12 +544,27 @@ impl<'a> Builder<'a> {
         let s = e.span;
         *self.work = self.work.checked_sub(1).ok_or_else(|| limit(s))?;
         let (r, op) = match &e.kind {
-            MutArg(_) => {
-                return Err(diag(
-                    "E268",
-                    "mut argument requires a matching mut parameter",
-                    s,
-                ));
+            Deref(e) => {
+                let r = self.infer(e)?;
+                return self.native(Native::RefGet, vec![r], s);
+            }
+            Address { place, writable } => {
+                if let Literal(Value::Type(inner)) = place.kind {
+                    let ty =
+                        self.specialization(if *writable { "&mut" } else { "&" }, &[inner], s)?;
+                    return self.literal(Value::Type(ty), s);
+                }
+                let handle = self.address(place)?;
+                match self.types.descriptor(self.regs[handle]).map(|d| &d.kind) {
+                    Some(Kind::MutRef(inner)) if !writable => {
+                        let ty = self.specialization("&", &[*inner], s)?;
+                        return self.native(Native::RefProject(ty, None), vec![handle], s);
+                    }
+                    Some(Kind::Ref(_)) if *writable => {
+                        return Err(diag("E268", "&mut requires writable storage", s));
+                    }
+                    _ => return Ok(handle),
+                }
             }
             NamedArg(n, _) => {
                 return Err(diag(
@@ -731,6 +738,9 @@ impl<'a> Builder<'a> {
                 if binding.handle.is_some() {
                     return Err(diag("E259", "task handles can only be used in select", s));
                 }
+                if let Some(&handle) = self.addresses.get(&binding.reg) {
+                    return self.native(Native::RefGet, vec![handle], s);
+                }
                 // Later operands may execute a block that mutates this capture.
                 if self.uses_blocks && binding.mutable {
                     let r = self.reg(self.regs[binding.reg], s)?;
@@ -828,7 +838,8 @@ impl<'a> Builder<'a> {
                     return Err(trailing::missing(s));
                 }
                 if let Some(binding) = self.lookup(n) {
-                    return self.invoke(binding.reg, args, s);
+                    let callee = self.load_local(binding.reg, s)?;
+                    return self.invoke(callee, args, s);
                 }
                 if self
                     .callback
@@ -853,12 +864,12 @@ impl<'a> Builder<'a> {
                         };
                         let hint = expected.and_then(|a| self.types.descriptor(a.ty)).and_then(
                             |d| match d.kind {
-                                Kind::Ref(t) => Some(Annotation::plain(t)),
+                                Kind::Ref(t) | Kind::MutRef(t) => Some(Annotation::plain(t)),
                                 _ => None,
                             },
                         );
                         let value = self.contextual(arg, hint)?;
-                        let ty = self.specialization("Ref", &[self.regs[value]], s)?;
+                        let ty = self.specialization("&mut", &[self.regs[value]], s)?;
                         return self.native(Native::RefNew(ty), vec![value], s);
                     }
                     if *n == "ensure" {
@@ -886,7 +897,7 @@ impl<'a> Builder<'a> {
                 }
                 let inputs =
                     self.call_arguments(args, f, s, matches!(e.kind, EscapingTrailing(..)))?;
-                return self.direct_call(id, f, inputs, s);
+                return self.emit_call(id, f.result, inputs.into(), s);
             }
         };
         self.emit(op, s);
@@ -1106,6 +1117,24 @@ impl<'a> Builder<'a> {
                             .or_insert_with(|| (t.span, t.text.to_owned()));
                     }
                     self.emit(Op::Move(r, a), s);
+                    self.promote(*t, r, *mutable)?;
+                    false
+                }
+                DerefAssign(pointer, op, rhs) => {
+                    let handle = self.infer(pointer)?;
+                    let Some(Kind::MutRef(ty)) =
+                        self.types.descriptor(self.regs[handle]).map(|d| &d.kind)
+                    else {
+                        return Err(mismatch(pointer.span));
+                    };
+                    let value = if let Some(op) = op {
+                        let before = self.native(Native::RefGet, vec![handle], s)?;
+                        let right = self.check(rhs, *ty)?;
+                        self.binary_op(op, before, right, s)?
+                    } else {
+                        self.check(rhs, *ty)?
+                    };
+                    self.native(Native::RefSet, vec![handle, value], s)?;
                     false
                 }
                 FieldAssign(base, name, op, rhs) => {
@@ -1122,9 +1151,8 @@ impl<'a> Builder<'a> {
                             t.span,
                         ));
                     }
-                    self.check_write(binding.reg, t.span)?;
                     let a = self.annotated(e, self.annotation(binding.reg))?;
-                    self.emit(Op::Move(binding.reg, a), s);
+                    self.store_local(binding.reg, a, s)?;
                     false
                 }
                 Defer(expr) => {
@@ -1209,13 +1237,12 @@ impl<'a> Builder<'a> {
                         .get(name)
                         .ok_or_else(|| unknown(name, expr.span))?;
                     if f.callback.is_some()
-                        || !f.mutable_params.is_empty()
                         || self.types.name(f.result.ty) != "void"
                         || self.lookup(name).is_some()
                     {
                         return Err(diag(
                             "E236",
-                            "task target must be a named function returning void without mut parameters",
+                            "task target must be a named function returning void",
                             expr.span,
                         ));
                     }

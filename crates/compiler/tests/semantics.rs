@@ -10,7 +10,7 @@ fn reject(src: &str, code: &str) {
 
 #[test]
 fn comparison_is_a_type_property() {
-    for x in ["Vec<i64>()", "Map<str,i64>()", "Ref<i64>(1)", "[] || 1"] {
+    for x in ["Vec<i64>()", "Map<str,i64>()", "Ref(1)", "[] || 1"] {
         reject(&format!("fn f()->bool{{let a={x};a==a}}"), "E202");
     }
     reject(
@@ -22,32 +22,28 @@ fn comparison_is_a_type_property() {
         run(r#"fn main()->bool{
         let a:Option<i64>=.Some(2);let b:Option<i64>=.None;
         let r:Result<str,i64>=.Ok("a"+"b");
-        a!=b && (a,r,[2,3])==(a,r,[2,3]) && r==Result<str,i64>::Ok("ab")
+        let left:Array<i64,2>=[2,3];let right:Array<i64,2>=[2,3];
+        a!=b && (a,r,left)==(a,r,right) && r==Result<str,i64>::Ok("ab")
     }"#),
         Ok(Value::Bool(true))
     );
 }
 #[test]
-fn receiver_writeback_cannot_erase_argument_updates() {
-    let source = "struct C{n:i64}impl C{fn inc(mut self)->i64{self=C{n:self.n+1};self.n} fn keep(mut self,x:i64){let _=x;}}";
+fn reference_receiver_observes_argument_updates() {
+    let source = "struct C{n:i64}impl C{fn inc(&mut self)->i64{self.n+=1;self.n} fn keep(&mut self,x:i64){let _=x;}}";
     for expr in [
         "c.inc()",
         "if true {c=C{n:2};3}else{4}",
         "step(){c=C{n:2};3}",
     ] {
-        reject(
-            &format!(
-                "{source} #[trailing] fn step(#[noescape] body:fn()->i64)->i64{{body()}}fn main(){{let mut c=C{{n:1}};c.keep({expr});}}"
-            ),
-            "E265",
+        assert_eq!(
+            run(&format!(
+                "{source} #[trailing] fn step(#[noescape] body:fn()->i64)->i64{{body()}}fn main()->i64{{let mut c=C{{n:1}};c.keep({expr});c.n}}"
+            )),
+            Ok(Value::I64(2))
         );
     }
-    assert_eq!(
-        run(&format!(
-            "{source} fn main()->i64{{let mut c=C{{n:1}};let mut d=C{{n:1}};c.keep(c.n+d.inc());d.n}}"
-        )),
-        Ok(Value::I64(2))
-    );
+    assert!(compile(b"struct C{} impl C{fn old(mut self){}}").is_err());
 }
 
 #[test]
@@ -55,7 +51,7 @@ fn fallible_reads_and_checked_indexing() {
     assert_eq!(
         run(r#"fn main()->bool{
         let xs=Vec<i64>(4,5);
-        let fixed=[4,5];
+        let fixed:Array<i64,2>=[4,5];
         let m=Map<str,i64>().put("x",4);
         xs.get(-1).is_none() && xs.get(2).is_none() && xs.get(1).unwrap_or(0)==5
         && fixed.get(2).is_none() && fixed.get(0).unwrap_or(0)==4
@@ -66,16 +62,17 @@ fn fallible_reads_and_checked_indexing() {
     );
     assert_eq!(run("fn main()->i64{Vec<i64>()[0]}"), Err(Trap::Bounds));
     assert_eq!(run("fn main()->i64{Map<i64,i64>()[0]}"), Err(Trap::Bounds));
-    reject("fn main()->i64{[1,2][2]}", "E262");
+    assert_eq!(run("fn main()->i64{[1,2][2]}"), Err(Trap::Bounds));
+    reject("fn main()->i64{let a:Array<i64,2>=[1,2];a[2]}", "E262");
 }
 
 #[test]
 fn defaults_and_effects_compose() {
-    let src = "interface A{fn f(self,x:i64=1)->i64;}interface B{fn f(self,x:i64=1)->i64;}interface C:A+B{}struct W{}impl W{fn f(self,x:i64)->i64{x}}fn run(w:C)->i64{w.f()}fn main()->i64{run(W{})}";
+    let src = "interface A{fn f(x:i64=1)->i64;}interface B{fn f(x:i64=1)->i64;}interface C:A+B{}struct W{}impl W{fn f(self,x:i64)->i64{x}}fn run(w:C)->i64{w.f()}fn main()->i64{run(W{})}";
     assert_eq!(run(src), Ok(Value::I64(1)));
     reject(&src.replacen("=1", "=2", 1), "E235");
     for marker in ["", "#[no_suspend]"] {
-        compile(format!("interface Draw{{#[no_suspend] fn draw(self);}} opaque W;impl W{{{marker} import fn draw(self);}}fn f(d:Draw){{d.draw();}}fn run(w:W){{f(w);}}").as_bytes()).unwrap();
+        compile(format!("interface Draw{{#[no_suspend] fn draw();}} opaque W;impl W{{{marker} import fn draw(self);}}fn f(d:Draw){{d.draw();}}fn run(w:W){{f(w);}}").as_bytes()).unwrap();
     }
 }
 #[test]
@@ -167,7 +164,7 @@ fn collection_content_comparison_is_explicit_and_metered() {
     assert_eq!(run(src), Ok(Value::Bool(true)));
     assert_eq!(support::run_main::<24>(src, 30), Err(Trap::OutOfFuel));
     reject(
-        "fn main()->bool{let x=Vec<Ref<i64>>();x.content_eq(x)}",
+        "fn main()->bool{let x=Vec<&mut i64>();x.content_eq(x)}",
         "E202",
     );
     reject(
@@ -210,8 +207,8 @@ fn language_guide_examples_typecheck() {
 #[test]
 fn inherited_defaults_are_independent_of_spelling_and_field_order() {
     let src = r#"struct Options{a:i64,b:bool}
-    interface A{fn size(self,o:Options=.{a:1,b:true},n:i64=2)->i64;}
-    interface B{fn size(self,o:Options=.{b:true,a:1},n:i64=2i64)->i64;}
+    interface A{fn size(o:Options=.{a:1,b:true},n:i64=2)->i64;}
+    interface B{fn size(o:Options=.{b:true,a:1},n:i64=2i64)->i64;}
     interface C:A+B{}
     struct W{}
     impl W{fn size(self,opts:Options=.{a:3,b:false},k:i64=0)->i64{opts.a+k}}

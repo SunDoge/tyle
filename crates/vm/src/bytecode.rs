@@ -76,6 +76,7 @@ opcodes!(
     Return,
     Pack,
     Is,
+    InterfaceDispatch,
     ReadSlot,
     Read,
     Invalid,
@@ -122,6 +123,7 @@ pub(crate) struct Stream {
     pub recurrences: Box<[reduction::Recurrence]>,
     pub reductions: Box<[reduction::Reduction]>,
     words: Words,
+    pub dispatch: Box<[u16]>,
     pub leaf: Option<Leaf>,
     pub pair: Option<Bin>,
     pub constants: Box<[Slot]>,
@@ -350,13 +352,63 @@ impl Words {
     }
 }
 
+// Index dense tag tests only after verification and slot allocation. A failed
+// test may skip an arbitrary arm but must write exactly the same scratch slot
+// and test the same tag slot at every step. Keep all original PCs resumable.
+// A global scan budget also bounds work for overlapping chains in hostile IR.
+fn index_dispatch(f: &Function, types: &Registry, words: &mut [Word]) -> Box<[u16]> {
+    use Code::*;
+    let mut targets = Vec::new();
+    let mut budget = words.len();
+    for pc in 0..words.len() {
+        let Word(Is, flag, src, 0) = words[pc] else {
+            continue;
+        };
+        let Op::Is(_, receiver, _) = f.code[pc].op else {
+            continue;
+        };
+        let Some(Kind::Interface(cases)) = types.descriptor(f.regs[receiver]).map(|d| &d.kind)
+        else {
+            continue;
+        };
+        let n = cases.len();
+        if flag == src || n < 3 || n > budget || targets.len() + 1 + n > u16::MAX as usize {
+            continue;
+        }
+        let base = targets.len();
+        targets.push(n as u16);
+        let mut here = pc;
+        for tag in 0..n {
+            budget -= 1;
+            let Some([Word(Is, d, s, k), Word(Branch, test, next, _)]) = words.get(here..here + 2)
+            else {
+                break;
+            };
+            if (*d, *s, *k, *test) != (flag, src, tag as u16, flag)
+                || usize::from(*next) <= here + 1
+            {
+                break;
+            }
+            targets.push((here + 2) as u16);
+            here = usize::from(*next);
+        }
+        if targets.len() == base + 1 + n {
+            words[pc] = Word(InterfaceDispatch, flag, src, base as u16);
+        } else {
+            targets.truncate(base);
+        }
+    }
+    targets.into()
+}
+
 impl Stream {
     pub fn code_bytes(&self) -> usize {
-        match &self.words {
-            Words::Full(words) => size_of_val(&**words),
-            #[cfg(feature = "compact-bytecode")]
-            Words::Packed(words) => size_of_val(&**words),
-        }
+        size_of_val(&*self.dispatch)
+            + match &self.words {
+                Words::Full(words) => size_of_val(&**words),
+                #[cfg(feature = "compact-bytecode")]
+                Words::Packed(words) => size_of_val(&**words),
+            }
     }
     #[inline(always)]
     pub fn word(&self, pc: usize) -> Word {
@@ -704,6 +756,7 @@ impl Stream {
             read_only_provider: provider::eligible(f),
             reductions: reductions.into(),
             recurrences: recurrences.into(),
+            dispatch: index_dispatch(f, types, &mut words),
             words: Words::new(words),
             constants: constants.into(),
         }

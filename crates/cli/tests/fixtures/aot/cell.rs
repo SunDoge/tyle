@@ -19,6 +19,7 @@ impl state::Host for Host {
 }
 fn main() -> Result<(), state::Error> {
     let mut iso = state::Isolate::default();
+    assert_eq!(iso.revise_local(&mut Host)?, 100);
     let c = iso.fresh(0)?;
     let out = iso.update(&mut Host, c.clone(), c.clone())?;
     assert!(Rc::ptr_eq(&c, &out));

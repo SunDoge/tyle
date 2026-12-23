@@ -69,7 +69,7 @@ pub fn main() -> i64 {
 
 | 等级 | 范围 |
 | --- | --- |
-| Preview | `Ref<T>` 共享引用与成员自动解引用、普通函数的 `mut` 参数与显式写回、管道调用 `\|>`、`ensure`、`context` 和 `with_context` 错误辅助功能、`interface` 与方法分发、用户泛型与约束、闭包捕获与逃逸、`opaque` 绑定、模块解析和包管理、`task`、`yield`、`select` 与异步宿主调用 |
+| Preview | `&T`、`&mut T` 共享引用与成员自动解引用、局部可变参数、`&x` 和 `&mut x` 取址、解引用、字段赋值和引用接收者、管道调用 `\|>`、`ensure`、`context` 和 `with_context` 错误辅助功能、`interface` 与方法分发、用户泛型与约束、闭包捕获与逃逸、`opaque` 绑定、模块解析和包管理、`task`、`yield`、`select` 与异步宿主调用 |
 | Experimental | 宿主编译器扩展 API、编译期类型构造、JIT、AOT 和字节码制品格式 |
 
 例如，GUI 脚本可以依赖尾随块的解析规则。`#[component]` 如何生成模板、是否缓存状态以及接受哪些字段，由 GUI 宿主的扩展版本决定。脚本还需匹配宿主公开的类型、参数和权限。

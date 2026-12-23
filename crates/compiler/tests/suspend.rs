@@ -132,7 +132,7 @@ fn identical_budget_ready_or_pending() {
 }
 #[test]
 fn suspension_contracts() {
-    let good = "interface Draw{#[no_suspend] fn draw(self)->i64;}
+    let good = "interface Draw{#[no_suspend] fn draw()->i64;}
         #[implements(Draw)] struct S{}
         impl S{#[no_suspend] fn draw(self)->i64{return 42;}}
         #[no_suspend] fn render(x:Draw)->i64{return x.draw();}

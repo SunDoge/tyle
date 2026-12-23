@@ -8,7 +8,7 @@ use std::rc::Rc;
 struct Method {
     default_id: Option<usize>,
     no_suspend: bool,
-    mutable: bool,
+    reference: Option<Type>,
     inputs: Vec<Annotation>,
     labels: Vec<String>,
     result: Annotation,
@@ -16,7 +16,6 @@ struct Method {
 impl Method {
     fn accepts(&self, other: &Self) -> bool {
         (!self.no_suspend || other.no_suspend)
-            && self.mutable == other.mutable
             && self.inputs == other.inputs
             && self.result == other.result
     }
@@ -49,7 +48,7 @@ impl Interfaces {
         n: Token,
         params: &[(Token, Annotation)],
         result: Annotation,
-        (no_suspend, mutable, default_id): (bool, bool, Option<usize>),
+        (no_suspend, default_id): (bool, Option<usize>),
     ) -> Result<()> {
         if n.text.len() > 256 {
             return Err(limit(n.span));
@@ -64,12 +63,20 @@ impl Interfaces {
         if !requirement && self.parents.contains_key(&t) {
             return Err(error(n.span, "expected concrete receiver"));
         }
+        let (reference, args) = if requirement {
+            (None, params)
+        } else {
+            let ((_, receiver), args) = params
+                .split_first()
+                .ok_or_else(|| error(n.span, "missing receiver"))?;
+            ((receiver.ty != t).then_some(receiver.ty), args)
+        };
         let sig = Method {
+            reference,
             default_id,
             no_suspend,
-            mutable,
-            labels: params.iter().skip(1).map(|p| p.0.text.into()).collect(),
-            inputs: params.iter().skip(1).map(|p| p.1).collect(),
+            labels: args.iter().map(|p| p.0.text.into()).collect(),
+            inputs: args.iter().map(|p| p.1).collect(),
             result,
         };
         if self
@@ -83,8 +90,18 @@ impl Interfaces {
         }
         Ok(())
     }
+    pub(super) fn takes_ref(&self, t: Type, name: &str) -> bool {
+        self.methods
+            .get(&t)
+            .and_then(|m| m.get(name))
+            .is_some_and(|m| m.reference.is_some())
+    }
     pub(super) fn iterator_item(&self, types: &Registry, t: Type) -> Option<Type> {
-        let next = self.methods.get(&t)?.get("next")?;
+        let receiver = match types.descriptor(t).map(|d| &d.kind) {
+            Some(Kind::Ref(inner) | Kind::MutRef(inner)) => *inner,
+            _ => t,
+        };
+        let next = self.methods.get(&receiver)?.get("next")?;
         if !next.inputs.is_empty() {
             return None;
         }
@@ -103,6 +120,20 @@ impl Interfaces {
                 Some(Kind::Struct(_) | Kind::Enum(_) | Kind::Opaque)
             ) {
                 return Err(error(span, "impl requires a struct, enum or opaque type"));
+            }
+        }
+        // A value has only value methods. References can also dispatch T's
+        // reference methods, without copying the referent into the interface.
+        let mut references = BTreeMap::new();
+        for &t in self.receivers.keys() {
+            for kind in ["&", "&mut"] {
+                if let Some(handle) = types.lookup(&generic::canonical(kind, &[types.name(t)]))
+                    && let Some(Kind::Ref(inner) | Kind::MutRef(inner)) =
+                        types.descriptor(handle).map(|d| &d.kind)
+                    && *inner == t
+                {
+                    references.entry(t).or_insert_with(Vec::new).push(handle);
+                }
             }
         }
         // Bound inherited signature comparisons, including the number of
@@ -148,15 +179,41 @@ impl Interfaces {
                         continue;
                     };
 
-                    if required
-                        .iter()
-                        .all(|(k, v)| have.get(k).is_some_and(|m| v.accepts(m)))
-                    {
-                        self.members.insert((r, t));
+                    let mut needs_ref = false;
+                    let mut write = false;
+                    if !required.iter().all(|(name, req)| {
+                        have.get(name).is_some_and(|method| {
+                            needs_ref |= method.reference.is_some();
+                            write |= method.reference.is_some_and(|ty| {
+                                matches!(
+                                    types.descriptor(ty).map(|d| &d.kind),
+                                    Some(Kind::MutRef(_))
+                                )
+                            });
+                            req.accepts(method)
+                        })
+                    }) {
+                        continue;
+                    }
+                    for receiver in (!needs_ref).then_some(r).into_iter().chain(
+                        references
+                            .get(&r)
+                            .into_iter()
+                            .flatten()
+                            .copied()
+                            .filter(|t| {
+                                !write
+                                    || matches!(
+                                        types.descriptor(*t).map(|d| &d.kind),
+                                        Some(Kind::MutRef(_))
+                                    )
+                            }),
+                    ) {
+                        self.members.insert((receiver, t));
                         variants.push(Variant {
-                            name: types.name(r).into(),
+                            name: types.name(receiver).into(),
                             shape: Shape::Tuple,
-                            fields: vec![("0".into(), r)],
+                            fields: vec![("0".into(), receiver)],
                         });
                     }
                 }
@@ -223,8 +280,10 @@ impl<'a> Builder<'a> {
         let out = self.reg(result.ty, s)?;
         self.known[out] = result.exact;
         let mut ends = vec![];
+        // One scratch register keeps preceding failed tests unobservable.
+        // The VM can then index this verified chain directly by tag.
+        let flag = self.reg(Type::Bool, s)?;
         for (tag, v) in cases.iter().enumerate() {
-            let flag = self.reg(Type::Bool, s)?;
             self.emit(Op::Is(flag, r, tag), s);
             let next = self.emit(Op::JumpIfFalse(flag, 0), s);
             let inner = self.reg(v.fields[0].1, s)?;
@@ -241,25 +300,17 @@ impl<'a> Builder<'a> {
         Ok(out)
     }
     pub(super) fn coerce_interface(&mut self, r: Reg, target: Annotation, s: Span) -> Result<Reg> {
+        if let Some(Kind::MutRef(inner)) = self.types.descriptor(self.regs[r]).map(|d| &d.kind)
+            && let Some(Kind::Ref(expected)) = self.types.descriptor(target.ty).map(|d| &d.kind)
+            && inner == expected
+        {
+            return self.native(Native::RefProject(target.ty, None), vec![r], s);
+        }
         if self.regs[r] != target.ty && self.generics.interfaces.matches(self.regs[r], target.ty) {
             self.dispatch(r, target, s, |b, x| b.pack_receiver(x, target.ty, s))
         } else {
             self.require(r, target, s)
         }
-    }
-    pub(super) fn check_write(&self, reg: Reg, span: Span) -> Result<()> {
-        if let Some((_, outer)) = self.pending_writes.iter().find(|(r, _)| *r == reg) {
-            return Err(Diagnostic {
-                code: "E265",
-                span,
-                message: format!(
-                    "binding already reserved for writeback at byte {}. Bind the argument first",
-                    outer.start
-                )
-                .into(),
-            });
-        }
-        Ok(())
     }
     pub(super) fn method(
         &mut self,
@@ -276,6 +327,15 @@ impl<'a> Builder<'a> {
             let bytes = self.infer(input)?;
             let result = self.result_type(Type::Str, Type::Str, s)?;
             return self.native(Native::FromUtf8(result), vec![bytes], s);
+        }
+        if let Some((root, path)) = source.receiver_path()
+            && !path.is_empty()
+            && let Some(binding) = self.lookup(root)
+            && let Some(ty) = self.receiver_type(self.regs[binding.reg], &path)
+            && self.generics.interfaces.takes_ref(ty, n.text)
+        {
+            let handle = self.address(source)?;
+            return self.receiver_method(handle, n, args, s, None, expected);
         }
         let r = self.infer(source)?;
         let target = if let Expression::Name(name) = source.kind {
@@ -305,7 +365,6 @@ impl<'a> Builder<'a> {
             arguments::actuals(args),
             sig.inputs.len(),
             |i| arguments::Formal {
-                mutable: false,
                 name: &sig.labels[i],
                 annotation: sig.inputs[i],
                 default: defaults.and_then(|d| d.get(&i)).map(|(_, e)| e),
@@ -334,7 +393,32 @@ impl<'a> Builder<'a> {
             return Ok(result);
         }
         let (r, owner) = self.deref_receiver(r, s)?;
-        let target = owner.map(|_| r).or(target);
+        if self.generics.interfaces.takes_ref(self.regs[r], n.text) {
+            let ty = self.generics.interfaces.methods[&self.regs[r]][n.text]
+                .reference
+                .unwrap();
+            let handle = match owner
+                .or_else(|| target.and_then(|reg| self.addresses.get(&reg).copied()))
+            {
+                Some(h) => self.coerce_interface(h, Annotation::plain(ty), s)?,
+                None if matches!(
+                    self.types.descriptor(ty).map(|d| &d.kind),
+                    Some(Kind::Ref(_))
+                ) =>
+                {
+                    self.native(Native::RefNew(ty), vec![r], s)?
+                }
+                None => return Err(diag("E254", "method requires a writable receiver", n.span)),
+            };
+            let mut inputs = self.method_inputs(r, n.text, args, s)?;
+            inputs[0] = handle;
+            let key = format!("{}${}", self.types.name(self.regs[r]), n.text);
+            let &(id, f) = self
+                .signatures
+                .get(key.as_str())
+                .ok_or_else(|| unknown(n.text, n.span))?;
+            return self.emit_call(id, f.result, inputs.into(), s);
+        }
         if let Some(result) = self.explicit_method_block(r, n, args, s)? {
             return Ok(result);
         }
@@ -361,40 +445,30 @@ impl<'a> Builder<'a> {
                 self.effects.forbidden = Some(s);
             }
         }
-        if sig.mutable {
-            let dest = target.ok_or_else(|| {
-                diag("E254", "method requires a mutable receiver binding", n.span)
-            })?;
-            self.check_write(dest, n.span)?;
-            self.pending_writes.push((dest, n.span));
-        }
         let mut inputs = self.method_inputs(r, n.text, args, s)?;
-        if sig.mutable {
-            self.pending_writes.pop();
-        }
-        let result = self.dispatch(r, sig.result, s, |b, x| {
+        self.dispatch(r, sig.result, s, |b, x| {
             *b.work = b.work.checked_sub(inputs.len()).ok_or_else(|| limit(s))?;
-            let key = format!("{}${}", b.types.name(b.regs[x]), n.text);
-            let &(id, f) = b
+            let (owner, receiver) = match b.types.descriptor(b.regs[x]).map(|d| &d.kind) {
+                Some(Kind::Ref(inner) | Kind::MutRef(inner)) => {
+                    let inner = *inner;
+                    let receiver =
+                        if let Some(ty) = b.generics.interfaces.methods[&inner][n.text].reference {
+                            b.coerce_interface(x, Annotation::plain(ty), s)?
+                        } else {
+                            b.native(Native::RefGet, vec![x], s)?
+                        };
+                    (inner, receiver)
+                }
+                _ => (b.regs[x], x),
+            };
+            let key = format!("{}${}", b.types.name(owner), n.text);
+            let &(id, _) = b
                 .signatures
                 .get(key.as_str())
                 .ok_or_else(|| unknown(n.text, n.span))?;
-            inputs[0] = x;
-            if sig.mutable {
-                let dest = target.ok_or_else(|| {
-                    diag("E254", "method requires a mutable receiver binding", n.span)
-                })?;
-                b.writeback_call(id, f, inputs.clone(), &[dest], s)
-            } else {
-                b.emit_call(id, sig.result, inputs.clone().into(), s)
-            }
-        })?;
-        if sig.mutable
-            && let Some(owner) = owner
-        {
-            self.native(Native::RefSet, vec![owner, r], s)?;
-        }
-        Ok(result)
+            inputs[0] = receiver;
+            b.emit_call(id, sig.result, inputs.clone().into(), s)
+        })
     }
 
     pub(super) fn implements(&mut self, args: &[Expr<'a>], s: Span) -> Result<Reg> {

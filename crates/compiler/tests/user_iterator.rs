@@ -22,7 +22,7 @@ fn concrete_and_interface_cursors() {
         .is_err()
     );
     let src = EXAMPLE.replace(
-        "total(counter)",
+        "total(&mut counter)",
         r#"let mut result=0;
         for n in counter {
             if n==2 {continue;}
@@ -45,7 +45,7 @@ fn next_is_lazy_and_metered() {
         "if counter.any(|n|n==1) {1} else {0}",
     ] {
         assert_eq!(
-            run(&src.replace("total(counter)", expression), 5000),
+            run(&src.replace("total(&mut counter)", expression), 5000),
             Ok(Value::I64(1))
         );
     }
@@ -64,7 +64,7 @@ fn next_is_lazy_and_metered() {
 fn mutation_and_iteration_must_be_well_typed() {
     for src in [
         EXAMPLE.replace("let mut counter", "let counter"),
-        EXAMPLE.replace("next(mut self)", "next(self)"),
+        EXAMPLE.replace("next(&mut self)", "next(self)"),
         EXAMPLE.replace("Iterator<i64>", "Iterator<bool>"),
         EXAMPLE.replace(".take(4)", ".rev()"),
     ] {
@@ -81,25 +81,21 @@ fn mutation_and_iteration_must_be_well_typed() {
 #[test]
 fn prelude_iterator_and_generic_assertions() {
     let src = EXAMPLE.replacen(
-        "interface Iterator<T> {\n    fn next(mut self) -> Option<T>;\n}",
-        "#[implements(Iterator<i64>)]",
+        "interface Iterator<T> {\n    fn next() -> Option<T>;\n}",
+        "",
         1,
     );
     assert_eq!(run(&src, 5000), Ok(Value::I64(12)));
-    assert!(
-        compile(
-            src.replace("implements(Iterator<i64>)", "implements(Iterator<bool>)")
-                .as_bytes()
-        )
-        .is_err()
-    );
+    let query = src.replace("fn main() -> i64 {", "fn run() -> i64 {")
+        + "fn main()->bool{implements(&mut Counter,Iterator<i64>) && !implements(Counter,Iterator<i64>)}";
+    assert_eq!(run(&query, 5000), Ok(Value::Bool(true)));
 }
 
 #[test]
 fn generic_interface_composition_and_dependent_bounds() {
     let src = r#"
-    interface Reader<T>{ fn read(self)->T; }
-    interface Source<T>:Reader<T>{ fn ready(self)->bool; }
+    interface Reader<T>{ fn read()->T; }
+    interface Source<T>:Reader<T>{ fn ready()->bool; }
     #[implements(Source<i64>)]
     struct Number{v:i64}
     impl Number{fn read(self)->i64{self.v} fn ready(self)->bool{true}}
@@ -115,7 +111,7 @@ fn mutable_interface_receiver_preserves_updated_state() {
     let src = EXAMPLE.replace(
         "it.filter(|n| n != 3).take(4).sum()",
         r#"
-        let mut cursor = it;
+        let cursor = it;
         let first = cursor.next().unwrap_or(0);
         let second = cursor.next().unwrap_or(0);
         first * 10 + second

@@ -55,12 +55,17 @@ pub enum Native {
     Intern,
     Utf8,
     FromUtf8(Type),
-    ScalarAt { reverse: bool },
+    ScalarAt {
+        reverse: bool,
+    },
     ScalarWidth,
     Close(Type, usize),
     ClosureIs(usize),
     Capture(usize, usize),
     RefNew(Type),
+    /// Project a field (Some), an indexed element (None with index),
+    /// or a read-only view of the entire reference (None without index).
+    RefProject(Type, Option<usize>),
     RefGet,
     RefSet,
     RefPush,
@@ -135,18 +140,45 @@ impl Native {
                 Kind::Closure { captures, .. } => captures.get(*site)?.get(*index).copied(),
                 _ => None,
             },
-            (RefNew(t), [v]) if matches!(container(types,*t),Some(Kind::Ref(e)) if e==v) => {
+            (RefNew(t), [v]) if matches!(container(types,*t),Some(Kind::Ref(e)|Kind::MutRef(e)) if e==v) => {
                 Some(*t)
             }
+            (RefProject(out, field), [src, tail @ ..]) => {
+                let parent = container(types, *src)?;
+                let (Kind::Ref(t) | Kind::MutRef(t)) = parent else {
+                    return None;
+                };
+                let projected = match (field, tail) {
+                    (None, []) => *t,
+                    (Some(i), [])
+                        if matches!(container(types, *t), Some(Kind::Struct(_)))
+                            && types.fixed_array(*t).is_none() =>
+                    {
+                        types.field(*t, 0, *i)?.1
+                    }
+                    (None, [I64]) => match container(types, *t)? {
+                        Kind::Array(e) => *e,
+                        _ => types.fixed_array(*t)?.0,
+                    },
+                    _ => return None,
+                };
+                match container(types, *out)? {
+                    Kind::Ref(e) if *e == projected => Some(*out),
+                    Kind::MutRef(e) if *e == projected && matches!(parent, Kind::MutRef(_)) => {
+                        Some(*out)
+                    }
+                    _ => None,
+                }
+            }
             (RefGet, [t]) => match container(types, *t)? {
-                Kind::Ref(v) => Some(*v),
+                Kind::Ref(v) | Kind::MutRef(v) => Some(*v),
                 _ => None,
             },
-            (RefSet, [t, v]) if matches!(container(types,*t),Some(Kind::Ref(e)) if e==v) => {
+            (RefSet, [t, v]) if matches!(container(types,*t),Some(Kind::MutRef(e)) if e==v) => {
                 Some(Bool)
             }
             (RefPush | RefInsertUnique | RefRemoveValue, [t, v]) => {
-                let Kind::Ref(array) = container(types, *t)? else {
+                let Kind::MutRef(array) = container(types, *t)? else {
                     return None;
                 };
                 let Kind::Array(element) = container(types, *array)? else {

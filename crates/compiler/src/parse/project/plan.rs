@@ -126,7 +126,7 @@ impl<'a> PackagePlan<'a> {
             if !matches!(g[0].text, "fn" | "struct" | "enum" | "const")
                 || g[2].text == "<"
                 || g.iter().any(|t| {
-                    t.attribute.is_some()
+                    !matches!(t.attribute, None | Some(Attribute::TypePosition))
                         || t.assertion.is_some()
                         || matches!(t.text, "type" | "#" | "Type")
                 })
@@ -140,12 +140,11 @@ impl<'a> PackagePlan<'a> {
                     None
                 } else {
                     let end = expand::body_start(&g).ok_or_else(|| syntax(g[0].span))?;
-                    // The import ABI cannot express script copy-out parameters.
-                    if g[..end].iter().any(|t| t.text == "mut") {
-                        return Ok(None);
-                    }
                     let mut sig = vec![Token::new("import", g[0].span)];
-                    sig.extend_from_slice(&g[..end]);
+                    // Parameter mutability is local to the implementation.
+                    sig.extend(g[..end].iter().enumerate().filter_map(|(i, t)| {
+                        (t.text != "mut" || i > 0 && g[i - 1].text == "&").then_some(*t)
+                    }));
                     sig.push(Token::new(";", g[end].span));
                     Some(sig)
                 }

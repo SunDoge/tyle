@@ -142,8 +142,15 @@ impl Widget for i64 {
 #[test]
 fn generated_trait_adapter() {
     let object: Box<dyn Widget + Send + Sync> = Box::new(21i64);
+    let declaration = WidgetBinding::declaration();
+    let (_, api) = declaration.split_once("interface Widget").unwrap();
+    let (requirements, implementation) = api.split_once('}').unwrap();
+    assert!(requirements.contains("fn draw(scale:i64"));
+    assert!(requirements.contains("fn visible()"));
+    assert!(!requirements.contains("self"));
+    assert!(implementation.contains("fn draw(self,scale:i64"));
     let m = Module::compile(
-        WidgetBinding::declaration()
+        declaration
             + r#"
         fn render(w:Widget)->i64{if w.visible(){return w.draw();}return 0;}
         pub fn paint(p:RustWidget)->i64{return render(WidgetAdapter{handle:p});}

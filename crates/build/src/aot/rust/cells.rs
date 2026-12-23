@@ -16,6 +16,9 @@ fn opcode(n: u16, operation: usize) -> usize {
 }
 
 impl Bridge {
+    pub(in crate::aot) fn rust_cell(&self, t: Type) -> bool {
+        self.codecs.cells.contains(&codec::id(t))
+    }
     pub(in crate::aot) fn cell_call(&self, t: Type, op: &Native, args: &[Reg]) -> Option<String> {
         let operation = match op {
             Native::RefNew(_) => NEW,

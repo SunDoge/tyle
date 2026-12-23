@@ -56,7 +56,7 @@ pub fn literal(key: str) -> i64 {
 }
 pub fn predicate(key: str) -> bool { "pre" + key + "end" == "pre分end" }
 pub fn tracked() -> Vec<i64> {
-    let c = Ref<Vec<i64>>(Vec<i64>(3, 5, 3));
+    let c = Ref(Vec<i64>(3, 5, 3));
     let old = c.get();
     if c.insert_unique(3) || !c.remove_value(3) || c.remove_value(4) { return Vec<i64>(); }
     if !c.insert_unique(7) || old.len() != 3 || old[0] != 3 { return Vec<i64>(); }

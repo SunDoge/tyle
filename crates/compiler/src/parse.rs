@@ -47,6 +47,12 @@ pub struct Callback<'a> {
     pub inputs: Vec<Annotation>,
     pub result: Annotation,
 }
+// A direct &name records None. Method calls record the method name so
+// lowering only promotes receivers whose signature requires a reference.
+pub type ReceiverPath<'a> = Vec<Option<&'a str>>;
+type ReceiverUse<'a> = Option<(&'a str, ReceiverPath<'a>)>;
+pub type AddressUses<'a> =
+    std::collections::BTreeMap<&'a str, std::collections::BTreeSet<ReceiverUse<'a>>>;
 pub struct Decl<'a> {
     pub extension: Option<u16>,
     pub name: Token<'a>,
@@ -57,7 +63,8 @@ pub struct Decl<'a> {
     pub ignored: bool,
     pub case: bool,
     pub imported: bool,
-    /// Parameter indices written back on return, including mut self.
+    pub addressed: AddressUses<'a>,
+    /// Locally writable value parameters.
     pub mutable_params: Vec<usize>,
     pub no_suspend: bool,
     pub suspend: bool,
@@ -77,6 +84,7 @@ pub enum Statement<'a> {
     Bind(bool, Token<'a>, Option<Annotation>, Expr<'a>),
     Destructure(Box<Expr<'a>>, Box<Expr<'a>>, Option<Vec<Stmt<'a>>>),
     Assign(Token<'a>, Expr<'a>),
+    DerefAssign(Box<Expr<'a>>, Option<Infix>, Expr<'a>),
     FieldAssign(Box<Expr<'a>>, Token<'a>, Option<Infix>, Expr<'a>),
     Defer(Expr<'a>),
     Start(Token<'a>, Expr<'a>),
@@ -107,7 +115,25 @@ pub struct Expr<'a> {
     height: usize,
 }
 
-impl Expr<'_> {
+impl<'a> Expr<'a> {
+    pub(super) fn receiver_path(&self) -> Option<(&'a str, ReceiverPath<'a>)> {
+        let mut expr = self;
+        let mut path = Vec::new();
+        loop {
+            match &expr.kind {
+                Expression::Name(name) => return Some((name, path)),
+                Expression::Field(base, field) => {
+                    path.push(Some(field.text));
+                    expr = base;
+                }
+                Expression::Method(base, n, _) if n.text == "[]" => {
+                    path.push(None);
+                    expr = base;
+                }
+                _ => return None,
+            }
+        }
+    }
     fn is_block_call(&self) -> bool {
         matches!(
             self.kind,
@@ -142,7 +168,11 @@ pub struct MethodBlock<'a> {
 }
 pub enum Expression<'a> {
     Select(Vec<SelectArm<'a>>),
-    MutArg(Token<'a>),
+    Address {
+        place: Box<Expr<'a>>,
+        writable: bool,
+    },
+    Deref(Box<Expr<'a>>),
     NamedArg(Token<'a>, Box<Expr<'a>>),
     Loop(Option<Token<'a>>, Vec<Stmt<'a>>),
     Literal(Value),
@@ -486,6 +516,7 @@ struct Parser<'a> {
     nodes: usize,
     nested: usize,
     uses_blocks: bool,
+    addressed: AddressUses<'a>,
     in_pattern: bool,
     types: Registry,
 }
@@ -586,6 +617,7 @@ fn parse_tokens<'a>(
         fields: Default::default(),
         equality: Default::default(),
         nested: 0,
+        addressed: Default::default(),
         uses_blocks: false,
         in_pattern: false,
         tokens,
@@ -635,9 +667,6 @@ fn parse_tokens<'a>(
             p.definition()?;
             continue;
         }
-        if out.len() >= MAX_FUNCTIONS {
-            return Err(limit(p.peek().span));
-        }
         if p.eat("opaque") {
             let n = p.name()?;
             p.expect(";")?;
@@ -668,15 +697,40 @@ fn parse_tokens<'a>(
         let mut default_key = vec![];
         let mut callback = None;
         let mut params = Vec::new();
-        let mutable_receiver = owner.is_some() && p.eat("mut");
         let mut mutable_params = vec![];
-        if mutable_receiver {
-            mutable_params.push(0);
+        // Interface signatures describe only caller-supplied arguments.
+        // Concrete methods have one extra input for their receiver.
+        let receiver_count = usize::from(matches!(owner, Some((_, false))));
+        if matches!(owner, Some((_, true))) && matches!(p.peek().text, "self" | "&" | "mut") {
+            return Err(diag(
+                "E235",
+                "omit the receiver in an interface; declare it on the implementation",
+                p.peek().span,
+            ));
         }
-        if let Some((ty, _)) = owner {
+        if let Some((ty, false)) = owner {
+            let by_ref = p.eat("&");
+            let writable = by_ref && p.eat("mut");
             let receiver = p.peek();
             p.expect("self")?;
-            params.push((receiver, Annotation { ty, exact: None }));
+            let annotation = if by_ref {
+                if imported {
+                    return Err(diag(
+                        "E268",
+                        "reference receivers require a concrete script method",
+                        receiver.span,
+                    ));
+                }
+                let name = lower::generic::canonical(
+                    if writable { "&mut" } else { "&" },
+                    &[p.types.name(ty)],
+                );
+                let ty = p.types.lookup(&name).ok_or_else(|| syntax(receiver.span))?;
+                Annotation { ty, exact: None }
+            } else {
+                Annotation { ty, exact: None }
+            };
+            params.push((receiver, annotation));
             if p.peek().text != ")" {
                 p.expect(",")?;
             }
@@ -686,10 +740,10 @@ fn parse_tokens<'a>(
                 let mutable = p.eat("mut");
                 let param = p.name()?;
                 if mutable {
-                    if owner.is_some() || imported || pure || marked || param.attribute.is_some() {
+                    if imported || matches!(owner, Some((_, true))) || param.attribute.is_some() {
                         return Err(diag(
                             "E268",
-                            "mut parameters require an ordinary script function",
+                            "mut requires a local parameter with a function body",
                             param.span,
                         ));
                     }
@@ -724,19 +778,17 @@ fn parse_tokens<'a>(
                 }
                 params.push((param, p.annotation()?));
                 if p.eat("=") {
-                    if mutable {
-                        return Err(diag(
-                            "E268",
-                            "mut parameters cannot have default values",
-                            param.span,
-                        ));
-                    }
                     let value = p.default_value()?;
                     let index = params.len() - 1;
                     if owner.is_some() {
                         let annotation = params[index].1;
                         let key = default_identity(&value, Some(annotation.ty))?;
-                        default_key.push((index, annotation.ty, annotation.exact, key));
+                        default_key.push((
+                            index - receiver_count,
+                            annotation.ty,
+                            annotation.exact,
+                            key,
+                        ));
                     }
                     defaults.insert(index, value);
                 }
@@ -766,16 +818,6 @@ fn parse_tokens<'a>(
             ));
         }
         let result = p.annotation()?;
-        if !mutable_params.is_empty()
-            && owner.is_none()
-            && (callback.is_some() || marker == Some(Attribute::Sendable))
-        {
-            return Err(diag(
-                "E268",
-                "mut parameters cannot be combined with callbacks or Sendable",
-                name.span,
-            ));
-        }
         if marker == Some(Attribute::Sendable) {
             if callback.is_some() {
                 return Err(diag("E266", "callbacks are not Sendable", name.span));
@@ -815,7 +857,7 @@ fn parse_tokens<'a>(
                 )
                 .map_err(|m| diag("E235", m, name.span))?;
             if imported {
-                if requirement || mutable_receiver || callback.is_some() {
+                if requirement || callback.is_some() {
                     return Err(diag(
                         "E235",
                         "imported methods require an immutable opaque receiver",
@@ -825,7 +867,7 @@ fn parse_tokens<'a>(
                 imported_receivers.push((ty, name.span));
             }
             if callback.is_some() {
-                if requirement || mutable_receiver {
+                if requirement || params[0].1.ty != ty {
                     return Err(diag(
                         "E228",
                         "non-escaping method callbacks require a concrete immutable receiver",
@@ -842,7 +884,7 @@ fn parse_tokens<'a>(
                         generics.method_defaults.push(
                             values
                                 .into_iter()
-                                .map(|(i, value)| (i - 1, (params[i].1, value)))
+                                .map(|(i, value)| (i - receiver_count, (params[i].1, value)))
                                 .collect(),
                         );
                         id
@@ -854,11 +896,7 @@ fn parse_tokens<'a>(
                     name,
                     &params,
                     result,
-                    (
-                        imported || marker == Some(Attribute::NoSuspend),
-                        mutable_receiver,
-                        default_id,
-                    ),
+                    (imported || marker == Some(Attribute::NoSuspend), default_id),
                 )?;
             }
             if requirement {
@@ -888,6 +926,7 @@ fn parse_tokens<'a>(
             ignored,
             case,
             imported,
+            addressed: std::mem::take(&mut p.addressed),
             mutable_params,
             no_suspend: marker == Some(Attribute::NoSuspend),
             suspend: marker == Some(Attribute::Suspend),
@@ -1472,14 +1511,36 @@ impl<'a> Parser<'a> {
             _ => {
                 let expr = self.expr(0, 0)?;
                 if let Some((op, count)) = self.assignment_at(self.pos) {
-                    let Expression::Field(base, name) = expr.kind else {
-                        return Err(syntax(expr.span));
-                    };
                     self.uses_blocks = true;
                     self.pos += count;
                     let rhs = self.expr(0, 0)?;
                     self.expect(";")?;
-                    return Ok(FieldAssign(base, name, op, rhs));
+                    // Indexed writes use the same place and single-evaluation
+                    // rules as an explicit reference to the element.
+                    if let Some((root, path)) = expr.receiver_path()
+                        && path.contains(&None)
+                    {
+                        self.node(depth)?;
+                        if expr.height >= DEPTH {
+                            return Err(limit(expr.span));
+                        }
+                        self.addressed.entry(root).or_default().insert(None);
+                        let pointer = Expr {
+                            inferred: Default::default(),
+                            span: expr.span,
+                            height: expr.height + 1,
+                            kind: Expression::Address {
+                                place: Box::new(expr),
+                                writable: true,
+                            },
+                        };
+                        return Ok(DerefAssign(Box::new(pointer), op, rhs));
+                    }
+                    return match expr.kind {
+                        Expression::Field(base, name) => Ok(FieldAssign(base, name, op, rhs)),
+                        Expression::Deref(base) => Ok(DerefAssign(base, op, rhs)),
+                        _ => Err(syntax(expr.span)),
+                    };
                 }
                 if tail && self.peek().text == "}" {
                     return Ok(Tail(expr));
@@ -1883,6 +1944,26 @@ impl<'a> Parser<'a> {
         let mut height = 1;
         use Expression::*;
         let kind = match t.text {
+            "&" => {
+                let writable = self.eat("mut");
+                let e = self.expression(PREFIX, depth + 1, blocks)?;
+                height += e.height;
+                if !matches!(e.kind, Literal(Value::Type(_))) {
+                    let (name, _) = e.receiver_path().ok_or_else(|| {
+                        diag(
+                            "E268",
+                            "expected a variable, field or array element",
+                            e.span,
+                        )
+                    })?;
+                    self.addressed.entry(name).or_default().insert(None);
+                    self.uses_blocks = true;
+                }
+                Address {
+                    place: Box::new(e),
+                    writable,
+                }
+            }
             "if" => {
                 self.nested += depth + 1;
                 let Statement::Tail(expr) = self.conditional(t, 0, true, true)? else {
@@ -2020,6 +2101,10 @@ impl<'a> Parser<'a> {
             "match" => self.match_expr(depth, &mut height)?,
             "true" | "false" => Literal(Value::Bool(t.text == "true")),
             s if s.as_bytes()[0].is_ascii_digit() => Number(number::Number::parse(t, false)?),
+            // A reference type alias has already been expanded to one canonical token.
+            s if s.starts_with('&') => Literal(Value::Type(
+                self.types.lookup(s).ok_or_else(|| syntax(t.span))?,
+            )),
             s if ident(s.as_bytes()[0]) && !keyword(s) => {
                 self.identifier_expr(t, depth, blocks, &mut height)?
             }
@@ -2059,29 +2144,14 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            let arg = if self.eat("mut") {
-                self.node(depth + 1)?;
-                // Earlier operands must keep their value even if this call writes them.
-                self.uses_blocks = true;
-                let t = self
-                    .name()
-                    .map_err(|e| diag("E268", "expected a mutable variable after mut", e.span))?;
-                if !matches!(self.peek().text, "," | ")") {
-                    return Err(diag(
-                        "E268",
-                        "expected a mutable variable after mut",
-                        t.span,
-                    ));
-                }
-                Expr {
-                    kind: Expression::MutArg(t),
-                    span: t.span,
-                    height: 1,
-                    inferred: Default::default(),
-                }
-            } else {
-                self.expr(0, depth + 1)?
-            };
+            if self.peek().text == "mut" {
+                return Err(diag(
+                    "E268",
+                    "pass a value directly or use &mut name for a writable reference",
+                    self.peek().span,
+                ));
+            }
+            let arg = self.expr(0, depth + 1)?;
             *height = (*height).max(1 + arg.height);
             if *height > DEPTH {
                 return Err(limit(arg.span));
@@ -2133,6 +2203,11 @@ impl<'a> Parser<'a> {
                     Expression::Invoke(Box::new(left), args)
                 } else if self.eat("?") {
                     Expression::Try(Box::new(left))
+                } else if self.peek().text == "."
+                    && self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "*")
+                {
+                    self.pos += 2;
+                    Expression::Deref(Box::new(left))
                 } else {
                     self.take()?;
                     let name = if self.peek().text == "bytes"
@@ -2148,6 +2223,12 @@ impl<'a> Parser<'a> {
                         self.name()?
                     };
                     if self.eat("(") {
+                        if let Some((binding, path)) = left.receiver_path() {
+                            self.addressed
+                                .entry(binding)
+                                .or_default()
+                                .insert(Some((name.text, path)));
+                        }
                         // A later operand may update the receiver of a method.
                         self.uses_blocks = true;
                         let args = self.arguments(depth, &mut height)?;
@@ -2236,8 +2317,10 @@ impl<'a> Parser<'a> {
                 break;
             };
             if prec < min
-                || (matches!(left.kind, Expression::Field(..))
-                    && self.assignment_at(self.pos).is_some())
+                || (matches!(
+                    left.kind,
+                    Expression::Field(..) | Expression::Deref(_) | Expression::Method(..)
+                ) && self.assignment_at(self.pos).is_some())
             {
                 break;
             }

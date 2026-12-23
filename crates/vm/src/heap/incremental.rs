@@ -427,7 +427,7 @@ impl<'a> Heap<'a> {
 }
 
 impl Heap<'_> {
-    // Ref<T> uses one traced value. Update both incoming edge counts even
+    // &T uses one traced value. Update both incoming edge counts even
     // when the new referent is older than its owner.
     pub(crate) fn write_cell(&mut self, cell: Value, value: Value) -> Result<(), Trap> {
         let Stored::Values(range) = self.stored(cell)? else {

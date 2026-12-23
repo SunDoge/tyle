@@ -1222,6 +1222,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyle-bindgen"
+version = "0.3.1"
+dependencies = [
+ "syn 2.0.119",
+ "tyle",
+]
+
+[[package]]
 name = "tyle-build"
 version = "0.3.1"
 dependencies = [
@@ -1242,6 +1250,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tyle-analysis",
+ "tyle-bindgen",
  "tyle-build",
  "tyle-compiler",
  "tyle-vm",

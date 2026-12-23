@@ -4,6 +4,50 @@
 use super::*;
 
 impl Heap<'_> {
+    fn ref_element(&self, types: &Registry, reference: Value) -> Result<Type, Trap> {
+        self.validate(types, reference)?;
+        match types.descriptor(reference.ty()).map(|d| &d.kind) {
+            Some(Kind::Ref(t) | Kind::MutRef(t)) => Ok(*t),
+            _ => Err(Trap::SignatureMismatch),
+        }
+    }
+
+    /// Read a Tyle Ref passed to a host callback. The caller supplies the
+    /// module registry and a budget for copying mutable vector buffers.
+    pub fn read_ref(
+        &mut self,
+        types: &Registry,
+        reference: Value,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        let element = self.ref_element(types, reference)?;
+        let value = self.read_reference(types, reference, fuel)?;
+        if value.ty() != element {
+            return Err(Trap::SignatureMismatch);
+        }
+        self.validate(types, value)?;
+        Ok(value)
+    }
+
+    /// Replace a Tyle Ref payload, preserving GC barriers and edit rollback.
+    pub fn write_ref(
+        &mut self,
+        types: &Registry,
+        reference: Value,
+        value: Value,
+        fuel: &mut u64,
+    ) -> Result<(), Trap> {
+        if !matches!(
+            types.descriptor(reference.ty()).map(|d| &d.kind),
+            Some(Kind::MutRef(_))
+        ) || self.ref_element(types, reference)? != value.ty()
+        {
+            return Err(Trap::SignatureMismatch);
+        }
+        self.validate(types, value)?;
+        self.write_reference(types, reference, value, fuel)
+    }
+
     fn cell_value(&self, cell: Value) -> Result<Value, Trap> {
         match self.values(cell)? {
             [v] => Ok(*v),
@@ -107,11 +151,22 @@ impl Heap<'_> {
 
     pub(crate) fn edit_array(
         &mut self,
+        types: &Registry,
         cell: Value,
         value: Value,
         op: &Native,
         fuel: &mut u64,
     ) -> Result<bool, Trap> {
+        if self.values(cell)?.len() > 1 {
+            let array = self.read_reference(types, cell, fuel)?;
+            let tmp = self.insert_values(cell.ty(), &[array])?;
+            let changed = self.edit_array(types, tmp, value, op, fuel)?;
+            if changed {
+                let next = self.read_cell(tmp, fuel)?;
+                self.write_reference(types, cell, next, fuel)?;
+            }
+            return Ok(changed);
+        }
         let array = self.cell_value(cell)?;
         let Value::Ref(owner) = cell else {
             return Err(Trap::InvalidHandle);
@@ -293,4 +348,154 @@ fn link(buckets: &mut [Value], i: usize, item: Value) {
     let head = bits(buckets[b]) as u32;
     buckets[i] = Value::I64(((u64::from(head) << 32) | u64::from(bits(buckets[i]) as u32)) as i64);
     buckets[b] = Value::I64(((bits(buckets[b]) & 0xffff_ffff_0000_0000) | (i as u64 + 1)) as i64);
+}
+// A projected reference traces its root and stores logical indices, never
+// offsets into a movable heap. A path with no indices only drops write access.
+const MAX_PATH: usize = 64;
+impl Heap<'_> {
+    pub(crate) fn project(
+        &mut self,
+        types: &Registry,
+        out: Type,
+        args: &[Value],
+        field: Option<usize>,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        let mut data = [Value::I64(-1); MAX_PATH + 2];
+        let src = self.values(args[0])?;
+        if src.is_empty() || src.len() > data.len() {
+            return Err(Trap::InvalidHandle);
+        }
+        let mut len = if src.len() == 1 {
+            data[0] = args[0];
+            2
+        } else {
+            data[..src.len()].copy_from_slice(src);
+            src.len()
+        };
+        if let Some(index) = field
+            .map(|i| Value::I64(i as i64))
+            .or_else(|| args.get(1).copied())
+        {
+            *data.get_mut(len).ok_or(Trap::StackLimit)? = index;
+            len += 1;
+            self.resolve_path(types, &data[..len], None, fuel)?;
+        }
+        self.insert_values(out, &data[..len])
+    }
+
+    // Writes rebuild immutable parents bottom up and publish once through
+    // the original cell's transaction log and GC barrier.
+    fn resolve_path(
+        &mut self,
+        types: &Registry,
+        path: &[Value],
+        write: Option<Value>,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        let root = path[0];
+        let mut value = self.read_cell(root, fuel)?;
+        let mut parents = [(Value::Bool(false), 0usize, false); MAX_PATH];
+        for (slot, &index) in parents.iter_mut().zip(&path[2..]) {
+            debit(fuel, 1)?;
+            let Value::I64(i) = index else {
+                return Err(Trap::InvalidHandle);
+            };
+            let i = usize::try_from(i).map_err(|_| Trap::Bounds)?;
+            if types.inline(value.ty()) {
+                let (off, ty) = types.field(value.ty(), 0, i).ok_or(Trap::Bounds)?;
+                *slot = (value, off, types.inline(ty));
+                if types.inline(ty) {
+                    let n = types.width(ty);
+                    debit(fuel, n)?;
+                    let Stored::Values(r) = self.stored(value)? else {
+                        return Err(Trap::InvalidHandle);
+                    };
+                    if off + n > r.len() {
+                        return Err(Trap::Bounds);
+                    }
+                    let copy = self.copy_prefix(r.start + off..r.start + off + n, n)?;
+                    value = self.publish(ty, Stored::Values(copy));
+                } else {
+                    value = *self.values(value)?.get(off).ok_or(Trap::Bounds)?;
+                }
+            } else {
+                *slot = (value, i, false);
+                value = *self.values(value)?.get(i).ok_or(Trap::Bounds)?;
+            }
+        }
+        if let Some(mut updated) = write {
+            if updated.ty() != value.ty() {
+                return Err(Trap::SignatureMismatch);
+            }
+            for &(parent, off, inline) in parents[..path.len() - 2].iter().rev() {
+                let Stored::Values(r) = self.stored(parent)? else {
+                    return Err(Trap::InvalidHandle);
+                };
+                debit(fuel, r.len())?;
+                let copy = self.copy_prefix(r.clone(), r.len())?;
+                let dest = copy.start + off;
+                if inline {
+                    let Stored::Values(src) = self.stored(updated)? else {
+                        return Err(Trap::InvalidHandle);
+                    };
+                    if src.len() != types.width(updated.ty()) || dest + src.len() > copy.end {
+                        return Err(Trap::InvalidHandle);
+                    }
+                    let range = src.clone();
+                    self.values.copy_within(range, dest);
+                } else {
+                    self.values[dest] = updated;
+                }
+                updated = self.publish(parent.ty(), Stored::Values(copy));
+            }
+            self.write_cell(root, updated)?;
+        }
+        Ok(value)
+    }
+    pub(crate) fn path_value(
+        &mut self,
+        types: &Registry,
+        bits: u64,
+        write: Option<Value>,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        let mut path = [Value::Bool(false); MAX_PATH + 2];
+        let src = self.frame_values(bits)?;
+        let len = src.len();
+        if !(2..=path.len()).contains(&len) {
+            return Err(Trap::InvalidHandle);
+        }
+        path[..len].copy_from_slice(src);
+        self.resolve_path(types, &path[..len], write, fuel)
+    }
+    pub(crate) fn read_reference(
+        &mut self,
+        types: &Registry,
+        cell: Value,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        if let Value::Ref(h) = cell
+            && self.values(cell)?.len() > 1
+        {
+            return self.path_value(types, h.bits(), None, fuel);
+        }
+        self.read_cell(cell, fuel)
+    }
+    pub(crate) fn write_reference(
+        &mut self,
+        types: &Registry,
+        cell: Value,
+        value: Value,
+        fuel: &mut u64,
+    ) -> Result<(), Trap> {
+        if let Value::Ref(h) = cell
+            && self.values(cell)?.len() > 1
+        {
+            return self
+                .path_value(types, h.bits(), Some(value), fuel)
+                .map(|_| ());
+        }
+        self.write_cell(cell, value)
+    }
 }

@@ -314,7 +314,7 @@ fn omitted_result_is_exactly_void() {
     );
     compile(
         b"
-        interface View { fn draw(self); }
+        interface View { fn draw(); }
         #[implements(View)] struct Boxed {}
         impl Boxed { fn draw(self) -> void { return; } }
         import fn notify();

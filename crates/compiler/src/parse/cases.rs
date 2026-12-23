@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::BTreeSet;
 
+// Bound expansion of a single parameterized test independently of its module.
+const MAX_CASES_PER_TEST: usize = 512;
+
 pub(super) struct Case<'a> {
     label: Option<&'a str>,
     span: Span,
@@ -61,7 +64,7 @@ pub(super) fn prefix<'a>(src: &[Token<'a>], i: &mut usize) -> Result<(Attribute,
                 if get(end + 1) != Some("]") {
                     return Err(invalid(hash.span));
                 }
-                if cases.len() >= MAX_FUNCTIONS {
+                if cases.len() >= MAX_CASES_PER_TEST {
                     return Err(limit(hash.span));
                 }
                 let mut call = src[*i..=end].to_vec();

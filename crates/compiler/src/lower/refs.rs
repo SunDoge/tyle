@@ -3,10 +3,81 @@
 use super::*;
 
 impl<'a> Builder<'a> {
+    // Resolve only the type. In particular, never evaluate an index while
+    // deciding whether the method needs an implicit address.
+    pub(super) fn receiver_type(&self, mut t: Type, path: &[Option<&str>]) -> Option<Type> {
+        for step in path.iter().rev() {
+            while let Some(Kind::Ref(inner) | Kind::MutRef(inner)) =
+                self.types.descriptor(t).map(|d| &d.kind)
+            {
+                t = *inner;
+            }
+            t = match (step, &self.types.descriptor(t)?.kind) {
+                (Some(name), Kind::Struct(v)) => v.fields.iter().find(|f| f.0 == *name)?.1,
+                (None, Kind::Array(e)) => *e,
+                (None, _) => self.types.fixed_array(t)?.0,
+                _ => return None,
+            };
+        }
+        Some(t)
+    }
+    // Allocate once at the declaration, including on each loop iteration.
+    // Conditional address-taking must never split the storage of a binding.
+    pub(super) fn promote(&mut self, name: Token, reg: Reg, mutable: bool) -> Result<()> {
+        let Some(uses) = self.addressed.and_then(|names| names.get(name.text)) else {
+            return Ok(());
+        };
+        *self.work = self
+            .work
+            .checked_sub(uses.len())
+            .ok_or_else(|| limit(name.span))?;
+        if name.text == "self"
+            || (!mutable && !uses.contains(&None))
+            || !uses.iter().any(|m| match m {
+                None => true,
+                Some((method, path)) => self
+                    .receiver_type(self.regs[reg], path)
+                    .is_some_and(|ty| self.generics.interfaces.takes_ref(ty, method)),
+            })
+        {
+            return Ok(());
+        }
+        if self.known[reg].is_some() {
+            return Err(diag(
+                "E268",
+                "cannot take the address of an exact type value",
+                name.span,
+            ));
+        }
+        let ty = self.specialization(
+            if mutable { "&mut" } else { "&" },
+            &[self.regs[reg]],
+            name.span,
+        )?;
+        let handle = self.native(Native::RefNew(ty), vec![reg], name.span)?;
+        self.addresses.insert(reg, handle);
+        Ok(())
+    }
+    pub(super) fn load_local(&mut self, reg: Reg, s: Span) -> Result<Reg> {
+        if let Some(&handle) = self.addresses.get(&reg) {
+            self.native(Native::RefGet, vec![handle], s)
+        } else {
+            Ok(reg)
+        }
+    }
+    pub(super) fn store_local(&mut self, reg: Reg, value: Reg, s: Span) -> Result<()> {
+        if let Some(&handle) = self.addresses.get(&reg) {
+            self.native(Native::RefSet, vec![handle, value], s)?;
+        } else {
+            self.emit(Op::Move(reg, value), s);
+        }
+        Ok(())
+    }
+
     pub(super) fn is_ref(&self, r: Reg) -> bool {
         matches!(
             self.types.descriptor(self.regs[r]).map(|d| &d.kind),
-            Some(Kind::Ref(_))
+            Some(Kind::Ref(_) | Kind::MutRef(_))
         )
     }
 
@@ -58,14 +129,26 @@ impl<'a> Builder<'a> {
         }
         // Evaluate the receiver once and retain only the path inside the
         // innermost reference. Crossing another Ref changes the write target.
-        let mut source = self.infer(base)?;
+        let local = match base.kind {
+            Expression::Name(n) => self.lookup(n).filter(|b| b.mutable).map(|b| b.reg),
+            _ => None,
+        };
+        let mut source = if let Expression::Deref(pointer) = &base.kind {
+            let r = self.infer(pointer)?;
+            if !self.is_ref(r) {
+                return Err(mismatch(base.span));
+            }
+            r
+        } else {
+            self.infer(base)?
+        };
         let mut owner = None;
         let mut path = Vec::new();
         while let Some(field) = names.pop() {
             // A direct store only needs the payload after the RHS runs.
             if names.is_empty()
                 && op.is_none()
-                && let Some(Kind::Ref(inner)) =
+                && let Some(Kind::Ref(inner) | Kind::MutRef(inner)) =
                     self.types.descriptor(self.regs[source]).map(|d| &d.kind)
                 && matches!(
                     self.types.descriptor(*inner).map(|d| &d.kind),
@@ -90,13 +173,13 @@ impl<'a> Builder<'a> {
                 source = self.read_field(value, index, ty, field.span)?;
             }
         }
-        let owner = owner.ok_or_else(|| {
-            diag(
+        if owner.is_none() && local.is_none() {
+            return Err(diag(
                 "E269",
-                "field assignment requires a Ref receiver",
+                "field assignment requires a mutable binding or &mut receiver",
                 name.span,
-            )
-        })?;
+            ));
+        }
         let (index, ty) = path.pop().unwrap();
         let mut updated = if let Some(op) = op {
             let before = self.read_field(source, index, ty, name.span)?;
@@ -107,7 +190,10 @@ impl<'a> Builder<'a> {
         };
         // RHS may have changed siblings through an alias. Rebuild from the
         // latest payload, keeping the original receiver and compound operand.
-        let mut current = self.native(Native::RefGet, vec![owner], s)?;
+        let mut current = match owner {
+            Some(handle) => self.native(Native::RefGet, vec![handle], s)?,
+            None => self.load_local(local.unwrap(), s)?,
+        };
         let mut parents = Vec::new();
         for (i, t) in path {
             parents.push((current, i));
@@ -130,7 +216,97 @@ impl<'a> Builder<'a> {
             updated = self.reg(t, s)?;
             self.emit(Op::Pack(updated, 0, fields.into()), s);
         }
-        self.native(Native::RefSet, vec![owner, updated], s)?;
+        if let Some(handle) = owner {
+            self.native(Native::RefSet, vec![handle, updated], s)?;
+        } else {
+            self.store_local(local.unwrap(), updated, s)?;
+        }
         Ok(())
+    }
+}
+
+impl<'a> Builder<'a> {
+    pub(super) fn fixed_index(index: &Expr, n: usize) -> Result<Option<usize>> {
+        if let Expression::Number(num) = index.kind
+            && let Value::I64(i) = num.value(None, index.span)?
+        {
+            return usize::try_from(i)
+                .ok()
+                .filter(|&k| k < n)
+                .map(Some)
+                .ok_or_else(|| diag("E262", "fixed array index out of bounds", index.span));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn address(&mut self, place: &Expr<'a>) -> Result<Reg> {
+        use Expression::*;
+        let s = place.span;
+        let base = match &place.kind {
+            Name(name) => {
+                let b = self.lookup(name).ok_or_else(|| unknown(name, s))?;
+                self.record_local(s, b.declaration, b.reg);
+                if b.constant.is_some() || b.handle.is_some() {
+                    return Err(diag("E268", "binding has no address", s));
+                }
+                if let Some(&r) = self.addresses.get(&b.reg) {
+                    return Ok(r);
+                }
+                if b.mutable {
+                    return Err(diag("E268", "binding has no shared storage", s));
+                }
+                let t = self.specialization("&", &[self.regs[b.reg]], s)?;
+                return self.native(Native::RefNew(t), vec![b.reg], s);
+            }
+            Field(base, _) | Method(base, _, _) => base,
+            _ => return Err(mismatch(s)),
+        };
+        // An existing reference already anchors the path. Avoid allocating
+        // a temporary reference to the handle for p[i] and p.field.
+        let mut handle = if let Name(name) = base.kind
+            && self.lookup(name).is_some_and(|b| self.is_ref(b.reg))
+        {
+            self.infer(base)?
+        } else {
+            self.address(base)?
+        };
+        loop {
+            let (kind, t) = match self.types.descriptor(self.regs[handle]).map(|d| &d.kind) {
+                Some(Kind::Ref(t)) => ("&", *t),
+                Some(Kind::MutRef(t)) => ("&mut", *t),
+                _ => return Err(mismatch(s)),
+            };
+            if matches!(
+                self.types.descriptor(t).map(|d| &d.kind),
+                Some(Kind::Ref(_) | Kind::MutRef(_))
+            ) {
+                handle = self.native(Native::RefGet, vec![handle], s)?;
+                continue;
+            }
+            let mut args = vec![handle];
+            let (field, element) = match &place.kind {
+                Field(_, n) => {
+                    let (i, ty) = self.struct_field(t, *n)?;
+                    (Some(i), ty)
+                }
+                Method(_, n, indices) if n.text == "[]" => {
+                    let ty = match self.types.descriptor(t).map(|d| &d.kind) {
+                        Some(Kind::Array(e)) => *e,
+                        _ => {
+                            let (element, len) = self.types.fixed_array(t).ok_or_else(|| {
+                                diag("E268", "only Vec and Array elements have addresses", s)
+                            })?;
+                            Self::fixed_index(&indices[0], len)?;
+                            element
+                        }
+                    };
+                    args.push(self.check(&indices[0], Type::I64)?);
+                    (None, ty)
+                }
+                _ => return Err(mismatch(s)),
+            };
+            let dest = self.specialization(kind, &[element], s)?;
+            return self.native(Native::RefProject(dest, field), args, s);
+        }
     }
 }

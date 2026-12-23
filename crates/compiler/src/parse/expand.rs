@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Tokens<'a> = Vec<Token<'a>>;
 type Names<'a> = BTreeMap<&'a str, &'a str>;
 type Aliases<'a> = BTreeMap<&'a str, Token<'a>>;
-const PRELUDE: &str = "enum Option<T>{Some(T),None} enum Result<T,E>{Ok(T),Err(E)} interface Iterator<T>{fn next(mut self)->Option<T>;}";
+const PRELUDE: &str = "enum Option<T>{Some(T),None} enum Result<T,E>{Ok(T),Err(E)} interface Iterator<T>{fn next()->Option<T>;}";
 fn bad(s: Span) -> Diagnostic {
     diag("E220", "invalid generic, alias or module declaration", s)
 }
@@ -238,12 +238,12 @@ fn group_with<'a>(
                     ")" => parens = parens.saturating_sub(1),
                     _ => {}
                 }
-                // Only mark parentheses in type positions. A colon in a
+                // Mark reference prefixes and tuples in type positions. A colon in a
                 // named argument or a record literal can introduce a value.
                 let signature = braces == 0
                     || matches!(first.text, "struct" | "enum" | "interface")
                     || first.text == "impl" && braces == 1;
-                if item[j].text == "("
+                if matches!(item[j].text, "(" | "&")
                     && (prev == "->"
                         || prev == ":"
                             && (signature
@@ -252,13 +252,14 @@ fn group_with<'a>(
                         || prev == "=" && first.text == "type"
                         || first.text == "enum" && parens > 0 && matches!(prev, "(" | ","))
                 {
-                    item[j].attribute = Some(Attribute::TupleType);
+                    item[j].attribute = Some(Attribute::TypePosition);
                 }
                 item[j].protected = (j >= 2 && item[j - 2].attribute == Some(Attribute::NoEscape))
                     || first.text == "struct"
                         && (prev == "[" || item.get(j + 1).is_some_and(|n| n.text == "="))
                     || j > 1 && prev == "const"
-                    || matches!(prev, "." | "::" | "let" | "mut" | "for")
+                    || matches!(prev, "." | "::" | "let" | "for")
+                    || prev == "mut" && (j < 2 || item[j - 2].text != "&")
                     || matches!(first.text, "impl" | "interface") && prev == "fn"
                     || !(first.text == "const" && j == 1)
                         && item.get(j + 1).is_some_and(|n| n.text == ":")
@@ -381,12 +382,39 @@ struct Expand<'a> {
     budget: usize,
 }
 impl<'a> Expand<'a> {
+    fn reference(&mut self, kind: &str, inner: &'a str, span: Span) -> Result<&'a str> {
+        let key = lower::generic::canonical(kind, &[inner]);
+        if key.len() > 256 {
+            return Err(limit(span));
+        }
+        let name: &str = self.arena.alloc_str(&key);
+        if self.seen.insert(name) {
+            if self.seen.len() > 512 {
+                return Err(limit(span));
+            }
+            self.containers.push((name, vec![inner]));
+        }
+        Ok(name)
+    }
     fn specialize(&mut self, g: &[Token<'a>], i: &mut usize, depth: usize) -> Result<Token<'a>> {
         let mut t = *g.get(*i).ok_or_else(|| bad(g[0].span))?;
         if depth > 32 {
             return Err(limit(t.span));
         }
         *i += 1;
+        if t.text == "&" && (depth > 0 || t.attribute == Some(Attribute::TypePosition)) {
+            let kind = if g.get(*i).is_some_and(|x| x.text == "mut") {
+                *i += 1;
+                "&mut"
+            } else {
+                "&"
+            };
+            let inner = self.specialize(g, i, depth + 1)?;
+            t.span.end = inner.span.end;
+            t.text = self.reference(kind, inner.text, t.span)?;
+            t.attribute = None;
+            return Ok(t);
+        }
         if t.protected {
             return Ok(t);
         }
@@ -399,7 +427,7 @@ impl<'a> Expand<'a> {
             .templates
             .get(t.text)
             .is_some_and(|(_, item)| item[0].text == "fn");
-        let tuple = t.text == "(" && (depth > 0 || t.attribute == Some(Attribute::TupleType));
+        let tuple = t.text == "(" && (depth > 0 || t.attribute == Some(Attribute::TypePosition));
         let callable = t.text == "fn" && g.get(*i).is_some_and(|x| x.text == "(");
         if explicit {
             if !function {
@@ -410,7 +438,7 @@ impl<'a> Expand<'a> {
             && !tuple
             && (function
                 || g.get(*i).is_none_or(|v| v.text != "<")
-                || (!matches!(t.text, "Map" | "Array" | "Vec" | "Ref" | "Type" | "Tuple")
+                || (!matches!(t.text, "Map" | "Array" | "Vec" | "Type" | "Tuple")
                     && !self.templates.contains_key(t.text)))
         {
             return Ok(t);
@@ -433,7 +461,13 @@ impl<'a> Expand<'a> {
                     break;
                 }
                 let a = self.specialize(g, i, depth + 1)?;
-                if !a.text.as_bytes().first().is_some_and(|b| ident(*b)) || args.len() >= 16 {
+                if !a
+                    .text
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| ident(*b) || *b == b'&')
+                    || args.len() >= 16
+                {
                     return Err(bad(t.span));
                 }
                 self.arguments.insert(a.text, a.span);
@@ -477,7 +511,7 @@ impl<'a> Expand<'a> {
             "Tuple" if args.len() >= 2 => self.containers.push((t.text, args)),
             "fn" => self.containers.push((t.text, args)),
             "Map" | "Array" if args.len() == 2 => self.containers.push((t.text, args)),
-            "Vec" | "Ref" if args.len() == 1 => self.containers.push((t.text, args)),
+            "Vec" if args.len() == 1 => self.containers.push((t.text, args)),
             "Type" if args.len() == 1 => {}
             _ => {
                 let (params, body) = self.templates.get(name).ok_or_else(|| bad(t.span))?;
@@ -616,7 +650,7 @@ pub(super) fn expand_prepared<'a>(
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
         g.iter().any(|t| {
-            matches!(t.text, "void" | "loop" | "Ref" | "ensure")
+            matches!(t.text, "void" | "loop" | "Ref" | "&" | "ensure")
                 || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
         }) || g
             .windows(2)
@@ -804,7 +838,10 @@ pub(super) fn expand_prepared<'a>(
             let g = pending.remove(name).unwrap();
             let mut i = 3;
             let target = state.specialize(&g, &mut i, 0)?;
-            if target.text.len() > 256 || !ident(target.text.as_bytes()[0]) || i + 1 != g.len() {
+            if target.text.len() > 256
+                || (!ident(target.text.as_bytes()[0]) && !target.text.starts_with('&'))
+                || i + 1 != g.len()
+            {
                 return Err(bad(g[1].span));
             }
             state.arguments.insert(target.text, target.span);
@@ -873,9 +910,6 @@ pub(super) fn expand_prepared<'a>(
         }
         types = registry;
         functions.extend(more);
-        if functions.len() > MAX_FUNCTIONS {
-            return Err(limit(eof.span));
-        }
         functions.sort_by_key(|d| d.callback.is_some());
         if let Some(map) = &mut generics.locals {
             *map.get_mut() = Default::default();
@@ -896,11 +930,15 @@ pub(super) fn expand_prepared<'a>(
         if round == 32 {
             return Err(limit(span));
         }
+        if matches!(request.name.as_str(), "&" | "&mut") {
+            state.reference(&request.name, arena.alloc_str(&request.args[0]), span)?;
+            continue;
+        }
         let tok = |text| Token::new(text, span);
         let mut call = vec![tok(arena.alloc_str(&request.name))];
         if !matches!(
             request.name.as_str(),
-            "Result" | "fn" | "Vec" | "Ref" | "Array" | "Option" | "Tuple"
+            "Result" | "fn" | "Vec" | "Array" | "Option" | "Tuple"
         ) {
             call.push(tok("::"));
         }
@@ -966,6 +1004,9 @@ fn signature(
                 _ => {}
             }
             name.push_str(aliases.get(t.text).map_or(t.text, |alias| alias.text));
+            if t.text == "mut" {
+                name.push(' ');
+            }
             if name.len() > 256 {
                 return Err(limit(t.span));
             }
@@ -981,13 +1022,9 @@ fn signature(
     }
     let mut inputs = vec![];
     let mut labels = vec![];
-    let mut mutable_params = vec![];
     if !eat(&mut i, ")") {
         loop {
-            let mutable = eat(&mut i, "mut");
-            if mutable {
-                mutable_params.push(labels.len());
-            }
+            eat(&mut i, "mut");
             labels.push(item.get(i).ok_or_else(error)?.text.to_owned());
             i += 1;
             if !eat(&mut i, ":") {
@@ -997,13 +1034,6 @@ fn signature(
             // Defaults don't participate in inference. Parse them on the
             // specialized declaration, once the parameter types are known.
             if eat(&mut i, "=") {
-                if mutable {
-                    return Err(diag(
-                        "E268",
-                        "mut parameters cannot have default values",
-                        item[i - 1].span,
-                    ));
-                }
                 while !matches!(item.get(i).ok_or_else(error)?.text, "," | ")") {
                     if item[i].text == "{" {
                         i = end(item, i, "{", "}")?;
@@ -1027,7 +1057,6 @@ fn signature(
         vars: vars.iter().map(|s| s.to_string()).collect(),
         inputs,
         labels,
-        mutable_params,
         result,
     })
 }
@@ -1073,6 +1102,30 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
             defs.push(v)
         } else {
             functions.push(v)
+        }
+    }
+    // Declare receiver types before parsing methods and laying out interfaces.
+    let interfaces = defs.iter().any(|g| g[0].text == "interface")
+        && functions
+            .iter()
+            .flatten()
+            .any(|t| matches!(t.text, "&" | "Ref") || t.text.starts_with('&'));
+    for g in &functions {
+        if let [head, owner, ..] = g.as_slice()
+            && head.text == "impl"
+        {
+            if interfaces
+                || g.windows(2)
+                    .any(|w| w[0].text == "&" && w[1].text == "self")
+            {
+                state.reference("&", owner.text, owner.span)?;
+            }
+            if interfaces
+                || g.windows(3)
+                    .any(|w| w[0].text == "&" && w[1].text == "mut" && w[2].text == "self")
+            {
+                state.reference("&mut", owner.text, owner.span)?;
+            }
         }
     }
     let mut containers = std::mem::take(&mut state.containers);
@@ -1125,7 +1178,9 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
                 shape: Shape::Tuple,
                 fields,
             })
-        } else if name.starts_with("Ref<") {
+        } else if name.starts_with("&mut ") {
+            Kind::MutRef(resolve(args[0])?)
+        } else if name.starts_with('&') {
             Kind::Ref(resolve(args[0])?)
         } else if args.len() == 1 {
             Kind::Array(resolve(args[0])?)

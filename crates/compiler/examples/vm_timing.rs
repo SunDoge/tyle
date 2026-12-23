@@ -12,12 +12,12 @@ fn main() {
         ),
         (
             "cell",
-            "fn main()->i64{let c=Ref<i64>(3);let mut a=0;for i in 0..100000{a=a+c.get();}a}",
+            "fn main()->i64{let c=Ref(3);let mut a=0;for i in 0..100000{a=a+c.get();}a}",
             300000,
         ),
         (
             "fields",
-            "struct P{x:i64,y:i64} fn main()->i64{let c=Ref<P>(P{x:3,y:4});let mut a=0;for i in 0..100000{let p=c.get();a=a+p.x+p.y;}a}",
+            "struct P{x:i64,y:i64} fn main()->i64{let c=Ref(P{x:3,y:4});let mut a=0;for i in 0..100000{let p=c.get();a=a+p.x+p.y;}a}",
             700000,
         ),
         (

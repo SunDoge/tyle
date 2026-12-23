@@ -276,12 +276,12 @@ fn update_evaluates_in_source_order_and_preserves_the_original() {
     let m = compile(
         br#"
         struct Point { x:i64, y:i64, z:i64 }
-        fn tick(c:Ref<i64>)->i64 { c.set(c.get()+1); c.get() }
-        fn base(c:Ref<i64>,p:Point)->Point { Point { z:tick(c), ..p } }
+        fn tick(c:&mut i64)->i64 { c.set(c.get()+1); c.get() }
+        fn base(c:&mut i64,p:Point)->Point { Point { z:tick(c), ..p } }
         fn main(n:i64)->i64 {
             let x=n;
             let p=Point { x, y:0, z:0 };
-            let c=Ref<i64>(0);
+            let c=Ref(0);
             let q=Point { y:tick(c), x:tick(c), ..base(c,p), };
             let _=Point {x,y:0,z:0,..base(c,p)};
             c.get()*10000+p.x*1000+q.x*100+q.y*10+q.z

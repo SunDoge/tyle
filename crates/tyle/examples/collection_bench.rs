@@ -9,7 +9,7 @@ fn main() {
     let m = Module::compile(
         r#"
         fn run(n:i64,stride:i64)->i64{
-            let xs=Ref<Vec<i64>>(Vec<i64>());
+            let xs=Ref(Vec<i64>());
             for i in 0..n {
                 let item=i*stride;
                 let _=xs.insert_unique(item-item/n*n);
