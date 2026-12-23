@@ -15,11 +15,29 @@ pub trait Loader {
     fn resolve(&mut self, from: &str, specifier: &str) -> std::result::Result<String, String>;
     fn load(&mut self, id: &str) -> std::result::Result<Sources, String>;
 }
+/// A statically discovered, independently callable zero-argument test entry.
+#[derive(Debug, Clone)]
+pub struct TestCase {
+    pub id: String,
+    pub function: String,
+    pub case: Option<String>,
+    pub ignored: bool,
+    pub span: Span,
+    pub arguments: Vec<TestArgument>,
+}
+#[derive(Debug, Clone)]
+pub struct TestArgument {
+    pub name: Option<String>,
+    /// Source spelling, never evaluated during discovery.
+    pub source: String,
+}
+
 #[derive(Default)]
 pub struct Project {
     target: Target,
     files: Vec<File>,
     tests: Vec<(String, Span)>,
+    cases: Vec<TestCase>,
     end: usize,
     syntax_cache: Option<syntax::Cache>,
     index: Option<ProjectIndex>,
@@ -29,6 +47,7 @@ pub struct Project {
 #[derive(Default)]
 pub struct ProjectIndex {
     locals: Locals,
+    unused_imports: BTreeMap<usize, (Span, String)>,
     receivers: BTreeMap<Type, Vec<(String, Span, bool)>>,
     names: BTreeMap<Type, String>,
     exports: BTreeMap<String, Vec<(String, Span)>>,
@@ -41,6 +60,24 @@ pub struct ProjectIndex {
 }
 
 impl ProjectIndex {
+    /// Named let bindings with no resolved references in any checked specialization.
+    pub fn unused_bindings(&self) -> impl Iterator<Item = (Span, &str)> {
+        self.locals
+            .bindings
+            .iter()
+            .filter(|(key, _)| !self.locals.used.contains(key))
+            .map(|(_, (span, name))| (*span, name.as_str()))
+    }
+    pub fn unused_imports(&self) -> impl Iterator<Item = (Span, &str)> {
+        self.unused_imports
+            .values()
+            .map(|(span, name)| (*span, name.as_str()))
+    }
+    /// First unreachable statement of each dead suffix, before IR truncation.
+    pub fn unreachable_statements(&self) -> impl Iterator<Item = Span> + '_ {
+        self.locals.unreachable.values().copied()
+    }
+
     pub fn exports(&self, file: &str, alias: &str) -> &[(String, Span)] {
         self.aliases
             .get(file)
@@ -257,6 +294,18 @@ impl Project {
         self.index = Some(ProjectIndex::default());
     }
 
+    /// Move the latest analysis (including source locations and the index)
+    /// out of this project, retaining its target and syntax cache for reuse.
+    pub fn take_analysis(&mut self) -> Self {
+        let mut result = std::mem::take(self);
+        self.target = result.target;
+        self.syntax_cache = result.syntax_cache.take();
+        if result.index.is_some() {
+            self.enable_index();
+        }
+        result
+    }
+
     pub fn index(&self) -> Option<&ProjectIndex> {
         self.index.as_ref()
     }
@@ -285,6 +334,7 @@ impl Project {
     fn reset(&mut self) {
         self.files.clear();
         self.tests.clear();
+        self.cases.clear();
         self.end = 0;
         if let Some(index) = &mut self.index {
             *index = ProjectIndex::default();
@@ -325,7 +375,7 @@ impl Project {
             None if self.files.is_empty() => 0,
             None => return None,
         };
-        let (span, ty) = (*index.locals.get(&base.checked_add(byte)?)?)?;
+        let (span, ty) = (*index.locals.positions.get(&base.checked_add(byte)?)?)?;
         let local = Span {
             start: span.start.checked_sub(base)?,
             end: span.end.checked_sub(base)?,
@@ -346,7 +396,7 @@ impl Project {
             None => return None,
         };
         let offset = byte.checked_add(file.map_or(0, |f| f.start))?;
-        let (_, ty) = (*index.locals.get(&offset)?)?;
+        let (_, ty) = (*index.locals.positions.get(&offset)?)?;
         Some(
             index
                 .receivers
@@ -363,6 +413,12 @@ impl Project {
                 .collect(),
         )
     }
+    /// Include ignored cases and their metadata. The id is also the VM entry name.
+    pub fn test_cases(&self) -> &[TestCase] {
+        &self.cases
+    }
+
+    /// Runnable cases, excluding ignored tests.
     pub fn tests(&self) -> &[(String, Span)] {
         &self.tests
     }
@@ -381,7 +437,7 @@ impl Project {
             None,
             self.index.is_some(),
         )?;
-        self.finish(checked, require_main, None)
+        self.finish(checked, require_main, None, bytes)
     }
     pub fn compile(
         &mut self,
@@ -419,7 +475,7 @@ impl Project {
     ) -> Result<VerifiedModule> {
         let arena = Bump::new();
         let checked = self.check_project(entry, loader, prelude, &arena)?;
-        self.finish(checked, require_main, Some(entry))
+        self.finish(checked, require_main, Some(entry), &[])
     }
 
     fn check_project<'a>(
@@ -453,9 +509,10 @@ impl Project {
         checked: Checked,
         require_main: bool,
         entry: Option<&str>,
+        source: &[u8],
     ) -> Result<VerifiedModule> {
         if let (Some(index), Some(locals)) = (&mut self.index, checked.locals.as_ref()) {
-            for &(_, ty) in locals.values().flatten() {
+            for &(_, ty) in locals.positions.values().flatten() {
                 index.receivers.entry(ty).or_insert_with(|| {
                     checked
                         .types
@@ -473,7 +530,7 @@ impl Project {
         if let Some(index) = &mut self.index {
             index.locals = checked.locals.take().unwrap_or_default();
         }
-        let tests = checked
+        let cases: Vec<_> = checked
             .functions
             .iter()
             .filter(|f| {
@@ -483,11 +540,68 @@ impl Project {
                             .is_some_and(|file| file.package == root)
                     })
             })
-            .map(|f| (f.name.text.to_owned(), f.name.span))
-            .collect();
+            .map(|f| self.describe_test(f, source))
+            .collect::<Result<_>>()?;
         let (module, _) = crate::finish(checked, require_main)?;
-        self.tests = tests;
+        self.tests = cases
+            .iter()
+            .filter(|c| !c.ignored)
+            .map(|c| (c.id.clone(), c.span))
+            .collect();
+        self.cases = cases;
         Ok(module)
+    }
+    fn describe_test(&self, f: &Decl, source: &[u8]) -> Result<TestCase> {
+        let id = f.name.text;
+        let mut result = TestCase {
+            id: id.into(),
+            function: id.into(),
+            case: None,
+            ignored: f.ignored,
+            span: f.name.span,
+            arguments: vec![],
+        };
+        if f.case {
+            let [
+                Stmt {
+                    kind:
+                        Statement::Return(Expr {
+                            kind: Expression::Call(target, args),
+                            ..
+                        }),
+                    ..
+                },
+            ] = f.body.as_slice()
+            else {
+                return Err(syntax(f.name.span));
+            };
+            result.function = (*target).into();
+            let suffix = id.strip_prefix(target).ok_or_else(|| syntax(f.name.span))?;
+            result.case = Some(
+                suffix
+                    .trim_start_matches("::")
+                    .trim_matches(['[', ']'])
+                    .into(),
+            );
+            for arg in args {
+                let (name, expr) = match &arg.kind {
+                    Expression::NamedArg(name, value) => {
+                        (Some(name.text.to_owned()), value.as_ref())
+                    }
+                    _ => (None, arg),
+                };
+                let (_, bytes, span) = self.locate(expr.span).unwrap_or(("", source, expr.span));
+                let raw = bytes
+                    .get(span.start..span.end)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .ok_or_else(|| syntax(expr.span))?;
+                result.arguments.push(TestArgument {
+                    name,
+                    source: raw.into(),
+                });
+            }
+        }
+        Ok(result)
     }
 }
 impl<'a> Graph<'a> {
@@ -861,7 +975,10 @@ impl<'a> Graph<'a> {
                     continue;
                 };
                 let t = *g.get(index).ok_or_else(|| syntax(g[0].span))?;
-                if !valid(t.text) && !t.text.contains("::") {
+                if !valid(t.text)
+                    && !t.text.contains("::")
+                    && !matches!(g[0].attribute, Some(Attribute::Test { case: true, .. }))
+                {
                     return Err(syntax(t.span));
                 }
                 let full = if u.package == entry
@@ -928,6 +1045,9 @@ impl<'a> Graph<'a> {
         for unit in self.units {
             let table = &tables[&unit.package];
             for (&alias, (_, s)) in &unit.aliases {
+                if let Some(index) = &mut project.index {
+                    index.unused_imports.insert(s.start, (*s, alias.to_owned()));
+                }
                 if table.contains_key(alias) {
                     return Err(error(*s, "package alias conflicts with declaration"));
                 }
@@ -938,9 +1058,12 @@ impl<'a> Graph<'a> {
                 while i < g.len() {
                     let mut t = g[i];
                     if !t.protected
-                        && let Some((target, _)) = unit.aliases.get(t.text)
+                        && let Some((target, declaration)) = unit.aliases.get(t.text)
                         && g.get(i + 1).is_some_and(|n| n.text == "::")
                     {
+                        if let Some(index) = &mut project.index {
+                            index.unused_imports.remove(&declaration.start);
+                        }
                         let item = g.get(i + 2).ok_or_else(|| syntax(t.span))?;
                         let symbol = tables[target]
                             .get(item.text)

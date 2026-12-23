@@ -140,6 +140,10 @@ impl<'a> PackagePlan<'a> {
                     None
                 } else {
                     let end = expand::body_start(&g).ok_or_else(|| syntax(g[0].span))?;
+                    // The import ABI cannot express script copy-out parameters.
+                    if g[..end].iter().any(|t| t.text == "mut") {
+                        return Ok(None);
+                    }
                     let mut sig = vec![Token::new("import", g[0].span)];
                     sig.extend_from_slice(&g[..end]);
                     sig.push(Token::new(";", g[end].span));

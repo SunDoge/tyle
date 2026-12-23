@@ -290,7 +290,7 @@ fn a_single_dependency_can_change_disappear_or_become_multiple() {
         fn main(){
             let a=signal(1);
             let b=signal(10);
-            let mode=Cell<i64>(0);
+            let mode=Ref<i64>(0);
             let _=effect([a,b,mode] || {
                 if mode.get()==0 {let _=emit(a.get());}
                 if mode.get()==1 {let _=emit(b.get());}

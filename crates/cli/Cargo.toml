@@ -12,6 +12,9 @@ description = "Command-line tools for the Tyle scripting language"
 workspace = true
 
 [dependencies]
+salsa = { version = "0.29", default-features = false, features = ["macros", "inventory"] }
+tyle-analysis.workspace = true
+codespan-reporting = "0.13.1"
 tyle-vm.workspace = true
 tyle-compiler.workspace = true
 tyle-build.workspace = true

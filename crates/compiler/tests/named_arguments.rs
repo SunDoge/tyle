@@ -144,7 +144,7 @@ fn defaults_are_checked_before_use() {
         "struct S {x:i64,y:i64=0} fn f()->S{S{}}",
         "struct S {x:i64=0} fn f(s:S)->bool{s==s}",
         "#[derive(Eq)] struct S {x:Vec<i64>}",
-        "#[derive(Eq)] enum E { Value(Cell<i64>) }",
+        "#[derive(Eq)] enum E { Value(Ref<i64>) }",
         "enum E{A{x:i64=1}} fn f(e:E)->i64{match e{.A{}=>1}}",
     ] {
         assert!(compile(src.as_bytes()).is_err(), "{src}");

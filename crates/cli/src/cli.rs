@@ -143,19 +143,25 @@ pub(super) fn parse() -> Result<Options, ExitCode> {
             };
             return Err(manage(package::add(root, &alias, source)));
         }
-        Command::Check(Check { path, json }) => {
+        Command::Check(Check {
+            path,
+            json,
+            strict,
+            deny_host,
+        }) => {
+            opt.project.enable_index();
+            opt.strict = strict;
+            opt.deny_host = deny_host;
             opt.json = json;
             path
         }
-        Command::Test(Test {
-            path,
-            profile,
-            fuel,
-        }) => {
-            opt.test = true;
-            opt.profile = profile;
-            opt.fuel = fuel.unwrap_or(opt.fuel);
-            path.unwrap_or_else(|| ".".into())
+        Command::Test(mut test) => {
+            opt.profile = test.profile;
+            opt.json = test.json;
+            opt.fuel = test.fuel.unwrap_or(opt.fuel);
+            let path = test.path.take().unwrap_or_else(|| ".".into());
+            opt.test = Some(test);
+            path
         }
         Command::Run(Run {
             path,
@@ -292,6 +298,12 @@ struct Run {
 #[derive(usage_rs::Args)]
 #[usage(args_override_self = false)]
 struct Check {
+    /// Treat static analysis warnings as errors
+    #[usage(long)]
+    strict: bool,
+    /// Reject reachable calls to this host import (repeatable)
+    #[usage(long = "deny-host")]
+    deny_host: Vec<String>,
     #[usage(long)]
     json: bool,
     path: PathBuf,
@@ -299,7 +311,22 @@ struct Check {
 
 #[derive(usage_rs::Args)]
 #[usage(args_override_self = false)]
-struct Test {
+pub(super) struct Test {
+    /// Discover cases without executing them
+    #[usage(long)]
+    pub list: bool,
+    /// Emit a machine-readable test manifest or report
+    #[usage(long)]
+    pub json: bool,
+    /// Select IDs containing this substring
+    #[usage(long, conflicts = "--exact")]
+    pub filter: Option<String>,
+    /// Select one complete test ID
+    #[usage(long, conflicts = "--filter")]
+    pub exact: Option<String>,
+    /// Select only ignored cases
+    #[usage(long)]
+    pub ignored: bool,
     #[usage(long)]
     fuel: Option<u64>,
     #[usage(long)]

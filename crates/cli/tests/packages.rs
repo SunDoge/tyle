@@ -615,3 +615,210 @@ fn usage_commands_reject_duplicate_scalars_and_accept_multiple_entries() {
             && !archive.contains("unused")
     );
 }
+
+#[test]
+fn lint_levels_locations_and_policy() {
+    let root = temp("lint-check");
+    let d = &root.0;
+    let src = "fn main()->i64{let _tag=\"你好\";let x=1;return 2;return 3;}";
+    fs::write(d.join("app.tyl"), src).unwrap();
+    for (flags, status, level) in [
+        (&["check", "--json", "app.tyl"][..], 0, "warning"),
+        (&["check", "--strict", "--json", "app.tyl"][..], 1, "error"),
+    ] {
+        let output = run(d, flags, status);
+        assert!(output.stdout.is_empty());
+        let rows: Vec<serde_json::Value> = String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["code"], "unused_variable");
+        assert_eq!(rows[0]["start"], src.find("x=").unwrap());
+        assert_eq!(rows[0]["end"], src.find("x=").unwrap() + 1);
+        assert_eq!(rows[1]["code"], "unreachable_code");
+        assert!(rows.iter().all(|r| r["severity"] == level));
+    }
+    fs::write(d.join("app.tyl"),r#"import fn fetch(path:str)->i64; fn load()->i64{"图标" |> fetch()} fn main()->i64{load()}"#).unwrap();
+    let out = run(
+        d,
+        &[
+            "check",
+            "--deny-host",
+            "read",
+            "--deny-host",
+            "fetch",
+            "app.tyl",
+        ],
+        1,
+    );
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        text.contains("error[denied_host]") && text.contains("图标") && text.contains("main"),
+        "{text}"
+    );
+    run(
+        d,
+        &["check", "--strict", "--deny-host", "read", "app.tyl"],
+        0,
+    );
+}
+
+#[test]
+fn lint_imports_are_file_local() {
+    let root = temp("lint-imports");
+    let d = &root.0;
+    fs::create_dir(d.join("helper")).unwrap();
+    fs::write(d.join("tyle.toml"), "[package]\nname='app'").unwrap();
+    fs::write(d.join("helper/lib.tyl"), "pub fn answer()->i64{42}").unwrap();
+    fs::write(
+        d.join("a.tyl"),
+        r#"import "local/helper" as h;fn main()->i64{h::answer()}"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("b.tyl"),
+        "// 模块\nimport \"local/helper\" as h; fn other(){}",
+    )
+    .unwrap();
+    let out = run(d, &["check", "--strict", "--json", "."], 1);
+    let row: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(row["code"], "unused_import");
+    assert!(row["file"].as_str().unwrap().ends_with("b.tyl"));
+    assert_eq!(row["start"], "// 模块\n".len());
+}
+
+#[test]
+fn discover_and_run_individual_cases() {
+    let dir = temp("cases");
+    let d = &dir.0;
+    fs::write(d.join("a.tyl"), include_str!("../../../examples/cases.tyl")).unwrap();
+    let command = |args: &[&str], status| {
+        let out = run(d, args, status);
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let list = command(&["test", "--list", "--json", "a.tyl"], 0);
+    let tests = list["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 4);
+    assert_eq!(tests[0]["id"], "math::addition::positive");
+    assert_eq!(tests[0]["arguments"], serde_json::json!([1, 2, 3]));
+    assert_eq!(tests[0]["line"], 3);
+    assert_eq!(tests[1]["case"], "negative");
+    assert_eq!(tests[2]["id"], "math::addition[2]");
+    assert_eq!(tests[3]["ignored"], true);
+    let all = command(&["test", "--json", "a.tyl"], 0);
+    assert_eq!(all["passed"], 3);
+    assert_eq!(all["ignored"], 1);
+    let one = command(
+        &[
+            "test",
+            "--json",
+            "--exact",
+            "math::addition::negative",
+            "a.tyl",
+        ],
+        0,
+    );
+    assert_eq!(one["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(one["tests"][0]["status"], "passed");
+    assert_eq!(
+        command(&["test", "--json", "--ignored", "a.tyl"], 0)["passed"],
+        1
+    );
+    let filtered = run(d, &["test", "--filter", "addition", "a.tyl"], 0);
+    assert!(String::from_utf8_lossy(&filtered.stdout).contains("3 passed, 0 failed"));
+    run(d, &["test", "--exact", "unknown", "a.tyl"], 1);
+    run(d, &["test", "--filter", "a", "--exact", "b", "a.tyl"], 3);
+}
+#[test]
+fn case_discovery_does_not_run_arguments_or_tests() {
+    let dir = temp("case-traps");
+    let d = &dir.0;
+    fs::write(
+        d.join("a.tyl"),
+        r#"#[test] #[case::trap(1/0)] #[case::failure(0)] #[case::success(1)]
+    fn positive(n:i64)->bool{0<n}"#,
+    )
+    .unwrap();
+    run(d, &["test", "--list", "--fuel", "0", "a.tyl"], 0);
+    let out = run(d, &["test", "--json", "a.tyl"], 2);
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["passed"], 1);
+    assert_eq!(result["failed"], 2);
+    assert_eq!(result["tests"][0]["error"]["message"], "DivisionByZero");
+    assert_eq!(result["tests"][1]["error"]["code"], "E403");
+    run(d, &["test", "--exact", "positive::success", "a.tyl"], 0);
+    for invalid in [
+        "#[case(1)] fn f(n:i64)->bool{true}",
+        "#[ignore] fn f()->bool{true}",
+        "#[test] #[case(true)] fn f(n:i64)->bool{true}",
+        "#[test] #[case::x(1)] #[case::x(2)] fn f(n:i64)->bool{true}",
+        "#[test] #[case(1)] fn f(n:i64)->i64{n}",
+    ] {
+        fs::write(d.join("a.tyl"), invalid).unwrap();
+        run(d, &["check", "a.tyl"], 1);
+    }
+}
+
+#[test]
+fn case_metadata_across_files_and_json_stdout() {
+    let dir = temp("cases-project");
+    let d = &dir.0;
+    fs::create_dir(d.join("lib")).unwrap();
+    fs::write(d.join("tyle.toml"), "[package]\nname='app'").unwrap();
+    fs::write(
+        d.join("lib/lib.tyl"),
+        "pub fn sum(a:i64,b:i64)->i64{a+b} #[test] #[case(0)] fn private(x:i64)->bool{false}",
+    )
+    .unwrap();
+    fs::write(d.join("a.tyl"), "fn extra()->i64{0}").unwrap();
+    fs::write(
+        d.join("b.tyl"),
+        r#"import "local/lib";
+#[test]
+#[case(lib::sum(1,2),"🙂")]
+fn total(x:i64,s:str)->bool{println(s); x==3}"#,
+    )
+    .unwrap();
+    let out = run(d, &["test", "--list", "--json", "."], 0);
+    assert!(out.stderr.is_empty());
+    let manifest: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(manifest["tests"].as_array().unwrap().len(), 1);
+    let test = &manifest["tests"][0];
+    assert_eq!(test["id"], "total[0]");
+    assert!(test["file"].as_str().unwrap().ends_with("b.tyl"));
+    assert_eq!(test["line"], 3);
+    assert_eq!(test["arguments"][0]["source"], "lib::sum(1,2)");
+    let inspect = run(d, &["inspect", "--json", "."], 0);
+    let info: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(manifest["tests"], info["tests"]);
+    let executed = run(d, &["test", "--json", "."], 0);
+    let info: serde_json::Value = serde_json::from_slice(&executed.stdout).unwrap();
+    assert_eq!(info["passed"], 1);
+    assert_eq!(executed.stderr, "🙂\n".as_bytes());
+}
+
+#[test]
+fn each_case_has_a_fresh_budget_and_ignore_applies_to_all_cases() {
+    let dir = temp("case-fuel");
+    let d = &dir.0;
+    fs::write(
+        d.join("a.tyl"),
+        r#"
+        #[test] #[case::hang(true)] #[case::quick(false)]
+        fn budget(hang:bool)->bool{while hang{} true}
+
+        #[ignore] #[test] #[case(1)] #[case(0)]
+        fn skip(x:i64)->bool{x==1}
+    "#,
+    )
+    .unwrap();
+    let out = run(d, &["test", "--json", "--fuel", "40", "a.tyl"], 2);
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["tests"][0]["error"]["message"], "OutOfFuel");
+    assert_eq!(result["tests"][1]["status"], "passed");
+    assert_eq!(result["ignored"], 2);
+    run(d, &["test", "--ignored", "--exact", "skip[1]", "a.tyl"], 1);
+    run(d, &["test", "--ignored", "--exact", "skip[0]", "a.tyl"], 0);
+}

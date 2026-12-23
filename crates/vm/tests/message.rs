@@ -19,7 +19,7 @@ fn recursive_sendability_propagates_in_both_directions_of_a_cycle() {
             }),
         )
         .unwrap();
-    types.define(local, Kind::Cell(Type::Bool)).unwrap();
+    types.define(local, Kind::Ref(Type::Bool)).unwrap();
     types.validate().unwrap();
     assert!(types.is_sendable(safe));
     assert!(!types.is_sendable(left));

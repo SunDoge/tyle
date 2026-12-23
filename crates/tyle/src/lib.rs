@@ -95,7 +95,7 @@ impl Module {
     pub fn compile(src: impl AsRef<[u8]>) -> Result<Self, Diagnostic> {
         tyle_compiler::compile(src.as_ref()).map(Self::from_verified)
     }
-    /// Compile a single module and discover its checked #[test] functions.
+    /// Compile a single module and list callable test IDs, excluding ignored cases.
     /// Discovery does not run the tests. Hosts supply a VM and fuel per case.
     #[cfg(feature = "compiler")]
     pub fn compile_with_tests(src: impl AsRef<[u8]>) -> Result<(Self, Vec<String>), Diagnostic> {

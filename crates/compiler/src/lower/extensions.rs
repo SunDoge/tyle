@@ -16,12 +16,12 @@ impl<'a> Builder<'a> {
                     | Native::Defer(..)
                     | Native::Start(..)
                     | Native::Suspend(..)
-                    | Native::CellNew(_)
-                    | Native::CellGet
-                    | Native::CellSet
-                    | Native::CellPush
-                    | Native::CellInsertUnique
-                    | Native::CellRemoveValue
+                    | Native::RefNew(_)
+                    | Native::RefGet
+                    | Native::RefSet
+                    | Native::RefPush
+                    | Native::RefInsertUnique
+                    | Native::RefRemoveValue
                     | Native::Intern
             )
         {
@@ -53,7 +53,7 @@ impl<'a> Builder<'a> {
             .and_then(|t| self.types.descriptor(t))
             .map(|d| &d.kind)
         {
-            Some(Kind::Array(t) | Kind::Cell(t)) => Some(Annotation::plain(*t)),
+            Some(Kind::Array(t) | Kind::Ref(t)) => Some(Annotation::plain(*t)),
             _ => None,
         };
         let regs = args
@@ -95,7 +95,7 @@ impl<'a> Builder<'a> {
                 let ty = self.types.lookup(name).ok_or_else(|| unknown(name, s))?;
                 match self.types.descriptor(ty).map(|d| &d.kind) {
                     Some(Kind::Array(_)) => Native::Array(ty),
-                    Some(Kind::Cell(_)) => Native::CellNew(ty),
+                    Some(Kind::Ref(_)) => Native::RefNew(ty),
                     Some(Kind::Map(..)) => Native::Map(ty),
                     _ => return Err(mismatch(s)),
                 }
@@ -128,18 +128,8 @@ impl<'a> Builder<'a> {
             return self.native(n, vec![source], s);
         }
         let source = self.infer(e)?;
-        let t = self.regs[source];
-        let Some(Kind::Struct(v)) = self.types.descriptor(t).map(|d| &d.kind) else {
-            return Err(mismatch(s));
-        };
-        let (index, (_, ty)) = v
-            .fields
-            .iter()
-            .enumerate()
-            .find(|(_, f)| f.0 == name.text)
-            .ok_or_else(|| unknown(name.text, name.span))?;
-        let r = self.reg(*ty, s)?;
-        self.emit(Op::Read(r, source, 0, index), s);
-        Ok(r)
+        let (source, _) = self.deref_receiver(source, s)?;
+        let (index, ty) = self.struct_field(self.regs[source], name)?;
+        self.read_field(source, index, ty, s)
     }
 }

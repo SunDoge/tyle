@@ -9,7 +9,7 @@ const PRELUDE: &str = "enum Option<T>{Some(T),None} enum Result<T,E>{Ok(T),Err(E
 fn bad(s: Span) -> Diagnostic {
     diag("E220", "invalid generic, alias or module declaration", s)
 }
-fn end(tokens: &[Token], start: usize, left: &str, right: &str) -> Result<usize> {
+pub(super) fn end(tokens: &[Token], start: usize, left: &str, right: &str) -> Result<usize> {
     let mut depth = 0;
     for (i, t) in tokens.iter().enumerate().skip(start) {
         if t.text == left {
@@ -76,7 +76,16 @@ fn group_with<'a>(
             assertion = Some(&*arena.alloc_slice_copy(&src[i + 4..close]));
             i = close + 2;
         }
-        let marker = attribute::prefix_with(src, &mut i, extensions)?;
+        let (marker, cases) = if src[i].text == "#"
+            && src
+                .get(i + 2)
+                .is_some_and(|t| matches!(t.text, "test" | "ignore" | "case"))
+        {
+            let (attr, cases) = cases::prefix(src, &mut i)?;
+            (Some(attr), cases)
+        } else {
+            (attribute::prefix_with(src, &mut i, extensions)?, vec![])
+        };
         let public = src[i].text == "pub";
         if public {
             if marker == Some(Attribute::Trailing)
@@ -99,8 +108,10 @@ fn group_with<'a>(
         {
             return Err(attribute::misplaced(first.span));
         }
-        if marker == Some(Attribute::Test)
-            && (first.text != "fn" || src.get(i + 2).is_none_or(|t| t.text != "("))
+        if matches!(
+            marker,
+            Some(Attribute::Test { .. } | Attribute::TestTemplate { .. })
+        ) && (first.text != "fn" || src.get(i + 2).is_none_or(|t| t.text != "("))
         {
             return Err(diag(
                 "E256",
@@ -260,7 +271,13 @@ fn group_with<'a>(
         if first.text == "interface" {
             item[1].protected = false;
         }
+        let target = item[1];
         groups.push(item);
+        if let Some(Attribute::TestTemplate { ignored }) = marker {
+            for (index, case) in cases.into_iter().enumerate() {
+                groups.push(case.wrapper(target, index, ignored, arena)?);
+            }
+        }
         i = e + 1;
     }
     Ok(groups)
@@ -393,7 +410,7 @@ impl<'a> Expand<'a> {
             && !tuple
             && (function
                 || g.get(*i).is_none_or(|v| v.text != "<")
-                || (!matches!(t.text, "Map" | "Array" | "Vec" | "Cell" | "Type" | "Tuple")
+                || (!matches!(t.text, "Map" | "Array" | "Vec" | "Ref" | "Type" | "Tuple")
                     && !self.templates.contains_key(t.text)))
         {
             return Ok(t);
@@ -460,7 +477,7 @@ impl<'a> Expand<'a> {
             "Tuple" if args.len() >= 2 => self.containers.push((t.text, args)),
             "fn" => self.containers.push((t.text, args)),
             "Map" | "Array" if args.len() == 2 => self.containers.push((t.text, args)),
-            "Vec" | "Cell" if args.len() == 1 => self.containers.push((t.text, args)),
+            "Vec" | "Ref" if args.len() == 1 => self.containers.push((t.text, args)),
             "Type" if args.len() == 1 => {}
             _ => {
                 let (params, body) = self.templates.get(name).ok_or_else(|| bad(t.span))?;
@@ -599,7 +616,7 @@ pub(super) fn expand_prepared<'a>(
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
         g.iter().any(|t| {
-            matches!(t.text, "void" | "loop" | "Cell" | "ensure")
+            matches!(t.text, "void" | "loop" | "Ref" | "ensure")
                 || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
         }) || g
             .windows(2)
@@ -861,7 +878,7 @@ pub(super) fn expand_prepared<'a>(
         }
         functions.sort_by_key(|d| d.callback.is_some());
         if let Some(map) = &mut generics.locals {
-            map.get_mut().clear();
+            *map.get_mut() = Default::default();
         }
         let result = lower::module(
             &functions, &constants, &mut types, stage, &generics, &mut work,
@@ -883,7 +900,7 @@ pub(super) fn expand_prepared<'a>(
         let mut call = vec![tok(arena.alloc_str(&request.name))];
         if !matches!(
             request.name.as_str(),
-            "Result" | "fn" | "Vec" | "Array" | "Option" | "Tuple"
+            "Result" | "fn" | "Vec" | "Ref" | "Array" | "Option" | "Tuple"
         ) {
             call.push(tok("::"));
         }
@@ -964,8 +981,13 @@ fn signature(
     }
     let mut inputs = vec![];
     let mut labels = vec![];
+    let mut mutable_params = vec![];
     if !eat(&mut i, ")") {
         loop {
+            let mutable = eat(&mut i, "mut");
+            if mutable {
+                mutable_params.push(labels.len());
+            }
             labels.push(item.get(i).ok_or_else(error)?.text.to_owned());
             i += 1;
             if !eat(&mut i, ":") {
@@ -975,6 +997,13 @@ fn signature(
             // Defaults don't participate in inference. Parse them on the
             // specialized declaration, once the parameter types are known.
             if eat(&mut i, "=") {
+                if mutable {
+                    return Err(diag(
+                        "E268",
+                        "mut parameters cannot have default values",
+                        item[i - 1].span,
+                    ));
+                }
                 while !matches!(item.get(i).ok_or_else(error)?.text, "," | ")") {
                     if item[i].text == "{" {
                         i = end(item, i, "{", "}")?;
@@ -998,6 +1027,7 @@ fn signature(
         vars: vars.iter().map(|s| s.to_string()).collect(),
         inputs,
         labels,
+        mutable_params,
         result,
     })
 }
@@ -1095,8 +1125,8 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
                 shape: Shape::Tuple,
                 fields,
             })
-        } else if name.starts_with("Cell<") {
-            Kind::Cell(resolve(args[0])?)
+        } else if name.starts_with("Ref<") {
+            Kind::Ref(resolve(args[0])?)
         } else if args.len() == 1 {
             Kind::Array(resolve(args[0])?)
         } else {

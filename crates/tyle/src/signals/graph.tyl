@@ -1,5 +1,5 @@
 // Mutable state and both directions of every dependency live in Tyle.
-// The host roots registered cells until the owner dies or is disposed.
+// The host roots registered references until the owner dies or is disposed.
 enum RxValue {
     Empty,
     Int(i64),
@@ -12,7 +12,7 @@ enum RxValue {
 // when subscribers start sharing a source.
 enum RxUsers {
     Small(Vec<i64>),
-    Shared(Cell<Vec<i64>>),
+    Shared(Ref<Vec<i64>>),
 }
 struct RxRecord {
     writable:bool,
@@ -21,22 +21,22 @@ struct RxRecord {
     users:RxUsers,
 }
 struct RxContext {
-    active:Cell<i64>,
-    parents:Cell<Vec<i64>>,
-    previous:Cell<i64>,
-    pending:Cell<Vec<i64>>,
-    edges:Cell<i64>,
-    depth:Cell<i64>,
+    active:Ref<i64>,
+    parents:Ref<Vec<i64>>,
+    previous:Ref<i64>,
+    pending:Ref<Vec<i64>>,
+    edges:Ref<i64>,
+    depth:Ref<i64>,
 }
 
 import fn poolReady()->bool;
 import fn poolInit(rxState:RxContext)->bool;
 import fn poolLocal()->RxContext;
-import fn poolBind(record:Cell<RxRecord>)->RxNode;
-import fn poolPin(record:Cell<RxRecord>)->RxEffect;
+import fn poolBind(record:Ref<RxRecord>)->RxNode;
+import fn poolPin(record:Ref<RxRecord>)->RxEffect;
 import fn poolId(handle:RxNode)->i64;
 import fn poolPinnedId(handle:RxEffect)->i64;
-import fn poolAt(id:i64)->Cell<RxRecord>;
+import fn poolAt(id:i64)->Ref<RxRecord>;
 import fn poolRelease(id:i64)->bool;
 import fn poolDead()->i64;
 import fn poolLimit()->i64;
@@ -45,52 +45,46 @@ import fn poolFail(rxCode:i64)->bool;
 fn rxContext()->RxContext {
     if !poolReady() {
         let _=poolInit(RxContext{
-            active:Cell<i64>(0),
-            parents:Cell<Vec<i64>>(Vec<i64>()),
-            previous:Cell<i64>(0),
-            pending:Cell<Vec<i64>>(Vec<i64>()),
-            edges:Cell<i64>(0),
-            depth:Cell<i64>(0),
+            active:Ref<i64>(0),
+            parents:Ref<Vec<i64>>(Vec<i64>()),
+            previous:Ref<i64>(0),
+            pending:Ref<Vec<i64>>(Vec<i64>()),
+            edges:Ref<i64>(0),
+            depth:Ref<i64>(0),
         });
     }
     poolLocal()
 }
 
-fn rxRecord(writable:bool,value:RxValue)->Cell<RxRecord> {
-    Cell<RxRecord>(RxRecord{writable:writable,value:value,inputs:Vec<i64>(),users:.Small(Vec<i64>())})
+fn rxRecord(writable:bool,value:RxValue)->Ref<RxRecord> {
+    Ref<RxRecord>(RxRecord{writable:writable,value:value,inputs:Vec<i64>(),users:.Small(Vec<i64>())})
 }
 
 fn rxWrite(id:i64,value:RxValue) {
-    let slot=poolAt(id);
-    let old=slot.get();
-    slot.set(RxRecord{writable:old.writable,value:value,inputs:old.inputs,users:old.users});
+    poolAt(id).value=value;
 }
 fn rxInputs(id:i64,inputs:Vec<i64>) {
-    let slot=poolAt(id);
-    let old=slot.get();
-    slot.set(RxRecord{writable:old.writable,value:old.value,inputs:inputs,users:old.users});
+    poolAt(id).inputs=inputs;
 }
 fn rxUsers(id:i64,users:RxUsers) {
-    let slot=poolAt(id);
-    let old=slot.get();
-    slot.set(RxRecord{writable:old.writable,value:old.value,inputs:old.inputs,users:users});
+    poolAt(id).users=users;
 }
 
 fn rxSubscribers(users:RxUsers)->Vec<i64> {
     match users {.Small(xs)=>xs,.Shared(buffer)=>buffer.get()}
 }
 fn rxLink(id:i64,user:i64) {
-    let users=poolAt(id).get().users;
+    let users=poolAt(id).users;
     if match users {.Shared(buffer)=>buffer.push(user),_=>false} {return;}
     let xs=rxSubscribers(users);
     if xs.is_empty() {
         rxUsers(id,.Small(Vec<i64>(user)));
     } else {
-        rxUsers(id,.Shared(Cell<Vec<i64>>(xs.push(user))));
+        rxUsers(id,.Shared(Ref<Vec<i64>>(xs.push(user))));
     }
 }
 fn rxUnlink(id:i64,user:i64) {
-    let users=poolAt(id).get().users;
+    let users=poolAt(id).users;
     if match users {.Shared(buffer)=>buffer.remove_value(user),_=>false} {return;}
     rxUsers(id,.Small(rxWithout(rxSubscribers(users),user)));
 }
@@ -117,7 +111,7 @@ fn rxTrack(id:i64) {
         if previous==id {return;}
         rxDetach(parent);
     }
-    let inputs=poolAt(parent).get().inputs;
+    let inputs=poolAt(parent).inputs;
     if inputs.contains(id) {return;}
     if ctx.edges.get()>=poolLimit()*8 {let _=poolFail(3);}
     ctx.edges.set(ctx.edges.get()+1);
@@ -125,7 +119,7 @@ fn rxTrack(id:i64) {
     rxLink(id,parent);
 }
 fn rxDetach(id:i64) {
-    let inputs=poolAt(id).get().inputs;
+    let inputs=poolAt(id).inputs;
     if inputs.is_empty() {return;}
     for input in inputs {
         rxUnlink(input,id);
@@ -139,9 +133,9 @@ fn rxSweep() {
     let mut id=poolDead();
     while id!=0 {
         rxDetach(id);
-        let users=rxSubscribers(poolAt(id).get().users);
+        let users=rxSubscribers(poolAt(id).users);
         for user in users {
-            rxInputs(user,rxWithout(poolAt(user).get().inputs,id));
+            rxInputs(user,rxWithout(poolAt(user).inputs,id));
         }
         let edges=rxContext().edges;
         edges.set(edges.get()-users.len());
@@ -187,7 +181,7 @@ fn rxEnter(key:RxNode)->bool {
     dirty
 }
 // Invalidate all derived caches before the first observer runs.
-fn rxInvalidate(users:Vec<i64>,pending:Cell<Vec<i64>>) {
+fn rxInvalidate(users:Vec<i64>,pending:Ref<Vec<i64>>) {
     // Walk one level at a time. Only allocate a next level if a dirty
     // computed value has dependents. Do not copy the entire visited prefix.
     let mut level=users;
@@ -204,7 +198,7 @@ fn rxInvalidate(users:Vec<i64>,pending:Cell<Vec<i64>>) {
                     if !children.is_empty() {
                         later = match later {
                             .Empty=>.First(children),
-                            .First(xs)=>rxAppend(Cell<Vec<i64>>(xs),children),
+                            .First(xs)=>rxAppend(Ref<Vec<i64>>(xs),children),
                             .Next(xs)=>rxAppend(xs,children),
                         };
                     }
@@ -215,8 +209,8 @@ fn rxInvalidate(users:Vec<i64>,pending:Cell<Vec<i64>>) {
         level=match later {.First(xs)=>xs,.Next(xs)=>xs.get(),_=>Vec<i64>()};
     }
 }
-enum RxQueue { Empty, First(Vec<i64>), Next(Cell<Vec<i64>>) }
-fn rxAppend(queue:Cell<Vec<i64>>,children:Vec<i64>)->RxQueue {
+enum RxQueue { Empty, First(Vec<i64>), Next(Ref<Vec<i64>>) }
+fn rxAppend(queue:Ref<Vec<i64>>,children:Vec<i64>)->RxQueue {
     for user in children {let _=queue.push(user);}
     .Next(queue)
 }

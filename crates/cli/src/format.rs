@@ -23,7 +23,7 @@ fn generic_pairs(t: &[&str]) -> Vec<bool> {
                     pairs[j] = true;
                 }
             }
-            ";" | "{" | "}" | "=" | "==" | "!=" | "=>" | "&" | "|" => stack.clear(),
+            ";" | "{" | "}" | "=" | "==" | "!=" | "=>" | "&" | "|" | "|>" => stack.clear(),
             _ => {}
         }
     }
@@ -155,6 +155,7 @@ pub fn format(s: &str) -> Result<String, String> {
             && !matches!(
                 cur,
                 "else"
+                    | "|>"
                     | ";"
                     | ","
                     | "."
@@ -177,13 +178,25 @@ pub fn format(s: &str) -> Result<String, String> {
         {
             w.newline = true;
         }
-        if prev == "]" && attribute && stack.is_empty() {
+        if prev == "]"
+            && attribute
+            && (stack.is_empty()
+                || matches!(cur, "#" | "fn" | "pub") && stack.last().is_some_and(|s| s.0 == "{"))
+        {
             w.newline = true;
         }
         if w.out.len() > MAX_BYTES {
             return Err("formatted file too large".into());
         }
+        let continuation = cur == "|>" && s[last..p.start].contains('\n');
+        if continuation {
+            w.newline = true;
+            w.indent += 1;
+        }
         w.put(cur, space, blank);
+        if continuation {
+            w.indent -= 1;
+        }
         tight = matches!(cur, "!" | "~")
             || generic[i] && cur == "<"
             || cur == "-"
@@ -366,6 +379,14 @@ mod tests {
         for op in ["<<=", "|=", "&&", ">=", "||", "<=", "+=", ">>", "!false"] {
             assert!(out.contains(op), "{out}");
         }
+        assert_eq!(format(&out).unwrap(), out);
+        tyle_compiler::compile(out.as_bytes()).unwrap();
+    }
+    #[test]
+    fn pipeline_spacing_and_continuation() {
+        let src = "fn inc(n:i64)->i64{n+1}fn main()->i64{1|2|>inc()\n|>inc()}";
+        let out = format(src).unwrap();
+        assert!(out.contains("1 | 2 |> inc()\n        |> inc()"), "{out}");
         assert_eq!(format(&out).unwrap(), out);
         tyle_compiler::compile(out.as_bytes()).unwrap();
     }

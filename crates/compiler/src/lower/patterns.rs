@@ -197,6 +197,7 @@ impl<'a> Builder<'a> {
             fields.iter().map(|(n, e)| (*n, e)),
             layout.len(),
             |i| arguments::Formal {
+                mutable: false,
                 name: &layout[i].0,
                 annotation: Annotation::plain(layout[i].1),
                 default: defaults.get(&(ty, tag, i)),

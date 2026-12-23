@@ -173,7 +173,7 @@ impl<'a> Builder<'a> {
         };
         if self.stage
             || f.callback.is_some()
-            || f.mutable_receiver
+            || !f.mutable_params.is_empty()
             || *result != f.result.ty
             || !inputs
                 .iter()

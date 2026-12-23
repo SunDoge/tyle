@@ -8,14 +8,14 @@ fn pause() {
     yield;
 }
 
-fn bump(total: Cell<i64>) {
+fn bump(total: Ref<i64>) {
     pause();
     total.set(total.get() + 1);
 }
 
 #[sendable]
 pub fn prepare(n: i64) -> Update {
-    let total = Cell<i64>(n);
+    let total = Ref<i64>(n);
     task bump(total);
     task bump(total);
     yield;

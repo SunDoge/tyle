@@ -86,6 +86,7 @@ pub(super) fn actuals<'e, 'a>(
 
 pub(super) struct Formal<'e, 'a> {
     pub name: &'e str,
+    pub mutable: bool,
     pub annotation: Annotation,
     pub default: Option<&'e Expr<'a>>,
 }
@@ -94,6 +95,7 @@ pub(super) fn parameter<'e, 'a>(f: &'e Decl<'a>, i: usize) -> Formal<'e, 'a> {
     let (name, annotation) = f.params[i];
     Formal {
         name: name.text,
+        mutable: f.mutable_params.binary_search(&i).is_ok(),
         annotation,
         default: f.defaults.get(&i),
     }
@@ -134,6 +136,95 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
+    pub(super) fn mutable_input(&mut self, arg: &Expr<'a>) -> Result<Reg> {
+        let Expression::MutArg(token) = arg.kind else {
+            return Err(diag("E268", "expected an explicit mut argument", arg.span));
+        };
+        let binding = self
+            .lookup(token.text)
+            .ok_or_else(|| unknown(token.text, token.span))?;
+        if !binding.mutable {
+            return Err(diag(
+                "E206",
+                "mut argument requires a mutable binding",
+                token.span,
+            ));
+        }
+        self.check_write(binding.reg, token.span)?;
+        self.record_local(token.span, binding.declaration, binding.reg);
+        arg.inferred.set(Some(self.regs[binding.reg]));
+        self.pending_writes.push((binding.reg, token.span));
+        Ok(binding.reg)
+    }
+
+    pub(super) fn check_mut_type(&self, reg: Reg, expected: Annotation, s: Span) -> Result<()> {
+        // A value must fit in both directions. Never widen an exact type or
+        // wrap a concrete value in an interface for a writeback parameter.
+        self.require(reg, expected, s)?;
+        if self.known[reg] != expected.exact {
+            return Err(mismatch(s));
+        }
+        Ok(())
+    }
+
+    pub(super) fn writeback_type(&self, f: &Decl, s: Span) -> Result<Type> {
+        let fields = f
+            .mutable_params
+            .iter()
+            .map(|&i| f.params[i].1.ty)
+            .chain([f.result.ty])
+            .collect::<Vec<_>>();
+        self.specialization("Tuple", &fields, s)
+    }
+
+    pub(super) fn direct_call(
+        &mut self,
+        id: usize,
+        f: &Decl,
+        inputs: Vec<Reg>,
+        s: Span,
+    ) -> Result<Reg> {
+        if f.mutable_params.is_empty() {
+            return self.emit_call(id, f.result, inputs.into(), s);
+        }
+        let targets = f
+            .mutable_params
+            .iter()
+            .map(|&i| inputs[i])
+            .collect::<Vec<_>>();
+        self.writeback_call(id, f, inputs, &targets, s)
+    }
+
+    // Ordinary mut arguments target their input registers. A method can
+    // instead target the interface binding from which self was unpacked.
+    pub(super) fn writeback_call(
+        &mut self,
+        id: usize,
+        f: &Decl,
+        inputs: Vec<Reg>,
+        targets: &[Reg],
+        s: Span,
+    ) -> Result<Reg> {
+        let ty = self.writeback_type(f, s)?;
+        let tuple = self.emit_call(id, Annotation::plain(ty), inputs.into(), s)?;
+        for (field, (&index, &dest)) in f.mutable_params.iter().zip(targets).enumerate() {
+            let inner = f.params[index].1.ty;
+            if inner == self.regs[dest] {
+                self.emit(Op::Read(dest, tuple, 0, field), s);
+            } else {
+                let updated = self.reg(inner, s)?;
+                self.emit(Op::Read(updated, tuple, 0, field), s);
+                let updated =
+                    self.coerce_interface(updated, Annotation::plain(self.regs[dest]), s)?;
+                self.emit(Op::Move(dest, updated), s);
+            }
+        }
+        let result = self.reg(f.result.ty, s)?;
+        self.known[result] = f.result.exact;
+        self.emit(Op::Read(result, tuple, 0, targets.len()), s);
+        Ok(result)
+    }
+
     pub(super) fn emit_call(
         &mut self,
         id: usize,
@@ -154,14 +245,17 @@ impl<'a> Builder<'a> {
         s: Span,
         trailing: bool,
     ) -> Result<Vec<Reg>> {
-        self.bind_inputs(
+        let pending = self.pending_writes.len();
+        let result = self.bind_inputs(
             actuals(args),
             f.params.len(),
             |i| parameter(f, i),
             Site::Call { trailing },
             None,
             s,
-        )
+        );
+        self.pending_writes.truncate(pending);
+        result
     }
 
     pub(super) fn bind_inputs<'e, 'p>(
@@ -182,6 +276,12 @@ impl<'a> Builder<'a> {
         let mut inputs = vec![usize::MAX; len];
         for (i, value) in order {
             let param = formal(i);
+            if param.mutable {
+                let dest = self.mutable_input(value)?;
+                self.check_mut_type(dest, param.annotation, value.span)?;
+                inputs[i] = dest;
+                continue;
+            }
             inputs[i] = self.annotated(value, param.annotation).map_err(|mut e| {
                 if e.code == "E202" && !param.name.is_empty() && e.span == value.span {
                     let kind = match site {

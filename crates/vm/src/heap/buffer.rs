@@ -125,8 +125,8 @@ impl Heap<'_> {
             _ => return Err(Trap::InvalidHandle),
         };
         let len = src.len();
-        let remove = matches!(op, Native::CellRemoveValue);
-        let unique = matches!(op, Native::CellInsertUnique);
+        let remove = matches!(op, Native::RefRemoveValue);
+        let unique = matches!(op, Native::RefInsertUnique);
         let old = &self.values[src.clone()];
         let mut index = len;
         if remove {

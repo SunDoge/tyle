@@ -1,5 +1,5 @@
 import fn register(key: str, handler: fn(i64) -> i64);
-pub fn install(total: Cell<i64>) {
+pub fn install(total: Ref<i64>) {
     register("click", [total] |delta| {
         total.set(total.get() + delta);
         total.get()

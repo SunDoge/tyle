@@ -611,3 +611,45 @@ fn receiver_index_filters_foreign_methods_and_preserves_source_locations() {
     assert_eq!(file, "local/ui/lib.tyl");
     assert_eq!(&bytes[span.start..span.end], b"close");
 }
+
+#[test]
+fn pipeline_keeps_imported_function_in_shaken_bundle() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/helper" as h; fn main()->i64{21 |> h::twice()}"#,
+    );
+    files.add("local/helper", "math", "pub fn twice(n:i64)->i64{n*2}");
+    let mut project = Project::default();
+    let bundle = tyle_compiler::bundle::Bundle::project_with_entries(
+        &mut project,
+        "local",
+        &mut files,
+        Some(&[]),
+    )
+    .unwrap();
+    let module = bundle.compile(&mut Project::default(), true).unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
+}
+
+#[test]
+fn imported_script_function_writes_back() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/lib"; fn main()->i64{let mut x=41; lib::inc(mut x); x}"#,
+    );
+    files.add("local/lib", "lib", "pub fn inc(mut x:i64){x+=1;}");
+    let module = Project::default()
+        .compile("local", &mut files, true)
+        .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
+}

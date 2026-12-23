@@ -1,18 +1,18 @@
-import fn revise(cell: Cell<i64>) -> Cell<i64>;
-pub fn update(x: Cell<i64>, y: Cell<i64>) -> Cell<i64> {
+import fn revise(cell: Ref<i64>) -> Ref<i64>;
+pub fn update(x: Ref<i64>, y: Ref<i64>) -> Ref<i64> {
     let _ = x.set(42);
     let z = revise(y);
     let _ = z.set(x.get()+1);
     z
 }
-pub fn fresh(n:i64) -> Cell<i64> { Cell<i64>(n) }
-pub fn read(c:Cell<i64>) -> i64 { c.get() }
-pub fn write(c:Cell<i64>, n:i64) { c.set(n); }
-pub fn fail(c:Cell<i64>) -> i64 {
+pub fn fresh(n:i64) -> Ref<i64> { Ref<i64>(n) }
+pub fn read(c:Ref<i64>) -> i64 { c.get() }
+pub fn write(c:Ref<i64>, n:i64) { c.set(n); }
+pub fn fail(c:Ref<i64>) -> i64 {
     let _ = c.set(9);
     1 / 0
 }
-pub fn track(c:Cell<Vec<i64>>) -> Vec<i64> {
+pub fn track(c:Ref<Vec<i64>>) -> Vec<i64> {
     let old = c.get();
     let _ = c.push(5);
     let _ = c.remove_value(2);
@@ -21,13 +21,13 @@ pub fn track(c:Cell<Vec<i64>>) -> Vec<i64> {
     old
 }
 struct State { name:str, flags:Vec<bool> }
-pub fn rename(s:Cell<State>, name:str) -> State {
+pub fn rename(s:Ref<State>, name:str) -> State {
     let before = s.get();
-    let _ = s.set(State { name: name, flags: before.flags });
+    s.name = name;
     before
 }
 
 #[suspend]
-import fn wait_for_edit(c:Cell<i64>) -> i64;
-pub fn watch(c:Cell<i64>) -> i64 { wait_for_edit(c) }
-pub fn scan(c:Cell<Vec<i64>>) -> bool { c.remove_value(99) }
+import fn wait_for_edit(c:Ref<i64>) -> i64;
+pub fn watch(c:Ref<i64>) -> i64 { wait_for_edit(c) }
+pub fn scan(c:Ref<Vec<i64>>) -> bool { c.remove_value(99) }

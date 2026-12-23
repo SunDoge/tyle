@@ -1,0 +1,19 @@
+fn swap<T>(mut a: T, mut b: T) {
+    let tmp = a;
+    a = b;
+    b = tmp;
+}
+
+fn advance(mut n: i64, by: i64 = 1) -> i64 {
+    let old = n;
+    n += by;
+    old
+}
+
+fn main() -> i64 {
+    let mut x = 10;
+    let mut y = 30;
+    swap(mut x, mut y);
+    let _ = advance(by: 2, n: mut x);
+    x + y
+}

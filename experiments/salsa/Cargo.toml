@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "tyle-salsa-experiment"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[features]
+incremental = ["dep:salsa"]
+
+[dependencies]
+tyle-compiler = { path = "../../crates/compiler" }
+salsa = { version = "0.29", optional = true, default-features = false, features = ["macros", "inventory"] }

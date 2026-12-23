@@ -91,9 +91,9 @@ opcodes!(
     ScalarArray,
     SmallArray,
     IntegerSlice,
-    CellPlain,
-    CellGet,
-    CellSet,
+    RefPlain,
+    RefGet,
+    RefSet,
     ClosureIs,
     Capture,
     Native,
@@ -515,23 +515,23 @@ impl Stream {
                 {
                     Word(MapGetI64, at(d), at(args[0]), at(args[1]))
                 }
-                Op::Native(d, crate::Native::CellGet, ref args)
+                Op::Native(d, crate::Native::RefGet, ref args)
                     if types.inline(f.regs[d])
                         || f.regs[d].is_numeric()
                         || f.regs[d] == Type::Bool =>
                 {
                     Word(
-                        CellPlain,
+                        RefPlain,
                         at(d),
                         at(args[0]),
                         Registry::encode_type(f.regs[d]),
                     )
                 }
-                Op::Native(d, crate::Native::CellGet, ref args) => {
-                    Word(CellGet, at(d), at(args[0]), types.width(f.regs[d]) as u16)
+                Op::Native(d, crate::Native::RefGet, ref args) => {
+                    Word(RefGet, at(d), at(args[0]), types.width(f.regs[d]) as u16)
                 }
-                Op::Native(d, crate::Native::CellSet, ref args) => {
-                    Word(CellSet, at(d), at(args[0]), at(args[1]))
+                Op::Native(d, crate::Native::RefSet, ref args) => {
+                    Word(RefSet, at(d), at(args[0]), at(args[1]))
                 }
                 Op::Native(d, crate::Native::ClosureIs(site), ref args)
                     if site <= u16::MAX as usize =>

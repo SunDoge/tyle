@@ -20,9 +20,35 @@ target/debug/tyle lsp
 
 ## test
 
-`tyle test [--fuel N] [PATH]` 接受单个文件或带 tyle.toml 的项目目录，默认当前项目。无需 main。用 `#[test]` 标记无参数、返回 bool 的非泛型具名函数，错误签名报告 E256。测试函数照常参与编译，属性不会自动导出它，普通运行也不会自动调用它。
+测试接受单个源文件、项目目录或源码包，默认当前项目。无需 main。项目只发现入口包中的测试。普通测试是标注 `#[test]` 的非泛型零参数函数，返回 bool。属性不会自动导出函数，普通运行也不会自动调用它。
 
-项目测试只执行入口包的测试。每个测试使用新的 VM、独立堆和独立 fuel 预算，默认一百万，无宿主导入权限。返回 true 通过，false 报 E403。单个测试发生 Trap 不影响后续测试。全部通过退出 0，无测试、编译错误或返回 false 退出 1，出现 Trap 退出 2，参数错误退出 3。见[项目测试](crates/cli/tests/packages.rs)。
+```tyle
+#[test]
+#[case::positive(1, 2, 3)]
+#[case::negative(a: -1, b: -2, expected: -3)]
+#[case(0, 0)]
+fn addition(a: i64, b: i64, expected: i64 = 0) -> bool {
+    a + b == expected
+}
+```
+
+每个 `#[case]` 生成一个零参数入口，参与模块的函数数上限。参数按普通调用规则静态检查，允许位置参数、命名参数、默认值和表达式。上例的 ID 依次是 `addition::positive`、`addition::negative`、`addition[2]`。未命名用例按函数上所有 case 的声明顺序从 0 编号。需要长期引用时建议使用唯一的具名标签。模块名也会成为 ID 的一部分。
+
+```sh
+tyle test --list --json examples/cases.tyl
+tyle test --exact math::addition::negative examples/cases.tyl
+tyle test --filter addition --json examples/cases.tyl
+tyle test --ignored examples/cases.tyl
+```
+
+- `--list` 只编译并列举用例，不调用测试入口，不执行 case 的运行时实参。`tyle inspect --json` 也提供相同的 `tests` 清单。
+- `--filter` 按 ID 的区分大小写子串匹配，`--exact` 按完整 ID 匹配，两者互斥。找不到精确 ID 报 E402。筛选不跳过编译和类型检查。
+- `#[ignore]` 作用于整个测试函数，可放在 `#[test]` 前后。默认列出但跳过，配合 `--ignored` 只选择被忽略的用例。即使精确指定也需要 `--ignored` 才会执行。
+- `--json` 在 stdout 输出单个对象，脚本输出和 profile 写入 stderr。清单含 `version` 和 `tests`。每项包含 `id`、`function`、`case`、`ignored`、文件、行列和 UTF-8 字节区间。显式 `arguments` 按源码顺序列出，JSON 标量直接给出，其他表达式用 `{"source":"..."}`，命名实参用 `{"name":"a","value":1}`。省略的默认参数不列入清单。
+- 执行报告另含 `passed`、`failed`、`ignored` 计数和每项的 `status`。实际执行的用例含 `duration_ns`，失败项含 `error` 的错误码、消息与位置。编译错误仍走 stderr。
+- 每个用例使用新 VM、独立堆和独立 `--fuel N` 预算，默认一百万。返回 true 通过，false 报 E403。Trap 不影响剩余用例。成功退出 0，执行时无匹配、编译错误或返回 false 退出 1，出现 Trap 退出 2，参数错误退出 3。
+
+Rust 宿主可通过 `Project::test_cases()` 读取完整清单，使用 ID 对 VM 发起零参数调用。`Project::tests()` 和 `Module::compile_with_tests()` 只返回默认启用的入口。参见[参数化示例](examples/cases.tyl)与[项目测试](crates/cli/tests/packages.rs)。
 
 ## 原生 VM 性能统计
 
@@ -36,12 +62,18 @@ target/debug/tyle lsp
 
 - 支持全文格式化、顶层符号列表、同文件声明补全和跳转、跨包公开名称、预置 SDK、枚举变体及构造器方法的补全与导航。
 - 悬浮在具名函数上显示签名。通过类型检查后，悬浮在普通形参或局部绑定上显示推导类型，跳转会定位到对应声明。不同泛型实例的类型不一致时省略该提示。未完成的代码仍可按词法块补全简单的 `let` 和 `const` 绑定。接收者为局部变量或形参时，按推导类型补全可见方法。悬浮显示签名和相邻的行注释。跳转可定位源码中的方法，内存注入的 SDK 没有文件位置。未完成的 `w.` 可从显式标注、self 和简单构造调用恢复部分候选。尚不支持重命名。
-- 工作区中的 `tyle.toml` 项目和宿主配置的 `projectPrelude` 会读取本地源码，已打开文档覆盖磁盘文件。服务器不执行脚本入口、不联网获取依赖。其他文档按单文件处理。文件变更或保存通知会使最近的分析结果失效。
+- 工作区中的 `tyle.toml` 项目和宿主配置的 `projectPrelude` 会读取本地源码，已打开文档覆盖磁盘文件。服务器不执行脚本入口、不联网获取依赖。其他文档按单文件处理。收到 `workspace/didChangeWatchedFiles` 或 `textDocument/didSave` 时刷新打开项目的诊断。磁盘变更依赖客户端通知，服务器本身不监听文件系统。
 - 最多同时打开 256 个文档，单文件上限 1 MiB，文档和 URI 合计上限 16 MiB，单条协议消息上限 8 MiB。见[独立进程协议测试](crates/cli/tests/lsp.rs)。
 
 ### 增量分析
 
-LSP 复用最近一次项目或单文件分析。Rust 宿主可复用 `tyle_compiler::Project::with_syntax_cache()`。调用 `enable_index()` 后，还可通过 `local_at` 查询局部名称的定义字节区间和类型。
+`tyle lsp` 通过 Salsa 缓存项目入口与独立文档的分析结果。每份结果包含同一次编译生成的首个错误、源码位置及符号索引，诊断、补全、悬停和定义跳转共用它。
+
+- 文档版本变化但文本相同可以复用结果。项目加载器只读取实际导入的包和入口文件的缓冲区文本，未读取的缓冲区仅修改内容不会触发该项目重新编译。文件集合变化可能触发重查。
+- 最多缓存 8 个入口，添加第 9 个时重建查询数据库。关闭文档或拒绝超限文档时也重建数据库，避免保留已关闭的输入。关闭未保存的依赖后重新按磁盘内容检查仍打开的项目。
+- 当前按整个入口重新检查，尚未拆分函数签名和函数体查询。没有改变 VM 或普通命令行编译流程。粒度对比见 [Salsa 实验](experiments/salsa/README.md)。
+
+Rust 宿主可复用 `tyle_compiler::Project::with_syntax_cache()`。调用 `enable_index()` 后，还可通过 `local_at` 查询局部名称的定义字节区间和类型。
 
 - 单文件 `compile_file` 从上次源码与当前源码共有的安全分隔位置继续分词，最多缓存前 16,384 个 token。切换目标位宽会清空缓存。`reused_tokens()` 返回复用量。
 - 多文件项目缓存导入文件的语法，开启索引时还缓存入口包内的文件。按路径和原始字节精确匹配，最多 128 个文件、4 MiB，每个候选文件最多 2,048 个 token。`syntax_cache_hits()` 返回命中文件数。

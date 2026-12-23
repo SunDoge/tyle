@@ -11,6 +11,7 @@ mod loops;
 mod validation;
 use loops::{LoopEdges, LoopMode};
 mod patterns;
+mod refs;
 mod select;
 mod trailing;
 mod try_block;
@@ -43,8 +44,8 @@ struct Builder<'a> {
     inline_depth: usize,
     uses_blocks: bool,
     inline_result: Option<Reg>,
-    receiver_pair: Option<Reg>,
-    pending_receivers: Vec<(Reg, Span)>,
+    writeback: Option<(Reg, &'a [Reg])>,
+    pending_writes: Vec<(Reg, Span)>,
     defers: Vec<Cleanup>,
     loops: Vec<LoopEdges<'a>>,
     tries: Vec<try_block::Boundary>,
@@ -163,11 +164,11 @@ pub fn module(
         for &(t, ty) in &f.params {
             let r = b.reg(ty.ty, t.span)?;
             b.known[r] = ty.exact;
-            b.bind(t, r, f.mutable_receiver && r == 0)?;
+            b.bind(t, r, f.mutable_params.binary_search(&r).is_ok())?;
         }
-        if f.mutable_receiver {
-            let pair = b.specialization("Tuple", &[f.params[0].1.ty, f.result.ty], f.name.span)?;
-            b.receiver_pair = Some(b.reg(pair, f.name.span)?);
+        if !f.mutable_params.is_empty() {
+            let result = b.writeback_type(f, f.name.span)?;
+            b.writeback = Some((b.reg(result, f.name.span)?, &f.mutable_params));
         }
         for (r, (t, ty)) in f.params.iter().enumerate() {
             if let Some(expected) = ty.exact {
@@ -220,7 +221,7 @@ pub fn module(
         out.push(Function {
             name: f.name.text.into(),
             params: f.params.len(),
-            result: b.receiver_pair.map_or(f.result.ty, |r| b.regs[r]),
+            result: b.writeback.map_or(f.result.ty, |(r, _)| b.regs[r]),
             regs: b.regs.into(),
             code: b.code.into(),
         });
@@ -262,8 +263,8 @@ impl<'a> Builder<'a> {
             inline_depth: 0,
             uses_blocks: true,
             inline_result: None,
-            receiver_pair: None,
-            pending_receivers: vec![],
+            writeback: None,
+            pending_writes: vec![],
             defers: vec![],
             loops: vec![],
             tries: vec![],
@@ -412,6 +413,7 @@ impl<'a> Builder<'a> {
             let value = Some((declaration, self.regs[reg]));
             locals
                 .borrow_mut()
+                .positions
                 .entry(usage.start)
                 .and_modify(|old| {
                     if *old != value {
@@ -422,7 +424,65 @@ impl<'a> Builder<'a> {
         }
     }
     fn lookup(&self, name: &str) -> Option<Binding> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+        let binding = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name).copied())?;
+        // Include uses without a Name expression (e.g. calling a local closure).
+        if let Some(index) = &self.generics.locals {
+            index.borrow_mut().used.insert(binding.declaration.start);
+        }
+        Some(binding)
+    }
+    fn binary_op(&mut self, op: &Infix, mut a: Reg, mut c: Reg, s: Span) -> Result<Reg> {
+        use Infix::*;
+        let comparison = matches!(op, Gt | Le | Ge | Basic(Bin::Lt | Bin::Eq | Bin::Ne));
+        let ty = self.regs[a];
+        if matches!(ty, Type::Str | Type::Bytes) && matches!(op, Basic(Bin::Add)) {
+            return self.native(Native::Concat, vec![a, c], s);
+        }
+        if let Basic(bin @ (Bin::Eq | Bin::Ne)) = op
+            && self.types.inline(ty)
+        {
+            return self.derived_eq(a, c, *bin, s);
+        }
+        if matches!(op, Basic(Bin::Eq | Bin::Ne)) && !self.types.scalar_equality(ty) {
+            return Err(equality::not_comparable(self.types, ty, s));
+        }
+        if (!matches!(op, Basic(Bin::Eq | Bin::Ne)) && !ty.is_numeric())
+            || matches!(op, Integer(_)) && !ty.is_integer()
+        {
+            return Err(Diagnostic {
+                code: "E202",
+                span: s,
+                message: format!(
+                    "operator requires {}, found {}",
+                    if matches!(op, Integer(_)) {
+                        "integer operands"
+                    } else {
+                        "numeric operands"
+                    },
+                    self.types.name(ty)
+                )
+                .into(),
+            });
+        }
+        if matches!(op, Gt | Ge) {
+            std::mem::swap(&mut a, &mut c);
+        }
+        let b = match op {
+            Basic(bin) => *bin,
+            Gt => Bin::Lt,
+            Le | Ge => {
+                return self.native(Native::Library(Library::LessEqual), vec![a, c], s);
+            }
+            Integer(n) => return self.native(Native::Library(*n), vec![a, c], s),
+            Logical { .. } => unreachable!(),
+        };
+        let r = self.reg(if comparison { Type::Bool } else { ty }, s)?;
+        self.emit(Op::Binary(r, b, a, c), s);
+        Ok(r)
     }
     fn reg(&mut self, ty: Type, span: Span) -> Result<Reg> {
         let id = self.regs.len();
@@ -460,11 +520,11 @@ impl<'a> Builder<'a> {
                 span,
             });
             Op::Jump(usize::MAX)
-        } else if let (Op::Return(src), Some(pair)) = (&op, self.receiver_pair) {
-            // Mutable methods return updated self and the user-visible result
-            // as one verified value, including early returns and propagation.
+        } else if let (Op::Return(src), Some((pair, params))) = (&op, self.writeback) {
+            // Updated parameters precede the user result on every return, including ?.
+            let fields = params.iter().copied().chain([*src]).collect();
             self.code.push(Instruction {
-                op: Op::Pack(pair, 0, Box::new([0, *src])),
+                op: Op::Pack(pair, 0, fields),
                 span,
             });
             Op::Return(pair)
@@ -492,6 +552,13 @@ impl<'a> Builder<'a> {
         let s = e.span;
         *self.work = self.work.checked_sub(1).ok_or_else(|| limit(s))?;
         let (r, op) = match &e.kind {
+            MutArg(_) => {
+                return Err(diag(
+                    "E268",
+                    "mut argument requires a matching mut parameter",
+                    s,
+                ));
+            }
             NamedArg(n, _) => {
                 return Err(diag(
                     "E247",
@@ -724,51 +791,8 @@ impl<'a> Builder<'a> {
             Binary(op, l, h) => {
                 use Infix::*;
                 let comparison = matches!(op, Gt | Le | Ge | Basic(Bin::Lt | Bin::Eq | Bin::Ne));
-                let (mut a, mut c) = self.operands(l, h, expected.filter(|_| !comparison))?;
-                let ty = self.regs[a];
-                if matches!(ty, Type::Str | Type::Bytes) && matches!(op, Basic(Bin::Add)) {
-                    return self.native(Native::Concat, vec![a, c], s);
-                }
-                if let Basic(bin @ (Bin::Eq | Bin::Ne)) = op
-                    && self.types.inline(ty)
-                {
-                    return self.derived_eq(a, c, *bin, s);
-                }
-                if matches!(op, Basic(Bin::Eq | Bin::Ne)) && !self.types.scalar_equality(ty) {
-                    return Err(equality::not_comparable(self.types, ty, s));
-                }
-                if (!matches!(op, Basic(Bin::Eq | Bin::Ne)) && !ty.is_numeric())
-                    || matches!(op, Integer(_)) && !ty.is_integer()
-                {
-                    return Err(Diagnostic {
-                        code: "E202",
-                        span: s,
-                        message: format!(
-                            "operator requires {}, found {}",
-                            if matches!(op, Integer(_)) {
-                                "integer operands"
-                            } else {
-                                "numeric operands"
-                            },
-                            self.types.name(ty)
-                        )
-                        .into(),
-                    });
-                }
-                if matches!(op, Gt | Ge) {
-                    std::mem::swap(&mut a, &mut c);
-                }
-                let b = match op {
-                    Basic(bin) => *bin,
-                    Gt => Bin::Lt,
-                    Le | Ge => {
-                        return self.native(Native::Library(Library::LessEqual), vec![a, c], s);
-                    }
-                    Integer(n) => return self.native(Native::Library(*n), vec![a, c], s),
-                    Logical { .. } => unreachable!(),
-                };
-                let r = self.reg(if comparison { Type::Bool } else { ty }, s)?;
-                (r, Op::Binary(r, b, a, c))
+                let (a, c) = self.operands(l, h, expected.filter(|_| !comparison))?;
+                return self.binary_op(op, a, c, s);
             }
             Call(name, args) if builtin(name).is_some_and(Type::is_numeric) => {
                 let [arg] = args.as_slice() else {
@@ -823,6 +847,20 @@ impl<'a> Builder<'a> {
                             s,
                         );
                     }
+                    if *n == "Ref" {
+                        let [arg] = args.as_slice() else {
+                            return Err(arity(s));
+                        };
+                        let hint = expected.and_then(|a| self.types.descriptor(a.ty)).and_then(
+                            |d| match d.kind {
+                                Kind::Ref(t) => Some(Annotation::plain(t)),
+                                _ => None,
+                            },
+                        );
+                        let value = self.contextual(arg, hint)?;
+                        let ty = self.specialization("Ref", &[self.regs[value]], s)?;
+                        return self.native(Native::RefNew(ty), vec![value], s);
+                    }
                     if *n == "ensure" {
                         return self.ensure(args, expected, s);
                     }
@@ -848,7 +886,7 @@ impl<'a> Builder<'a> {
                 }
                 let inputs =
                     self.call_arguments(args, f, s, matches!(e.kind, EscapingTrailing(..)))?;
-                return self.emit_call(id, f.result, inputs.into(), s);
+                return self.direct_call(id, f, inputs, s);
             }
         };
         self.emit(op, s);
@@ -986,7 +1024,18 @@ impl<'a> Builder<'a> {
     }
     fn statements_keep(&mut self, body: &[Stmt<'a>]) -> Result<bool> {
         let mut end = None;
+        let mut reported = false;
         for stmt in body {
+            if end.is_some()
+                && !reported
+                && let Some(index) = &self.generics.locals
+            {
+                index
+                    .borrow_mut()
+                    .unreachable
+                    .insert(stmt.span.start, stmt.span);
+                reported = true;
+            }
             let s = stmt.span;
             use Statement::*;
             let returns = match &stmt.kind {
@@ -1049,7 +1098,18 @@ impl<'a> Builder<'a> {
                         _ => None,
                     };
                     self.bind(*t, r, *mutable)?;
+                    if let Some(index) = &self.generics.locals {
+                        index
+                            .borrow_mut()
+                            .bindings
+                            .entry(t.span.start)
+                            .or_insert_with(|| (t.span, t.text.to_owned()));
+                    }
                     self.emit(Op::Move(r, a), s);
+                    false
+                }
+                FieldAssign(base, name, op, rhs) => {
+                    self.assign_field(base, *name, *op, rhs, s)?;
                     false
                 }
                 Assign(t, e) => {
@@ -1058,7 +1118,7 @@ impl<'a> Builder<'a> {
                     if !binding.mutable {
                         return Err(diag(
                             "E206",
-                            "immutable binding; use `let mut` for a writable local",
+                            "immutable binding; use `let mut` for a local or `mut` on a function parameter",
                             t.span,
                         ));
                     }
@@ -1149,12 +1209,13 @@ impl<'a> Builder<'a> {
                         .get(name)
                         .ok_or_else(|| unknown(name, expr.span))?;
                     if f.callback.is_some()
+                        || !f.mutable_params.is_empty()
                         || self.types.name(f.result.ty) != "void"
                         || self.lookup(name).is_some()
                     {
                         return Err(diag(
                             "E236",
-                            "task target must be a named function returning void",
+                            "task target must be a named function returning void without mut parameters",
                             expr.span,
                         ));
                     }

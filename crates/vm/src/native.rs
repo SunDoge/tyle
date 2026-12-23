@@ -933,18 +933,18 @@ impl<'a> Runtime<'a> {
                 View::Values(v) => v.len(),
                 _ => return Err(Trap::InvalidHandle),
             } as i64),
-            CellPush | CellInsertUnique | CellRemoveValue | Push | CollectPush | CollectFinish
+            RefPush | RefInsertUnique | RefRemoveValue | Push | CollectPush | CollectFinish
             | Put | Keys(_) | KeyAt | ValueAt
                 if !cfg!(feature = "collections") =>
             {
                 return Err(Trap::PermissionDenied);
             }
-            CellNew(_) | Array(_) | Map(_) => h.insert_values(out, args)?,
-            CellGet => h.read_cell(args[0], fuel)?,
-            CellPush | CellInsertUnique | CellRemoveValue => {
+            RefNew(_) | Array(_) | Map(_) => h.insert_values(out, args)?,
+            RefGet => h.read_cell(args[0], fuel)?,
+            RefPush | RefInsertUnique | RefRemoveValue => {
                 Value::Bool(h.edit_array(args[0], args[1], n, fuel)?)
             }
-            CellSet => {
+            RefSet => {
                 h.write_cell(args[0], args[1])?;
                 Value::Bool(true)
             }

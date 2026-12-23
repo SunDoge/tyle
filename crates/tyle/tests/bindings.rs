@@ -1242,3 +1242,21 @@ fn reflected_methods_follow_the_filtered_sdk() {
     assert!(!json.contains("child"));
     assert!(json.contains("\"imported\":true,\"no_suspend\":true"));
 }
+
+#[test]
+fn embedded_cases_have_callable_ids_and_skip_ignored_functions() {
+    let (module, names) =
+        Module::compile_with_tests(include_str!("../../../examples/cases.tyl")).unwrap();
+    assert_eq!(
+        names,
+        [
+            "math::addition::positive",
+            "math::addition::negative",
+            "math::addition[2]"
+        ]
+    );
+    machine!(module, vm);
+    for name in names {
+        assert_eq!(vm.call(&name, &[], 1000), Ok(Value::Bool(true)));
+    }
+}

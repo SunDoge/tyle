@@ -1,0 +1,15 @@
+[package]
+name = "tyle-analysis"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Static checks and host call analysis for Tyle"
+
+[lints]
+workspace = true
+
+[dependencies]
+tyle-compiler.workspace = true
+tyle-ir.workspace = true
+petgraph = { version = "0.8.3", default-features = false }

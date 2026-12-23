@@ -1,0 +1,15 @@
+module math {
+    #[test]
+    #[case::positive(1, 2, 3)]
+    #[case::negative(a: -1, b: -2, expected: -3)]
+    #[case(0, 0)]
+    fn addition(a: i64, b: i64, expected: i64 = 0) -> bool {
+        a + b == expected
+    }
+}
+
+#[test]
+#[ignore]
+fn slow() -> bool {
+    true
+}

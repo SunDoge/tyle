@@ -60,12 +60,12 @@ pub enum Native {
     Close(Type, usize),
     ClosureIs(usize),
     Capture(usize, usize),
-    CellNew(Type),
-    CellGet,
-    CellSet,
-    CellPush,
-    CellInsertUnique,
-    CellRemoveValue,
+    RefNew(Type),
+    RefGet,
+    RefSet,
+    RefPush,
+    RefInsertUnique,
+    RefRemoveValue,
     Array(Type),
     Map(Type),
     Push,
@@ -135,24 +135,24 @@ impl Native {
                 Kind::Closure { captures, .. } => captures.get(*site)?.get(*index).copied(),
                 _ => None,
             },
-            (CellNew(t), [v]) if matches!(container(types,*t),Some(Kind::Cell(e)) if e==v) => {
+            (RefNew(t), [v]) if matches!(container(types,*t),Some(Kind::Ref(e)) if e==v) => {
                 Some(*t)
             }
-            (CellGet, [t]) => match container(types, *t)? {
-                Kind::Cell(v) => Some(*v),
+            (RefGet, [t]) => match container(types, *t)? {
+                Kind::Ref(v) => Some(*v),
                 _ => None,
             },
-            (CellSet, [t, v]) if matches!(container(types,*t),Some(Kind::Cell(e)) if e==v) => {
+            (RefSet, [t, v]) if matches!(container(types,*t),Some(Kind::Ref(e)) if e==v) => {
                 Some(Bool)
             }
-            (CellPush | CellInsertUnique | CellRemoveValue, [t, v]) => {
-                let Kind::Cell(array) = container(types, *t)? else {
+            (RefPush | RefInsertUnique | RefRemoveValue, [t, v]) => {
+                let Kind::Ref(array) = container(types, *t)? else {
                     return None;
                 };
                 let Kind::Array(element) = container(types, *array)? else {
                     return None;
                 };
-                (element == v && (matches!(self, CellPush) || *v == I64)).then_some(Bool)
+                (element == v && (matches!(self, RefPush) || *v == I64)).then_some(Bool)
             }
             (Array(t), _) if matches!(container(types,*t),Some(Kind::Array(e)) if args.iter().all(|a|a==e)) => {
                 Some(*t)

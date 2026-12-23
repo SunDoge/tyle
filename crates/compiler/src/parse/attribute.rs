@@ -5,7 +5,8 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Attribute {
     Extension(u16),
-    Test,
+    Test { ignored: bool, case: bool },
+    TestTemplate { ignored: bool },
     TupleType,
     NoEscape,
     NoSuspend,
@@ -65,7 +66,10 @@ pub(super) fn prefix_with(
             "no_suspend" => Attribute::NoSuspend,
             "suspend" => Attribute::Suspend,
             "state" => Attribute::State,
-            "test" => Attribute::Test,
+            "test" => Attribute::Test {
+                ignored: false,
+                case: false,
+            },
             "pure" => Attribute::Pure,
             "trailing" => Attribute::Trailing,
             _ if let Some(id) = extensions.and_then(|c| c.id(name.text)) => {

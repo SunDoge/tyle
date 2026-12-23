@@ -1,4 +1,5 @@
 mod attribute;
+mod cases;
 mod interpolation;
 mod number;
 pub(crate) mod project;
@@ -53,8 +54,11 @@ pub struct Decl<'a> {
     pub defaults: std::collections::BTreeMap<usize, Expr<'a>>,
     pub result: Annotation,
     pub test: bool,
+    pub ignored: bool,
+    pub case: bool,
     pub imported: bool,
-    pub mutable_receiver: bool,
+    /// Parameter indices written back on return, including mut self.
+    pub mutable_params: Vec<usize>,
     pub no_suspend: bool,
     pub suspend: bool,
     pub pure: bool,
@@ -73,6 +77,7 @@ pub enum Statement<'a> {
     Bind(bool, Token<'a>, Option<Annotation>, Expr<'a>),
     Destructure(Box<Expr<'a>>, Box<Expr<'a>>, Option<Vec<Stmt<'a>>>),
     Assign(Token<'a>, Expr<'a>),
+    FieldAssign(Box<Expr<'a>>, Token<'a>, Option<Infix>, Expr<'a>),
     Defer(Expr<'a>),
     Start(Token<'a>, Expr<'a>),
     Spawn(Expr<'a>),
@@ -137,6 +142,7 @@ pub struct MethodBlock<'a> {
 }
 pub enum Expression<'a> {
     Select(Vec<SelectArm<'a>>),
+    MutArg(Token<'a>),
     NamedArg(Token<'a>, Box<Expr<'a>>),
     Loop(Option<Token<'a>>, Vec<Stmt<'a>>),
     Literal(Value),
@@ -238,15 +244,7 @@ pub(super) fn builtin(s: &str) -> Option<Type> {
 pub(super) fn intrinsic(s: &str) -> bool {
     matches!(
         s,
-        "implements"
-            | "type_info"
-            | "type_of"
-            | "Type"
-            | "Tuple"
-            | "Array"
-            | "Vec"
-            | "Cell"
-            | "Map"
+        "implements" | "type_info" | "type_of" | "Type" | "Tuple" | "Array" | "Vec" | "Ref" | "Map"
     )
 }
 fn keyword(s: &str) -> bool {
@@ -451,7 +449,7 @@ fn scan<'a>(
             }
         } else if matches!(
             b.get(start..start + 2),
-            Some(b"=>" | b"->" | b"==" | b"!=" | b"::")
+            Some(b"|>" | b"=>" | b"->" | b"==" | b"!=" | b"::")
         ) {
             pos += 1
         } else if !b".(){},:;=+-*/<>?|#[]!~%&^".contains(&c) {
@@ -491,7 +489,13 @@ struct Parser<'a> {
     in_pattern: bool,
     types: Registry,
 }
-pub(crate) type Locals = std::collections::BTreeMap<usize, Option<(Span, Type)>>;
+#[derive(Default)]
+pub(crate) struct Locals {
+    pub positions: std::collections::BTreeMap<usize, Option<(Span, Type)>>,
+    pub bindings: std::collections::BTreeMap<usize, (Span, String)>,
+    pub used: std::collections::BTreeSet<usize>,
+    pub unreachable: std::collections::BTreeMap<usize, Span>,
+}
 pub struct Checked<'a> {
     pub state: Option<Type>,
     pub functions: Vec<Decl<'a>>,
@@ -665,6 +669,10 @@ fn parse_tokens<'a>(
         let mut callback = None;
         let mut params = Vec::new();
         let mutable_receiver = owner.is_some() && p.eat("mut");
+        let mut mutable_params = vec![];
+        if mutable_receiver {
+            mutable_params.push(0);
+        }
         if let Some((ty, _)) = owner {
             let receiver = p.peek();
             p.expect("self")?;
@@ -675,7 +683,18 @@ fn parse_tokens<'a>(
         }
         if !p.eat(")") {
             loop {
+                let mutable = p.eat("mut");
                 let param = p.name()?;
+                if mutable {
+                    if owner.is_some() || imported || pure || marked || param.attribute.is_some() {
+                        return Err(diag(
+                            "E268",
+                            "mut parameters require an ordinary script function",
+                            param.span,
+                        ));
+                    }
+                    mutable_params.push(params.len());
+                }
                 p.expect(":")?;
                 if param.attribute == Some(Attribute::NoEscape) {
                     p.expect("fn")?;
@@ -705,6 +724,13 @@ fn parse_tokens<'a>(
                 }
                 params.push((param, p.annotation()?));
                 if p.eat("=") {
+                    if mutable {
+                        return Err(diag(
+                            "E268",
+                            "mut parameters cannot have default values",
+                            param.span,
+                        ));
+                    }
                     let value = p.default_value()?;
                     let index = params.len() - 1;
                     if owner.is_some() {
@@ -740,6 +766,16 @@ fn parse_tokens<'a>(
             ));
         }
         let result = p.annotation()?;
+        if !mutable_params.is_empty()
+            && owner.is_none()
+            && (callback.is_some() || marker == Some(Attribute::Sendable))
+        {
+            return Err(diag(
+                "E268",
+                "mut parameters cannot be combined with callbacks or Sendable",
+                name.span,
+            ));
+        }
         if marker == Some(Attribute::Sendable) {
             if callback.is_some() {
                 return Err(diag("E266", "callbacks are not Sendable", name.span));
@@ -747,7 +783,18 @@ fn parse_tokens<'a>(
             transfer_checks.extend(params.iter().map(|(param, a)| (a.ty, param.span)));
             transfer_checks.push((result.ty, name.span));
         }
-        let test = marker == Some(Attribute::Test);
+        let test = matches!(marker, Some(Attribute::Test { .. }));
+        let ignored = matches!(marker, Some(Attribute::Test { ignored: true, .. }));
+        let case = matches!(marker, Some(Attribute::Test { case: true, .. }));
+        if matches!(marker, Some(Attribute::TestTemplate { .. }))
+            && (result.ty != Type::Bool || callback.is_some())
+        {
+            return Err(diag(
+                "E256",
+                "parameterized tests must return bool",
+                name.span,
+            ));
+        }
         if test && (!params.is_empty() || callback.is_some() || result.ty != Type::Bool) {
             return Err(diag("E256", "#[test] expects fn() -> bool", name.span));
         }
@@ -838,8 +885,10 @@ fn parse_tokens<'a>(
             defaults,
             result,
             test,
+            ignored,
+            case,
             imported,
-            mutable_receiver,
+            mutable_params,
             no_suspend: marker == Some(Attribute::NoSuspend),
             suspend: marker == Some(Attribute::Suspend),
             pure,
@@ -1291,8 +1340,8 @@ impl<'a> Parser<'a> {
             fallback,
         ))
     }
-    fn assignment(&self) -> Option<(Option<Infix>, usize)> {
-        let rest = self.tokens.get(self.pos + 1..)?;
+    fn assignment_at(&self, pos: usize) -> Option<(Option<Infix>, usize)> {
+        let rest = self.tokens.get(pos..)?;
         if rest.first()?.text == "=" {
             return Some((None, 1));
         }
@@ -1398,8 +1447,8 @@ impl<'a> Parser<'a> {
                     Return(self.expr(0, 0)?)
                 }
             }
-            _ if self.assignment().is_some() => {
-                let (op, count) = self.assignment().unwrap();
+            _ if self.assignment_at(self.pos + 1).is_some() => {
+                let (op, count) = self.assignment_at(self.pos + 1).unwrap();
                 let name = self.name()?;
                 self.pos += count;
                 let mut value = self.expr(0, 0)?;
@@ -1422,6 +1471,16 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let expr = self.expr(0, 0)?;
+                if let Some((op, count)) = self.assignment_at(self.pos) {
+                    let Expression::Field(base, name) = expr.kind else {
+                        return Err(syntax(expr.span));
+                    };
+                    self.uses_blocks = true;
+                    self.pos += count;
+                    let rhs = self.expr(0, 0)?;
+                    self.expect(";")?;
+                    return Ok(FieldAssign(base, name, op, rhs));
+                }
                 if tail && self.peek().text == "}" {
                     return Ok(Tail(expr));
                 }
@@ -1439,8 +1498,10 @@ impl<'a> Parser<'a> {
     // Preserve the ordinary expression grammar across a closing brace,
     // including when an operator starts the next line.
     fn can_continue_tail(&self) -> bool {
-        matches!(self.peek().text, "}" | "?" | "." | "(" | "[" | ".." | "..=")
-            || infix(&self.tokens[self.pos..]).is_some()
+        matches!(
+            self.peek().text,
+            "}" | "?" | "." | "(" | "[" | "|>" | ".." | "..="
+        ) || infix(&self.tokens[self.pos..]).is_some()
     }
 
     fn conditional(
@@ -1998,7 +2059,29 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            let arg = self.expr(0, depth + 1)?;
+            let arg = if self.eat("mut") {
+                self.node(depth + 1)?;
+                // Earlier operands must keep their value even if this call writes them.
+                self.uses_blocks = true;
+                let t = self
+                    .name()
+                    .map_err(|e| diag("E268", "expected a mutable variable after mut", e.span))?;
+                if !matches!(self.peek().text, "," | ")") {
+                    return Err(diag(
+                        "E268",
+                        "expected a mutable variable after mut",
+                        t.span,
+                    ));
+                }
+                Expr {
+                    kind: Expression::MutArg(t),
+                    span: t.span,
+                    height: 1,
+                    inferred: Default::default(),
+                }
+            } else {
+                self.expr(0, depth + 1)?
+            };
             *height = (*height).max(1 + arg.height);
             if *height > DEPTH {
                 return Err(limit(arg.span));
@@ -2095,6 +2178,42 @@ impl<'a> Parser<'a> {
                 };
                 continue;
             }
+            // Range endpoints start at 1, binary operators parse their RHS at 2 or higher.
+            if min <= 1 && self.eat("|>") {
+                self.node(depth)?;
+                let mut height = left.height + 1;
+                if height > DEPTH {
+                    return Err(limit(left.span));
+                }
+                let target = self.peek();
+                if self.in_pattern
+                    || !target.text.as_bytes().first().is_some_and(|&c| ident(c))
+                    || keyword(target.text)
+                    || target.text == "_"
+                    || self.tokens.get(self.pos + 1).is_none_or(|t| t.text != "(")
+                {
+                    return Err(diag(
+                        "E267",
+                        "expected a named function call after `|>`",
+                        target.span,
+                    ));
+                }
+                self.take()?;
+                self.expect("(")?;
+                let start = left.span.start;
+                let mut args = self.arguments(depth, &mut height)?;
+                args.insert(0, left);
+                left = Expr {
+                    inferred: Default::default(),
+                    span: Span {
+                        start,
+                        end: self.tokens[self.pos - 1].span.end,
+                    },
+                    height,
+                    kind: Expression::Call(target.text, args),
+                };
+                continue;
+            }
             if min == 0 && matches!(self.peek().text, ".." | "..=") {
                 let op = self.take()?;
                 self.node(depth)?;
@@ -2116,7 +2235,10 @@ impl<'a> Parser<'a> {
             let Some((prec, op, count)) = infix(&self.tokens[self.pos..]) else {
                 break;
             };
-            if prec < min {
+            if prec < min
+                || (matches!(left.kind, Expression::Field(..))
+                    && self.assignment_at(self.pos).is_some())
+            {
                 break;
             }
             self.node(depth)?;

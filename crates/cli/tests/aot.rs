@@ -72,7 +72,7 @@ fn emitted_c_matches_vm_examples() {
         "try",
         "validation",
         "sum",
-        "cells",
+        "refs",
         "closures",
         "tasks",
         "isolate",
@@ -93,6 +93,7 @@ fn emitted_c_matches_vm_examples() {
         "gui",
         "inference",
         "iterator",
+        "mut_params",
         "loops",
         "pure",
         "search",
@@ -172,7 +173,7 @@ fn deny_local_handles_wrong_signatures_and_unsupported_imports() {
     let b = Build::new("reject");
     for (src, reason) in [
         (
-            "pub fn p()->Cell<i64>{Cell<i64>(1)} pub fn h(x:Cell<i64>)->i64{x.get()}",
+            "pub fn p()->Ref<i64>{Ref<i64>(1)} pub fn h(x:Ref<i64>)->i64{x.get()}",
             "Sendable",
         ),
         (
@@ -422,7 +423,7 @@ fn rust_exports_require_visibility_and_supported_types() {
     let out = b.0.join("lib.rs");
     for src in [
         "fn bad()->i64{1}",
-        "pub fn bad(x:Cell<Cell<i64>>)->i64{x.get().get()}",
+        "pub fn bad(x:Ref<Ref<i64>>)->i64{x.get().get()}",
     ] {
         let err = b.emit(
             src,

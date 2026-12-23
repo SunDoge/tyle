@@ -38,8 +38,8 @@ fn copied_values_and_checked_index() {
     for i in [-1, 2, i64::MAX] {
         assert_eq!(run(src, i), Err(Trap::Bounds));
     }
-    let src = "fn bump(c:Cell<i64>)->i64{c.set(c.get()+1);c.get()}
-    fn test(i:i64)->i64{let c=Cell<i64>(0);let a=[bump(c);3];let f=[a] |j:i64| a[j];f(i)+c.get()}";
+    let src = "fn bump(c:Ref<i64>)->i64{c.set(c.get()+1);c.get()}
+    fn test(i:i64)->i64{let c=Ref<i64>(0);let a=[bump(c);3];let f=[a] |j:i64| a[j];f(i)+c.get()}";
     assert_eq!(run(src, 2), Ok(Value::I64(2)));
 }
 
