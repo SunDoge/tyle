@@ -1,7 +1,6 @@
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
 
-pub const MAX_FUNCTIONS: usize = 512;
 pub const MAX_REGS: usize = 1024;
 pub const MAX_CODE: usize = 65536;
 const MAX_WORK: usize = 16_000_000;
@@ -41,9 +40,9 @@ impl VerifiedModule {
 
 fn check(types: &Registry, functions: &[Function]) -> Result<(), VerifyError> {
     let limit = || error("module limit exceeded", Span::default());
-    if functions.len() > MAX_FUNCTIONS {
-        return Err(limit());
-    }
+    // A verified body is nonempty. The aggregate instruction budget below
+    // therefore also bounds every zero-based function index to u16.
+    const _: () = assert!(MAX_CODE <= u16::MAX as usize + 1);
     for ty in types.declarations() {
         if let Some(Kind::Closure {
             inputs,

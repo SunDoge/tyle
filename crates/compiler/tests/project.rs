@@ -637,14 +637,14 @@ fn pipeline_keeps_imported_function_in_shaken_bundle() {
 }
 
 #[test]
-fn imported_script_function_writes_back() {
+fn imported_script_function_mutates_only_its_copy() {
     let mut files = Files::default();
     files.add(
         "local",
         "main",
-        r#"import "local/lib"; fn main()->i64{let mut x=41; lib::inc(mut x); x}"#,
+        r#"import "local/lib"; fn main()->i64{let x=20; lib::inc(x)+x+1}"#,
     );
-    files.add("local/lib", "lib", "pub fn inc(mut x:i64){x+=1;}");
+    files.add("local/lib", "lib", "pub fn inc(mut x:i64)->i64{x+=1;x}");
     let module = Project::default()
         .compile("local", &mut files, true)
         .unwrap();
@@ -652,4 +652,40 @@ fn imported_script_function_writes_back() {
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);
     assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
+}
+
+#[test]
+fn reference_permissions_cross_package_boundaries() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/edit"; fn main()->i64{let mut x=41;edit::bump(&mut x);edit::read(&x)}"#,
+    );
+    files.add(
+        "local/edit",
+        "lib",
+        "pub fn bump(n:&mut i64){n.*+=1;} pub fn read(n:&i64)->i64{n.*}",
+    );
+    let arena = bumpalo::Bump::new();
+    let mut project = Project::default();
+    let plan = tyle_compiler::PackagePlan::load(
+        &mut project,
+        &arena,
+        "local",
+        &mut Files(files.0.clone()),
+    )
+    .unwrap()
+    .unwrap();
+    plan.compile("local/edit").unwrap();
+    plan.compile("local").unwrap();
+    let module = Project::default()
+        .compile("local", &mut files, true)
+        .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    assert_eq!(
+        Vm::new(&module, &mut slots, &mut frames).call("main", &[], 500),
+        Ok(Value::I64(42))
+    );
 }

@@ -5,7 +5,7 @@ impl RustWidget {
 }
 
 interface Draw {
-    fn draw(self, scale: i64) -> i64;
+    fn draw(scale: i64) -> i64;
 }
 
 fn render(widget: Draw) -> i64 {

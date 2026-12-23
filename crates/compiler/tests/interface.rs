@@ -16,12 +16,12 @@ fn invalid() {
     for s in [
         "interface A{}",
         "interface A:B{} interface B:A{}",
-        "interface A{fn f(self)->i64;} interface B{fn f(self)->bool;} interface C:A+B{}",
-        "interface A{fn f(self)->i64;} #[implements(A)] struct S{}",
-        "interface A{fn f(self)->i64;} struct S{} impl S{fn f(self)->bool{return false;}} fn g(s:S)->A{return s;}",
-        "interface A{fn f(self)->i64;} fn accept<T:A>(x:T)->T{return x;} fn main()->i64{return accept(1);}",
-        "interface A{fn f(self)->i64;} fn accept<T:A>(x:T)->T{return x;} fn main()->i64{return accept::<i64>(1);}",
-        "interface A{fn f(self)->i64;} fn g(a:A)->i64{return a.unknown();}",
+        "interface A{fn f()->i64;} interface B{fn f()->bool;} interface C:A+B{}",
+        "interface A{fn f()->i64;} #[implements(A)] struct S{}",
+        "interface A{fn f()->i64;} struct S{} impl S{fn f(self)->bool{return false;}} fn g(s:S)->A{return s;}",
+        "interface A{fn f()->i64;} fn accept<T:A>(x:T)->T{return x;} fn main()->i64{return accept(1);}",
+        "interface A{fn f()->i64;} fn accept<T:A>(x:T)->T{return x;} fn main()->i64{return accept::<i64>(1);}",
+        "interface A{fn f()->i64;} fn g(a:A)->i64{return a.unknown();}",
     ] {
         assert!(compile(s.as_bytes()).is_err(), "{s}");
     }
@@ -29,7 +29,7 @@ fn invalid() {
 
 #[test]
 fn method_signatures_and_assertion() {
-    let src = "interface Paint{fn paint(self, x:i64)->void;}
+    let src = "interface Paint{fn paint(x:i64)->void;}
         #[implements(Paint)] struct Canvas{}
         impl Canvas{ fn paint(self, value:i64)->void{let _=10/value;} }
         fn render(p:Paint)->void{p.paint(2);return;}
@@ -40,8 +40,8 @@ fn method_signatures_and_assertion() {
 
 #[test]
 fn reflection_and_structural_assignment() {
-    let src = "interface A{fn value(self)->i64;}
-        interface B{fn value(self)->i64;}
+    let src = "interface A{fn value()->i64;}
+        interface B{fn value()->i64;}
         enum E{One,Two}
         impl E{fn value(self)->i64{return match self{.One=>1,.Two=>2};}}
         #[pure] fn supports(t:type)->bool{return implements(t,A);}
@@ -54,7 +54,7 @@ fn reflection_and_structural_assignment() {
 #[test]
 fn namespaced() {
     assert_eq!(
-        run("module ui{interface A{fn draw(self)->i64;}
+        run("module ui{interface A{fn draw()->i64;}
         #[implements(A)] struct S{}
         impl S{fn draw(self)->i64{return 7;}}
         fn take(x:A)->i64{return x.draw();}}
@@ -65,8 +65,8 @@ fn namespaced() {
 
 #[test]
 fn multiple_bounds_and_method_results() {
-    let src = "interface Values{fn values(self)->Vec<i64>;}
-        interface Ready{fn ready(self)->bool;}
+    let src = "interface Values{fn values()->Vec<i64>;}
+        interface Ready{fn ready()->bool;}
         struct S{}
         impl S{
             fn values(self)->Vec<i64>{return Vec<i64>(1,2,3);}
@@ -85,7 +85,7 @@ fn multiple_bounds_and_method_results() {
 #[test]
 fn dispatch_evaluates_inputs_once() {
     let m = compile(
-        br#"interface A{fn value(self, x:i64)->i64;}
+        br#"interface A{fn value(x:i64)->i64;}
         struct S{}
         struct T{}
         impl S{fn value(self,x:i64)->i64{return x;}}
@@ -106,4 +106,59 @@ fn dispatch_evaluates_inputs_once() {
             Ok(Step::Returned(Value::I64(42)))
         ]
     );
+}
+
+#[test]
+fn reference_method_sets_and_interface_upcasts_preserve_identity() {
+    let src = r#"
+        interface Read {fn get_value()->i64;}
+        interface Counter:Read {fn add(n:i64);}
+        struct C { n:i64 }
+        impl C {
+            fn get_value(self)->i64{self.n}
+            fn add(&mut self,n:i64){self.n+=n;}
+        }
+        fn edit(it:Counter)->Read { it.add(1); it }
+        fn main()->i64 {
+            let mut c=C{n:40};
+            let reader=edit(&mut c);
+            c.add(1);
+            reader.get_value()
+        }"#;
+    assert_eq!(run(src), Value::I64(42));
+    for arg in ["c", "&c"] {
+        assert!(
+            compile(
+                src.replace("edit(&mut c)", &format!("edit({arg})"))
+                    .as_bytes()
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn inferred_ref_can_call_value_methods_through_an_interface() {
+    assert_eq!(
+        run(r#"
+        interface Read { fn read()->i64; }
+        struct C { n:i64 }
+        impl C { fn read(self)->i64 {self.n} }
+        fn main()->i64{
+            let mut c=C{n:0};
+            let reader:Read=&c;
+            c.n=42;
+            reader.read()
+        }
+    "#),
+        Value::I64(42)
+    );
+}
+
+#[test]
+fn requirements_omit_receivers() {
+    for receiver in ["self", "&self", "&mut self", "mut self"] {
+        let source = format!("interface Read {{ fn read({receiver})->i64; }}");
+        assert_eq!(compile(source.as_bytes()).unwrap_err().code, "E235");
+    }
 }

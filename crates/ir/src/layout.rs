@@ -36,6 +36,7 @@ pub enum Kind {
     Interface(Vec<Variant>),
     Struct(Variant),
     Ref(Type),
+    MutRef(Type),
     Array(Type),
     Map(Type, Type),
     Opaque,
@@ -181,7 +182,7 @@ impl Registry {
         Ok(())
     }
     pub fn expose(&mut self, name: &str) -> Result<(), Trap> {
-        if name.len() > 512 || self.exports.len() >= MAX_FUNCTIONS {
+        if name.len() > 512 || self.exports.len() >= MAX_CODE {
             return Err(Trap::HeapLimit);
         }
         self.exports.insert(name.into());
@@ -528,11 +529,15 @@ impl Registry {
                         let [(_, ty)] = v.fields.as_slice() else {
                             return Err("invalid interface payload");
                         };
+                        let owner = match self.descriptor(*ty).map(|d| &d.kind) {
+                            Some(Kind::Ref(inner) | Kind::MutRef(inner)) => *inner,
+                            _ => *ty,
+                        };
                         if v.shape != Shape::Tuple
                             || !receivers.insert(*ty)
                             || self.name(*ty) != v.name
                             || !matches!(
-                                self.descriptor(*ty).map(|d| &d.kind),
+                                self.descriptor(owner).map(|d| &d.kind),
                                 Some(Kind::Struct(_) | Kind::Enum(_) | Kind::Opaque)
                             )
                         {
@@ -549,7 +554,6 @@ impl Registry {
                     if inputs.len() > 15
                         || !self.valid(result)
                         || inputs.iter().any(|&t| !self.valid(t))
-                        || captures.len() > MAX_FUNCTIONS
                     {
                         return Err("invalid closure signature");
                     }
@@ -563,7 +567,7 @@ impl Registry {
                         }
                     }
                 }
-                Kind::Ref(t) | Kind::Array(t) if !self.valid(t) => {
+                Kind::Ref(t) | Kind::MutRef(t) | Kind::Array(t) if !self.valid(t) => {
                     return Err("invalid element type");
                 }
                 Kind::Map(k, v) if !self.valid(k) || !self.valid(v) => {

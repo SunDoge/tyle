@@ -219,7 +219,7 @@ impl<'a> Builder<'a> {
                     declaration: t.span,
                     handle: None,
                     reg: copy,
-                    mutable: false,
+                    mutable: f.mutable_params.contains(&i),
                     constant: None,
                 },
             );
@@ -244,7 +244,13 @@ impl<'a> Builder<'a> {
             &mut self.namespace,
             f.name.text.split_once("::").map(|(m, _)| m),
         );
+        let previous_addresses = self.addressed.replace(&f.addressed);
+        for &i in &f.mutable_params {
+            let name = f.params[i].0;
+            self.promote(name, self.lookup(name.text).unwrap().reg, true)?;
+        }
         let expansion = self.fragment(&f.body, f.result, f.name.span)?;
+        self.addressed = previous_addresses;
         self.namespace = previous;
         self.scopes = scopes;
         self.callback = old;

@@ -24,7 +24,6 @@ pub(crate) struct Signature {
     pub vars: Vec<String>,
     pub inputs: Vec<String>,
     pub labels: Vec<String>,
-    pub mutable_params: Vec<usize>,
     pub result: String,
 }
 fn unresolved(span: Span) -> Diagnostic {
@@ -50,6 +49,13 @@ pub(crate) fn array_length(size: &Token, lengths: &BTreeMap<String, usize>) -> R
         })
 }
 pub(crate) fn canonical(name: &str, args: &[&str]) -> String {
+    if let [inner] = args {
+        match name {
+            "&" => return format!("&{inner}"),
+            "&mut" => return format!("&mut {inner}"),
+            _ => {}
+        }
+    }
     if name == "fn"
         && let Some((result, params)) = args.split_last()
     {
@@ -60,6 +66,12 @@ pub(crate) fn canonical(name: &str, args: &[&str]) -> String {
 
 // Split at outer commas only. An arrow never closes a generic argument.
 fn parts(s: &str) -> (&str, Vec<&str>) {
+    if let Some(inner) = s.strip_prefix("&mut ") {
+        return ("&mut", vec![inner]);
+    }
+    if let Some(inner) = s.strip_prefix('&') {
+        return ("&", vec![inner]);
+    }
     let (head, tail) = if let Some(t) = s.strip_prefix("fn(") {
         ("fn", t)
     } else if let Some(t) = s.strip_prefix('(') {
@@ -118,7 +130,7 @@ impl Solution<'_> {
         } else {
             let (a, params) = parts(formal);
             let (b, args) = parts(actual);
-            if a == b && params.len() == args.len() {
+            if (a == b || a == "&" && b == "&mut") && params.len() == args.len() {
                 for (p, v) in params.into_iter().zip(args) {
                     self.unify(p, v, span)?;
                 }
@@ -233,7 +245,6 @@ impl<'a> Builder<'a> {
             )?),
             Arguments::Registers(_) => None,
         };
-        let pending = self.pending_writes.len();
         let mut evidence = Vec::new();
         let mut numbers = Vec::new();
         for source in 0..count {
@@ -244,14 +255,11 @@ impl<'a> Builder<'a> {
                 .checked_sub(formal.len())
                 .ok_or_else(|| limit(span))?;
             let context = solution.expected(formal);
-            let mutable = sig.mutable_params.binary_search(&index).is_ok();
             let (r, location) = match args {
                 Arguments::Expressions(_) => {
                     let arg = ordered.as_ref().unwrap()[source].1;
                     locations[index] = arg.span;
-                    if mutable {
-                        (self.mutable_input(arg)?, arg.span)
-                    } else if let Expression::Number(n) = arg.kind
+                    if let Expression::Number(n) = arg.kind
                         && n.suffix.is_none()
                         && context.is_none()
                     {
@@ -261,16 +269,8 @@ impl<'a> Builder<'a> {
                         numbers.push((formal, r, pc, arg.span, n));
                         inputs[index] = r;
                         continue;
-                    } else {
-                        (self.contextual(arg, context)?, arg.span)
                     }
-                }
-                Arguments::Registers(_) if mutable => {
-                    return Err(diag(
-                        "E268",
-                        "mut parameters require explicit arguments",
-                        span,
-                    ));
+                    (self.contextual(arg, context)?, arg.span)
                 }
                 Arguments::Registers(rs) => (rs[index], span),
             };
@@ -314,10 +314,6 @@ impl<'a> Builder<'a> {
                 span,
             )?;
         }
-        self.pending_writes.truncate(pending);
-        for &i in &f.mutable_params {
-            self.check_mut_type(inputs[i], f.params[i].1, locations[i])?;
-        }
-        self.direct_call(id, f, inputs, span)
+        self.emit_call(id, f.result, inputs.into(), span)
     }
 }

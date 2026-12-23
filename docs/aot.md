@@ -297,7 +297,7 @@ Rust 调用 Tyle 导出时，顶层 `Vec<T>` 和 `Map<K,V>` 参数分别接受 `
 | `Settings`、`Edit` | `panel::types::Settings`、`panel::types::Edit` |
 | `Option<T>`、`Result<T,E>` | 标准库同名类型 |
 | `Page<str>`、`Reply<Page<str>>` | 具体类型 `types::Page__str`、`types::Reply__Page__str` |
-| `Ref<T>` | `std::rc::Rc<std::cell::RefCell<T>>`，要求 T 是 Sendable 数据 |
+| `&mut T` | `std::rc::Rc<std::cell::RefCell<T>>`，要求 T 是 Sendable 数据 |
 | `Vec<T>`、`Array<T,N>` | `Vec<T>`、`[T; N]` |
 | `Map<K,V>` | `Vec<(K,V)>`，保留顺序，拒绝重复键 |
 | 复合类型内的 `str`、`bytes` | `String`、`Vec<u8>` |
@@ -332,6 +332,8 @@ assert_eq!(result, Err("font too small".into()));
 
 ### 在 Rust 与 Tyle 之间共享 Ref
 
+C AOT 支持脚本内的只读和可写引用、字段和数组元素取址。Rust AOT 边界仅支持整值 `&mut T`。同一模块中，涉及 Rust 绑定的引用特化使用 Rc 存储，无法表示字段、元素或只读视图，编译器会拒绝这类转换。需要将字段地址传给 Rust 时可使用 VM 的 `Heap::read_ref` 和 `Heap::write_ref`。
+
 [编辑器示例](../examples/aot-rust/src/main.rs)由 Rust 持有当前设置。Tyle 的 `apply_edit` 先调用宿主持久化，成功后才调用 `current.set(saved)`。传入同一个 Rc 的多个克隆会访问同一份数据。执行期间已发生的修改在 Trap、业务错误或取消后仍然有效。需要事务语义时请像示例一样把修改放在所有可能失败的步骤之后。
 
 ```rust
@@ -364,7 +366,7 @@ Window 通过 `opaque Window` 和 `impl Window { import fn ... }` 加入模块�
 [编辑器](../examples/aot-rust/panel.tyl)把共享设置捕获到闭包中。Rust 保存这个返回值，在后续事件中调用它。
 
 ```tyl
-pub fn on_apply(current: Ref<Settings>) -> fn(Edit) -> Result<Settings, str> {
+pub fn on_apply(current: &mut Settings) -> fn(Edit) -> Result<Settings, str> {
     [current] |edit| apply_edit(current, edit)
 }
 ```

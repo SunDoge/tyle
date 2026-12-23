@@ -1,5 +1,5 @@
-interface Draw { fn draw(self, scale:i64) -> i64; }
-interface Widget: Draw { fn visible(self) -> bool; }
+interface Draw { fn draw(scale:i64) -> i64; }
+interface Widget: Draw { fn visible() -> bool; }
 struct Label { width: i64 }
 impl Label {
     fn draw(self, scale: i64) -> i64 { self.width * scale }

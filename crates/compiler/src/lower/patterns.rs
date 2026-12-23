@@ -197,7 +197,6 @@ impl<'a> Builder<'a> {
             fields.iter().map(|(n, e)| (*n, e)),
             layout.len(),
             |i| arguments::Formal {
-                mutable: false,
                 name: &layout[i].0,
                 annotation: Annotation::plain(layout[i].1),
                 default: defaults.get(&(ty, tag, i)),
@@ -226,7 +225,7 @@ impl<'a> Builder<'a> {
             _ => None,
         });
         let fixed = expected.and_then(|a| self.types.fixed_array(a.ty));
-        if vector.is_none() && (!(1..=256).contains(&n) || fixed.is_some_and(|(_, len)| len != n)) {
+        if fixed.is_some_and(|(_, len)| len != n) {
             return Err(diag(
                 "E261",
                 "invalid fixed array length or initializer count",
@@ -246,7 +245,12 @@ impl<'a> Builder<'a> {
         if let Some((ty, _)) = vector {
             return self.native(Native::Array(ty), regs, s);
         }
-        let element = elem.ok_or_else(|| mismatch(s))?;
+        let element =
+            elem.ok_or_else(|| diag("E261", "empty list requires a Vec<T> context", s))?;
+        if fixed.is_none() && repeat.is_none() {
+            let ty = self.specialization("Vec", &[element], s)?;
+            return self.native(Native::Array(ty), regs, s);
+        }
         let ty =
             self.specialize_names("Array", vec![self.types.name(element), &n.to_string()], s)?;
         let dst = self.reg(ty, s)?;

@@ -1,0 +1,35 @@
+struct Config { port: i64, debug: bool }
+
+impl Config {
+    fn enable_debug(&mut self) {
+        self.debug = true;
+    }
+}
+
+fn load(data: str, out: &mut Config) -> Result<i64, str> {
+    out.* = json::decode(Config, data)?;
+    .Ok(out.port)
+}
+
+fn settings() -> Result<&mut Config, str> {
+    let mut config = Config { port: 8080, debug: false };
+    let alias = &mut config;
+    let _ = load("{\"port\":42,\"debug\":false}", &mut config)?;
+    config.enable_debug();
+    .Ok(alias)
+}
+
+fn read_port(port: &i64) -> i64 {
+    port.*
+}
+
+fn main() -> i64 {
+    match settings() {
+        .Ok(config) => if config.debug {
+            read_port(&config.port)
+        } else {
+            0
+        },
+        .Err(_) => -1,
+    }
+}

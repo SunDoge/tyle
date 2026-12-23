@@ -25,7 +25,24 @@ fn expiration_preserves_total_fuel_and_terminal_state() {
 
 #[test]
 fn all_fuel_boundaries_match_unsliced_execution() {
+    let dispatch = r#"
+        interface Number { fn number(delta:i64=1)->i64; }
+        struct A{} impl A {fn number(self, n:i64)->i64{10+n}}
+        struct B{} impl B {fn number(self, n:i64)->i64{20+n}}
+        struct C{} impl C {fn number(self, n:i64)->i64{30+n}}
+        struct D{} impl D {fn number(self, n:i64)->i64{40+n}}
+        fn read(x:Number)->i64{x.number()}
+        fn main()->i64{read(A{})+read(B{})+read(C{})+read(D{})}
+    "#;
+    let m = compile(dispatch.as_bytes()).unwrap();
+    let mut slots = [Slot::default(); 256];
+    let mut frames = [Frame::default(); 64];
+    assert_eq!(
+        Vm::new(&m, &mut slots, &mut frames).call("main", &[], 10000),
+        Ok(Value::I64(104))
+    );
     for source in [
+        dispatch,
         "fn id(n:i64)->i64{n} fn sq(n:i64)->i64{n*n} fn inc(n:i64)->i64{n+1} fn main()->i64{sq(inc(id(2)))}",
         "fn inc(n:i64)->i64{n+1} fn main()->i64{inc(9223372036854775807)}",
         "fn main()->i64{let mut x=13;let mut i=0;while i<10{if x<127{x=x*3+7;}else{x=x-97;}i=i+1;}x}",

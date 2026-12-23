@@ -55,7 +55,7 @@ fn generic_method_and_gui_labels() {
 
 #[test]
 fn interface_uses_declared_labels_and_not_concrete_parameter_names() {
-    let src = "interface Paint{fn paint(self,width:i64,height:i64)->i64;}
+    let src = "interface Paint{fn paint(width:i64,height:i64)->i64;}
         struct Canvas{} impl Canvas{fn paint(self,w:i64,h:i64)->i64{w*10+h}}
         fn render(p:Paint)->i64{p.paint(height:2,width:4)}
         fn main()->i64{render(p:Canvas{})}";
@@ -144,7 +144,7 @@ fn defaults_are_checked_before_use() {
         "struct S {x:i64,y:i64=0} fn f()->S{S{}}",
         "struct S {x:i64=0} fn f(s:S)->bool{s==s}",
         "#[derive(Eq)] struct S {x:Vec<i64>}",
-        "#[derive(Eq)] enum E { Value(Ref<i64>) }",
+        "#[derive(Eq)] enum E { Value(&mut i64) }",
         "enum E{A{x:i64=1}} fn f(e:E)->i64{match e{.A{}=>1}}",
     ] {
         assert!(compile(src.as_bytes()).is_err(), "{src}");
@@ -159,7 +159,7 @@ fn generic_method_interface_and_trailing_defaults() {
     );
     assert_eq!(
         run("
-        interface Paint{fn paint(self,width:i64=40)->i64;}
+        interface Paint{fn paint(width:i64=40)->i64;}
         struct Canvas{} impl Canvas{fn paint(self,w:i64=2)->i64{w}}
         fn render(p:Paint)->i64{p.paint()}
         fn main()->i64{render(Canvas{})+Canvas{}.paint()}"),

@@ -74,7 +74,7 @@ fn reject_before_execution_and_check_registry_identity() {
 #[test]
 fn non_sendable_types_are_rejected_even_in_inactive_variants() {
     let src = r#"
-        enum Event { Empty, Local(Vec<Ref<i64>>) }
+        enum Event { Empty, Local(Vec<&mut i64>) }
         pub fn build() -> Event {Event::Empty}
         pub fn handle(e:Event) -> i64 {1}
     "#;
@@ -173,9 +173,9 @@ fn refuse_private_entries_and_local_capabilities() {
     for ty in [
         "Window",
         "Map<str,Window>",
-        "Ref<bool>",
+        "&mut bool",
         "fn(i64)->i64",
-        "Vec<Ref<u8>>",
+        "Vec<&mut u8>",
     ] {
         let text = format!("opaque Window; #[sendable] pub fn test(x:{ty})->bool{{true}}");
         let err = tyle::Module::compile(text).err().unwrap();

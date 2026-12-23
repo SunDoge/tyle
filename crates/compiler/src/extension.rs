@@ -8,6 +8,8 @@ pub struct FunctionView<'a> {
     pub name: &'a str,
     pub span: Span,
     pub params: &'a [(Token<'a>, Annotation)],
+    /// Indices of locally mutable parameters. The call ABI is by value.
+    pub mutable_params: &'a [usize],
     /// Checked default expressions keyed by zero-based parameter index.
     pub defaults: &'a BTreeMap<usize, Expr<'a>>,
     pub result: Annotation,
@@ -121,6 +123,7 @@ impl Compiler {
                     name: f.name.text,
                     span: f.name.span,
                     params: &f.params,
+                    mutable_params: &f.mutable_params,
                     defaults: &f.defaults,
                     result: f.result,
                     body: &f.body,

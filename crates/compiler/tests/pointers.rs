@@ -247,7 +247,7 @@ fn opaque_methods_require_grants_and_dispatch_through_interfaces() {
             fn double(self)->i64 { self.width() }
         }
         opaque Window;
-        interface Sized { fn width(self, scale:i64)->i64; }
+        interface Sized { fn width(scale:i64)->i64; }
         fn via(w:Sized)->i64 { w.width(scale: 3) }
         fn run(w:Window)->i64 { w.double() + via(w) }
     "#,
@@ -281,7 +281,7 @@ fn imported_methods_require_immutable_opaque_receivers() {
     for source in [
         "impl W{import fn f(self);} struct W{}",
         "enum W{A} impl W{import fn f(self);}",
-        "interface W{import fn f(self);}",
+        "interface W{import fn f();}",
         "opaque W; impl W{import fn f(mut self);}",
         "opaque W; impl W{import fn f(self);fn f(self){}}",
         "opaque W; impl W{import fn f(self){} }",

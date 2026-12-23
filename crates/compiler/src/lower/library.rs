@@ -86,7 +86,7 @@ impl<'a> Builder<'a> {
         use Library::*;
         let t = self.regs[r];
         let kind = self.types.descriptor(t).map(|d| &d.kind);
-        if let Some(Kind::Ref(element)) = kind {
+        if let Some(Kind::Ref(element) | Kind::MutRef(element)) = kind {
             return match (name.text, args) {
                 ("get", []) => self.native(Native::RefGet, vec![r], s).map(Some),
                 ("set", [value]) => {
@@ -164,12 +164,7 @@ impl<'a> Builder<'a> {
                 ("len", []) => return self.literal(Value::I64(n as i64), s).map(Some),
                 ("is_empty", []) => return self.literal(Value::Bool(false), s).map(Some),
                 ("[]", [index]) => {
-                    if let Expression::Number(num) = index.kind
-                        && let Value::I64(i) = num.value(None, index.span)?
-                    {
-                        let k = usize::try_from(i).ok().filter(|&k| k < n).ok_or_else(|| {
-                            diag("E262", "fixed array index out of bounds", index.span)
-                        })?;
+                    if let Some(k) = Self::fixed_index(index, n)? {
                         let out = self.reg(element, s)?;
                         self.emit(Op::Read(out, r, 0, k), s);
                         return Ok(Some(out));

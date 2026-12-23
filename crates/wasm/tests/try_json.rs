@@ -309,7 +309,11 @@ fn pipeline_fuel_parity() {
 }
 
 #[test]
-fn mutable_parameter_writeback() {
+fn local_mutation_and_shared_references() {
+    check(
+        include_str!("../../../examples/references.tyl"),
+        Ok(Value::I64(42)),
+    );
     check(
         include_str!("../../../examples/mut_params.tyl"),
         Ok(Value::I64(42)),

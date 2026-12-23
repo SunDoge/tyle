@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAGIC: &[u8] = b"TYLE\x01";
+const MAGIC: &[u8] = b"TYLE\x02";
 const LIMIT: usize = 16 << 20;
 
 #[derive(Debug, snafu::Snafu)]

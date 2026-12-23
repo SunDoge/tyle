@@ -17,6 +17,7 @@ impl<'a> Builder<'a> {
                     | Native::Start(..)
                     | Native::Suspend(..)
                     | Native::RefNew(_)
+                    | Native::RefProject(..)
                     | Native::RefGet
                     | Native::RefSet
                     | Native::RefPush
@@ -53,7 +54,7 @@ impl<'a> Builder<'a> {
             .and_then(|t| self.types.descriptor(t))
             .map(|d| &d.kind)
         {
-            Some(Kind::Array(t) | Kind::Ref(t)) => Some(Annotation::plain(*t)),
+            Some(Kind::Array(t) | Kind::Ref(t) | Kind::MutRef(t)) => Some(Annotation::plain(*t)),
             _ => None,
         };
         let regs = args
@@ -95,7 +96,7 @@ impl<'a> Builder<'a> {
                 let ty = self.types.lookup(name).ok_or_else(|| unknown(name, s))?;
                 match self.types.descriptor(ty).map(|d| &d.kind) {
                     Some(Kind::Array(_)) => Native::Array(ty),
-                    Some(Kind::Ref(_)) => Native::RefNew(ty),
+                    Some(Kind::Ref(_) | Kind::MutRef(_)) => Native::RefNew(ty),
                     Some(Kind::Map(..)) => Native::Map(ty),
                     _ => return Err(mismatch(s)),
                 }

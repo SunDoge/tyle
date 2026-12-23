@@ -452,7 +452,7 @@ fn native(
         if matches!(op, Close(..) | ClosureIs(_) | Capture(..))
             || matches!(
                 types.descriptor(f.regs[*r]).map(|d| &d.kind),
-                Some(Kind::Opaque | Kind::Ref(_))
+                Some(Kind::Opaque | Kind::MutRef(_))
             )
         {
             code.push_str("ty_debit(s,1);");
@@ -717,10 +717,24 @@ fn native(
             usize::from(!matches!(op, Keys(_)))
         ),
         Library(Lib::ContainsKey) => format!("ty_num(ty_find({},{})!=SIZE_MAX)", obj(), y()),
+        RefProject(out, field) => {
+            if bindings
+                .rust
+                .as_ref()
+                .is_some_and(|bridge| bridge.rust_cell(f.regs[a[0]]) || bridge.rust_cell(*out))
+            {
+                return Err("Rust Rc<RefCell<T>> cannot represent a projected reference".into());
+            }
+            match field {
+                Some(i) => format!("ty_cell_project(s,{},ty_num({i}))", x()),
+                None if a.len() == 2 => format!("ty_cell_project(s,{},{})", x(), y()),
+                None => x(),
+            }
+        }
         RefNew(_) => format!("ty_record(s,TY_CELL,0,{})", args(a)),
-        RefGet => format!("{}->fields.data[0]", obj()),
+        RefGet => format!("ty_cell_get(s,{})", obj()),
         RefSet => {
-            write!(code, "{}->fields.data[0]={};", obj(), y()).unwrap();
+            write!(code, "ty_cell_set(s,{},{});", obj(), y()).unwrap();
             "ty_num(1)".into()
         }
         RefInsertUnique | RefRemoveValue => format!(
@@ -732,7 +746,7 @@ fn native(
         RefPush => {
             write!(
                 code,
-                "{}->fields.data[0]=ty_update(s,{}->fields.data[0],ty_num(0),{});",
+                "ty_cell_set(s,{},ty_update(s,ty_cell_get(s,{}),ty_num(0),{}));",
                 obj(),
                 obj(),
                 y()

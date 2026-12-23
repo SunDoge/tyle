@@ -1,19 +1,15 @@
-fn swap<T>(mut a: T, mut b: T) {
-    let tmp = a;
-    a = b;
-    b = tmp;
+fn increment(mut n: i64) -> i64 {
+    n += 1;
+    n
 }
 
-fn advance(mut n: i64, by: i64 = 1) -> i64 {
-    let old = n;
-    n += by;
-    old
+fn update(n: &mut i64) {
+    n.* += 1;
 }
 
 fn main() -> i64 {
-    let mut x = 10;
-    let mut y = 30;
-    swap(mut x, mut y);
-    let _ = advance(by: 2, n: mut x);
-    x + y
+    let mut count = 20;
+    let next = increment(count);
+    update(&mut count);
+    count + next
 }

@@ -23,6 +23,7 @@ fn generic_pairs(t: &[&str]) -> Vec<bool> {
                     pairs[j] = true;
                 }
             }
+            "&" if i > 0 && matches!(t[i - 1], "<" | "," | "(" | "->" | "&") => {}
             ";" | "{" | "}" | "=" | "==" | "!=" | "=>" | "&" | "|" | "|>" => stack.clear(),
             _ => {}
         }
@@ -199,7 +200,12 @@ pub fn format(s: &str) -> Result<String, String> {
         }
         tight = matches!(cur, "!" | "~")
             || generic[i] && cur == "<"
-            || cur == "-"
+            || tight && prev == "&" && cur == "&"
+            || matches!(cur, "-" | "&")
+                && !(prev == "*" && i >= 2 && t[i - 2] == ".")
+                && !joined
+                && prev != "."
+                && next != "="
                 && !(word(prev) && !matches!(prev, "return" | "break" | "in")
                     || matches!(prev, ")" | "}" | "]" | "?"));
         if generic[i] {
@@ -376,6 +382,33 @@ mod tests {
         let out = format(src).unwrap();
         for op in ["<<=", "|=", "&&", ">=", "||", "<=", "+=", ">>", "!false"] {
             assert!(out.contains(op), "{out}");
+        }
+        assert_eq!(format(&out).unwrap(), out);
+        tyle_compiler::compile(out.as_bytes()).unwrap();
+    }
+    #[test]
+    fn reference_operators_keep_their_precedence() {
+        let src =
+            "fn main()->i64{let mut x=3;let p:&mut i64 = &mut x;p.*+=1;p.* *=2;(p.* & 7) * p.*}";
+        let out = format(src).unwrap();
+        for op in ["&mut x", "p.* += 1", "p.* *= 2", "(p.* & 7) * p.*"] {
+            assert!(out.contains(op), "{out}");
+        }
+        assert_eq!(format(&out).unwrap(), out);
+        tyle_compiler::compile(out.as_bytes()).unwrap();
+    }
+    #[test]
+    fn reference_types_inside_generics_and_receivers() {
+        let src = "struct S{x:i64}impl S{fn bump(&mut self){self.x+=1;}fn view(&self)->&i64{&self.x}}fn f(xs:Vec<&mut S>,p:&&i64)->bool{true&&false}";
+        let out = format(src).unwrap();
+        for pattern in [
+            "&mut self",
+            "&self",
+            "Vec<&mut S>",
+            "&&i64",
+            "true && false",
+        ] {
+            assert!(out.contains(pattern), "{out}");
         }
         assert_eq!(format(&out).unwrap(), out);
         tyle_compiler::compile(out.as_bytes()).unwrap();

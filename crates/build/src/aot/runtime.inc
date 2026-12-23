@@ -186,6 +186,51 @@ TY_API TyValue ty_record(TyIsolate *s, enum TyKind kind, size_t tag, size_t n,
         ty_append(s, o, values[j]);
     return (TyValue){tag, o};
 }
+// Cells keep the root alive. A projection holds its parent and a checked
+// logical index. Rebuild immutable records and vectors before committing.
+static TyValue ty_cell_access(TyIsolate *s, TyObject *cell, const TyValue *write) {
+    TyValue parents[64];
+    size_t indices[64], depth = 0;
+    while (cell->size == 2) {
+        if (depth == 64) ty_fail(s, "T002 StackLimit");
+        ty_debit(s, 1);
+        uint64_t index = cell->fields.data[1].bits;
+        if (index > SIZE_MAX) ty_fail(s, "T012 Bounds");
+        indices[depth++] = (size_t)index;
+        cell = cell->fields.data[0].obj;
+    }
+    TyValue value = cell->fields.data[0];
+    for (size_t i = depth; i-- > 0;) {
+        if (indices[i] >= value.obj->size) ty_fail(s, "T012 Bounds");
+        parents[i] = value;
+        value = value.obj->fields.data[indices[i]];
+    }
+    if (write) {
+        TyValue next = *write;
+        for (size_t i = 0; i < depth; ++i) {
+            TyObject *old = parents[i].obj;
+            ty_debit(s, old->size);
+            TyValue copy = ty_record(s, old->kind, parents[i].bits, old->size, old->fields.data);
+            copy.obj->fields.data[indices[i]] = next;
+            next = copy;
+        }
+        cell->fields.data[0] = next;
+    }
+    return value;
+}
+TY_API TyValue ty_cell_get(TyIsolate *s, TyObject *cell) {
+    if (cell->size == 1) return cell->fields.data[0];
+    return ty_cell_access(s, cell, NULL);
+}
+TY_API void ty_cell_set(TyIsolate *s, TyObject *cell, TyValue value) {
+    if (cell->size == 1) cell->fields.data[0] = value;
+    else ty_cell_access(s, cell, &value);
+}
+TY_API TyValue ty_cell_project(TyIsolate *s, TyValue parent, TyValue index) {
+    TyValue ref = ty_record(s, TY_CELL, 0, 2, (TyValue[]){parent, index});
+    ty_cell_get(s, ref.obj);
+    return ref;
+}
 TY_API TyValue ty_join(TyIsolate *s, size_t n, const TyValue *parts, TyObject *sep) {
     size_t len = 0;
     if (sep && n>1) {

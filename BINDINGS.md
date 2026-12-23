@@ -172,7 +172,7 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 - Rust 自由函数上的 `#[tyle::export]` 生成同名模块，提供 `declaration()` 与 `grant(&module, &mut vm.runtime, cost)`。声明由宿主在编译前拼入源文件，成本在导入执行前扣除。用 `vm.runtime.link(&module)` 在启动前检查所有导入。注册过宏绑定的 Runtime 只接受当前注册表，替换模块后重新创建 Runtime 并显式授权。
 - `#[derive(Tyle)] #[tyle(opaque)]` 为具体 Rust 结构体或枚举生成同名 opaque 声明。字段保持私有。高层绑定只接受 `Arc<T>`，不能直接传入 T、&T 或 Box<T>。借用对象使用底层 [tyle::vm::HostPtr](RUNTIME.md#rust-对象与动态分发)。
 
-- `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/tests/bindings.rs)。
+- `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。例如 Rust 的 `fn draw(&self, scale: i64) -> i64` 生成接口签名 `fn draw(scale: i64) -> i64`，适配器实现保留 `self`。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/tests/bindings.rs)。
 - 绑定宏依赖 Rust crate 名 `tyle`。生成的声明参与正常的名称检查和语法检查，源位置按拼接后的文本计算。程序员仍需选择权限、执行预算和宿主对象的生命周期。
 
 ## 导出 opaque 方法

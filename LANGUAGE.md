@@ -122,54 +122,60 @@ pub fn run(x: i64) -> i64 { return adjust(x); }
 
 `let x = 1;` 声明不可重新赋值的绑定。`let mut x: i64 = 1;` 允许之后对 x 同型赋值。两种写法都必须初始化，类型标注可省略。丢弃结果仍写 `let _ = expr;`。
 
-### 可写参数（Preview）
+### 按值传参和共享引用（Preview）
 
-普通具名脚本函数的参数默认只读。需要写回调用方时，声明和调用都写 `mut`。命名实参写作 `n: mut count`。
+普通参数按值传递，默认只读。`fn increment(mut n: i64)` 允许在函数内修改 n 的局部副本。调用时写 `increment(n)`，返回时调用方的变量保持原值。此前的 `increment(mut n)` 已移除。要修改调用方的值，声明 `&mut T` 参数并传入 `&mut n`。
 
 ```tyle
-fn advance(mut n: i64, by: i64 = 1) -> i64 {
-    let old = n;
-    n += by;
-    old
+fn increment(mut n: i64) -> i64 {
+    n += 1;
+    n
+}
+
+fn bump(p: &mut i64) {
+    p.* += 1;
 }
 
 fn main() -> i64 {
     let mut count = 20;
-    let before = advance(n: mut count, by: 2);
-    before + count
+    let next = increment(count);
+    bump(&mut count);
+    count + next
 }
 ```
 
-- 可写实参必须是同型可变绑定，可以转传 `mut` 形参。字段、下标、临时表达式都不能作为写回目标。可写形参必须显式传入，不能有默认值。
-- 实参按源码顺序求值。遇到 `mut count` 后，其余实参可读取 count，但不能再写它或把它传给另一个写回位置。可变方法接收者也遵守这条规则。
-- 与 `mut self` 一样，函数操作局部副本，正常返回时按形参顺序写回。提前 `return`、`?` 返回的 Err 或 None 都会写回。Trap 中止调用，不回滚 Ref 或宿主对象已经发生的内部修改。
-- 支持[泛型和多个可写参数](examples/mut_params.tyl)。只支持直接调用，不能转成函数值或作为 task 入口。方法只支持 `mut self`。宿主导入、纯函数和尾随块函数暂不支持可写形参。底层 VM 返回内部元组，宿主需要普通返回值时可调用脚本包装函数。
+- `&x` 始终生成只读引用 `&T`，即使 x 是可变绑定。只有可写位置才能使用 `&mut x`，结果为 `&mut T`。可写引用能传给只读参数，反向转换禁止。类型名也能用作值，例如 `type_of(&mut count) == &mut i64`。
+- `let p = &mut count;` 允许通过 `p.* += 1;` 修改 count，p 本身不能重新赋值。引用由 GC 管理，允许同时持有多个可写引用，允许从函数返回，没有独占借用和生命周期标注。
+- 用 `p.*` 读取值，用 `p.* = value;` 写入。引用可从函数返回，或用 `[p = &x]` 捕获。多次取址、原变量和已有引用共享更新。循环中每次执行的声明都有独立存储。
+- `&user.name` 和 `&user.tags[i]` 可以引用字段、Vec 和 Array 元素。下标只求值一次，引用跟随根变量的当前值，重新赋值或缩短数组后访问原下标仍会检查边界。VM 最多记录 64 层路径。常量、字面量、临时值和 Map 元素不可取址。
+- `Ref(x)` 创建独立可写存储。复制引用会共享存储。引用非空，可缺失的引用写作 `Option<&T>`。不支持指针算术和整数转指针。
+- Ref 不能跨 Isolate 发送。`#[pure]` 函数禁止创建、读取或写入 Ref。普通 Ref 不自动触发 Signal 通知。
 
-### 共享引用 Ref（Preview）
-
-`Ref<T>` 持有一个可共享、由 GC 管理的值。用 `Ref(value)` 推导类型，或显式写 `Ref<T>(value)`。旧脚本需把内建 `Cell<T>` 改成 `Ref<T>`。
+### 字段和引用接收者（Preview）
 
 ```tyle
 struct User { name: str, age: i64 }
 
-fn birthday(user: Ref<User>) {
-    user.age += 1;
+impl User {
+    fn birthday(&mut self) {
+        self.age += 1;
+    }
 }
 
 fn main() -> i64 {
-    let user = Ref(User { name: "Alice", age: 41 });
-    let alias = user;
+    let mut user = User { name: "Alice", age: 41 };
+    let alias = &mut user;
     alias.name = "Bob";
-    birthday(alias);
-    user.age
+    user.birthday();
+    alias.age
 }
 ```
 
-- 复制、传参和捕获共享同一个引用。`let` 固定绑定，仍可修改引用的内容。只有把变量重新绑定到另一个引用才需要 `let mut` 或可写形参。
-- 字段和方法访问自动解引用。支持嵌套写入，例如 `panel.theme.size += 1;`。普通结构体仍用 `Point { x, ..old }` 更新。函数传参、返回和比较保持原有类型规则，没有从 `Ref<T>` 到 `T` 的隐式转换。
-- 接收者只求值一次。复合赋值在计算右侧之前读取目标字段，右侧成功后将结果写入最近一层 Ref，保留此时其他字段的值。右侧触发 Trap 时，之前已生效的独立写入仍然可见。
-- `get()` 取得值快照，其中嵌套的引用仍然共享。`set(value)` 替换整个值。Ref 自带的方法优先，同名的载荷方法可通过 `get()` 取得快照后调用。直接调用载荷的 `mut self` 方法会在正常返回时写回整个接收者。
-- Ref 不能跨 Isolate 发送。`#[pure]` 函数禁止创建、读取或写入 Ref。普通 Ref 不自动触发 Signal 通知。
+- 可变结构体绑定允许直接修改字段。通过 Ref 访问字段和方法会自动解引用。普通参数和返回值没有从 `&mut T` 到 `T` 的隐式转换。Ref 自带方法优先。
+- 具体脚本方法可以声明只读的 `&self` 或可写的 `&mut self`。调用时支持自动取址，可写接收者要求可写存储。值接收者在求值实参之前复制，引用接收者能看到实参求值过程中的更新。引用接收者中的修改立即可见。
+- 支持嵌套写入，例如 `panel.theme.size += 1;`。接收者只求值一次，复合赋值先读取目标字段，右侧成功后更新该字段并保留其他字段的新值。发生 Trap 时，之前已完成的写入仍然可见。
+
+[配置加载示例](examples/references.tyl)用 `load(data, &mut config)` 接收解析结果，并从函数返回指向同一配置的引用。
 
 ## 容器操作
 
@@ -178,11 +184,27 @@ fn main() -> i64 {
 | `Vec<T>` | 动态长度，堆上保存，`push` 返回新值 | `let xs: Vec<i64> = [1, 2];` 或 `Vec<i64>()` |
 | `Array<T, N>` | 长度属于类型，按值内联存储 | `let rgb: Array<u8, 3> = [1, 2, 3];` |
 
-旧版单参数 `Array<T>` 统一改为 `Vec<T>`。两种容器之间没有隐式转换。没有目标类型时，`[1, 2]` 推导为 `Array<i64, 2>`。空字面量 `[]` 需要 `Vec<T>` 上下文。列表按源码顺序求值，`[expr; N]` 只求值一次，再复制所得的值。紧接参数列表的 `[x] |i| x[i]` 仍表示显式捕获闭包。
+没有目标类型时，`[1, 2]` 推导为 `Vec<i64>`，重复形式 `[0; 2]` 推导为 `Array<i64, 2>`。显式的参数、返回值或局部类型可以为字面量指定容器。已有的 Vec 和 Array 之间没有隐式转换。空字面量 `[]` 需要 `Vec<T>` 上下文。列表按源码顺序求值，`[expr; N]` 只求值一次，再复制所得的值。紧接参数列表的 `[x] |i| x[i]` 仍表示显式捕获闭包。
 
 定长数组和重复初始化的 N 可以是十进制字面量或模块级 `i64` 常量，范围为 1 到 256。每个编译单元最多使用 32 个不同的命名长度。嵌套值还受 VM 内联布局限制，定长数组最多 256 个载荷槽，另用一槽保存内部标签。普通结构体及枚举连同标签最多 256 槽。
 
-`xs[i]` 直接读取元素，`xs.get(i)` 返回 `Option<T>`。两种数组使用从零开始的 `i64` 索引，支持 `len()` 和迭代。定长数组的字面量索引越界在编译时报 E262，其余越界读取触发 Bounds。定长数组不支持增删及下标赋值。完整程序见[示例](examples/arrays.tyl)。
+`xs[i]` 直接读取元素，`xs.get(i)` 返回 `Option<T>`。两种数组使用从零开始的 `i64` 索引，支持 `len()` 和迭代。定长数组的字面量索引越界在编译时报 E262，其余越界读写触发 Bounds。定长数组不支持增删。完整程序见[示例](examples/arrays.tyl)。
+
+Vec 和 Array 都按值传递。可变绑定支持下标赋值和复合赋值，下标只求值一次。通过 `&mut` 取得可写引用后，写入会更新原变量。复制容器时，元素中已有的引用仍指向同一份存储。
+
+```tyl
+fn main() -> bool {
+    let a = [1, 2];
+    let mut c = a;
+    c[0] = 42;
+    let before = c;
+    let p = &mut c;
+    p[0] = 100;
+    a[0] == 1 && before[0] == 42 && c[0] == 100
+}
+```
+
+VM 可以共享尚未修改的存储。当前下标写入会复制路径上的容器，成本随容器长度增长。
 
 ```tyl
 fn main() -> i64 {
@@ -233,11 +255,11 @@ fn offset(index: Scalar) -> Scalar {
 
 ## 结构化接口
 
-- `interface Draw { fn draw(self, scale: i64) -> i64; }` 声明一组方法。具名结构体、枚举和 opaque 类型都可实现方法。例如 `impl Button { fn draw(self, scale: i64) -> i64 { return self.width * scale; } }`。首参必须是 `self`，按值传入。方法名、参数顺序、参数类型和返回类型必须精确匹配，参数名可不同。普通字段和自由函数不计入方法集。
-- `interface Widget: Draw + Visible {}` 合并方法集。同名要求合并时检查接收者、类型、挂起约束、公开参数名及默认值。匹配的方法去重，冲突、继承环和最终方法集为空都报错。接口可以暂时没有具体实现。一个类型可自动满足多个接口。在结构体或枚举上可写单个 `#[implements(Widget)]`，即使没有使用点也检查。
-- 接口支持类型参数、组合和依赖于其他类型参数的约束，例如 `interface Source<T>: Reader<T> { fn ready(self) -> bool; }` 和 `fn read<T, S: Source<T>>(source: S) -> T { source.read() }`。实现断言也可写为 `#[implements(Source<i64>)]`。
-- `fn next(mut self)` 允许在方法内重新赋值给 self。直接调用要求接收者是可变绑定，返回时将更新后的值写回该绑定。接口声明和实现的接收者可变性必须一致。求值实参时可以读取该绑定，不能再次写入或调用其可变方法，包括内联块中的写入。遇到 E265 时先把内层调用的结果绑定到局部变量。
-- 内置接口 `Iterator<T>` 声明 `fn next(mut self) -> Option<T>;`。[Counter 示例](examples/iterator.tyl) 展示了等价的显式声明。`for` 和迭代链复制初始游标，在副本上逐次取值，遇到 None 停止。只读的 `next(self) -> Option<T>` 也可作为遍历入口。自定义游标不支持 `.rev()`。
+- `interface Draw { fn draw(scale: i64) -> i64; }` 声明一组方法。具名结构体、枚举和 opaque 类型都可实现方法。例如 `impl Button { fn draw(self, scale: i64) -> i64 { return self.width * scale; } }`。接口只列出调用者传入的参数，显式写接收者会报 E235。具体实现选择 `self`、`&self` 或 `&mut self`。方法名、参数顺序、参数类型和返回类型必须精确匹配，参数名可不同。普通字段和自由函数不计入方法集。
+- `interface Widget: Draw + Visible {}` 合并方法集。同名要求合并时检查类型、挂起约束、公开参数名及默认值。匹配的方法去重，冲突、继承环和最终方法集为空都报错。接口可以暂时没有具体实现。一个类型可自动满足多个接口。在结构体或枚举上可写单个 `#[implements(Widget)]`，即使没有使用点也检查。
+- 接口支持类型参数、组合和依赖于其他类型参数的约束，例如 `interface Source<T>: Reader<T> { fn ready() -> bool; }` 和 `fn read<T, S: Source<T>>(source: S) -> T { source.read() }`。实现断言也可写为 `#[implements(Source<i64>)]`。
+- 转为接口时，值 T 提供 `self` 方法，`&T` 还提供 `&self` 方法，`&mut T` 提供全部三种方法。具体方法使用可写接收者时传入 `render(&mut widget)`。接口保存同一个引用，复制接口或转为父接口后仍共享状态。
+- 内置接口 `Iterator<T>` 声明 `fn next() -> Option<T>;`。[Counter 示例](examples/iterator.tyl) 使用 `fn next(&mut self)`。直接遍历值时循环拥有独立的游标副本，遍历 `&mut counter` 或包含该引用的接口时推进原游标。遇到 None 停止。自定义游标不支持 `.rev()`。
 - `widget: Draw` 接受满足 Draw 的具体值或方法集包含 Draw 的接口值。接收者和各实参按源码顺序求值一次。支持 `Vec<Draw>`，不做数组类型之间的隐式转换。接口值没有 null 状态。
 - `fn show<T: Draw + Visible>(x: T) -> T` 保留 T，约束在显式或推导出的类型实参实例化时检查。沿用既有泛型的按需检查规则。无须标注分发方式。
 - `implements(t, Draw)` 返回 bool，可用于 `#[pure]`。首参可为运行时类型值，第二参须为静态已知的接口类型值。`type_of(widget)` 返回寄存器声明类型，接口参数在函数体内仍为接口类型。
@@ -562,7 +584,7 @@ fn paint(widget: RustWidget) -> i64 {
 }
 ```
 
-opaque 的 impl 内可同时声明宿主导入和普通脚本方法。导入方法以 `self` 开头，以分号结束，不接受 `mut self`。导入和脚本方法共享同一个方法集，可以满足 interface。声明导入不会授予权限，链接时宿主必须按完整名称（如 `RustWidget.draw`）和签名授权。
+opaque 的 impl 内可同时声明宿主导入和普通脚本方法。导入方法以 `self` 开头，以分号结束。导入和脚本方法共享同一个方法集，可以满足 interface。声明导入不会授予权限，链接时宿主必须按完整名称（如 `RustWidget.draw`）和签名授权。
 
 脚本可传参、返回、保存、获取类型和比较同型句柄。相等比较按注册身份。同一堆、同一类型内，重复传入同一份 Arc 分配或同一宿主数字键会复用存活的句柄。独立借用有各自的身份。撤销或回收后重新登记得到新身份。脚本不能构造句柄、解引用、访问地址或虚表、执行指针运算或与整数互转。宿主决定开放哪些操作。可以直接把句柄传给匹配的 Tyle interface，见[完整例子](examples/host_widget.tyl)。
 
@@ -619,7 +641,7 @@ fn main() -> i64 {
 - `fn(A, B) -> R` 接收 A 和 B，返回 R。零参数写 `fn() -> R`。闭包用 `f(x)` 调用，可以传参、返回、放入聚合值，也可以直接写 `make(2)(40)`。
 - 当目标闭包签名已知时，可传入签名匹配的非泛型具名函数，例如 `let f: fn(i64) -> i64 = twice;`。生成的闭包没有捕获，调用仍遵守挂起与授权约束。
 - 方括号声明完整捕获列表，`[]` 表示无捕获。简写 `[x]` 等价于 `[x = x]`。所有初始化式从左至右在外层作用域各求值一次，新绑定只对闭包体可见。捕获名和参数不得重复。未列出的外层局部变量不可见，顶层函数仍可用。
-- 闭包捕获和闭包参数均不可重新赋值。捕获可变绑定时只保存创建时的值。不可变容器共享原有数据，ptr 复制句柄并继续受撤销检查约束。禁止 `[&x]`、`[=]` 和 `[&]`。需要共享可变数据时由宿主提供受控操作。
+- 闭包捕获和闭包参数均不可重新赋值。捕获可变绑定时只保存创建时的值。不可变容器共享原有数据，opaque 复制句柄并继续受撤销检查约束。禁止 `[&x]`、`[=]` 和 `[&]`。需要共享可变数据时由宿主提供受控操作。
 - 形参类型可由目标闭包类型或已知迭代元素类型推导。缺少上下文时写 `[offset] |x:i64| x + offset`。闭包体接受表达式或语句块，允许末尾表达式、显式 return 和 void。参数为空时保留 `||`。在 map、filter、fold 中直接传入显式闭包，捕获列表在进入循环前求值一次，即使输入为空。
 - 仅当函数或导入标有 `#[trailing]` 且最后一个参数为可保存的闭包 时，才可写 `button("Open") [id] || { save(id); };`。同一个闭包也能作为普通实参放在圆括号内。无列表的临时块只能用于原有模板。见[可运行示例](examples/closures.tyl)。
 - 闭包体独立检查返回路径、循环和错误传播。纯函数不能间接调用闭包。挂起效果保守地合并同一签名所有可能的闭包体。当前最多 15 个参数，闭包体嵌套最多 8 层，编译阶段不构建闭包。Rust 侧保存和调用见[宿主协议](BINDINGS.md#保存带捕获的回调)。
@@ -660,14 +682,15 @@ Capture      = Identifier, [ "=", Expression ] ;
 Parameter    = Identifier, [ ":", Type ] ;
 Closure      = "[", [ Capture, { ",", Capture } ], "]",
                "|", [ Parameter, { ",", Parameter } ], "|", ( Expression | BlockValue ) ;
-Interface    = "interface", Identifier, [ TypeParams ], [ ":", Bounds ], "{", { MethodHead, ";" }, "}" ;
+Interface    = "interface", Identifier, [ TypeParams ], [ ":", Bounds ], "{", { Requirement, ";" }, "}" ;
+Requirement  = [ NoSuspend ], "fn", Identifier, "(", [ NamedParam, { ",", NamedParam } ], ")", [ "->", Type ] ;
 Bound        = Path, [ TypeArgs ] ;
 Bounds       = Bound, { "+", Bound } ;
 TypeParams   = "<", TypeParam, { ",", TypeParam }, ">" ;
 TypeParam    = Identifier, [ ":", Bounds ] ;
 Impl         = "impl", Path, "{", { MethodHead, BlockValue }, "}" ;
 NamedParam   = Identifier, ":", Type, [ "=", DefaultValue ] ;
-MethodHead   = [ NoSuspend ], "fn", Identifier, "(", [ "mut" ], "self", { ",", NamedParam }, ")", [ "->", Type ] ;
+MethodHead   = [ NoSuspend ], "fn", Identifier, "(", [ "&", [ "mut" ] ], "self", { ",", NamedParam }, ")", [ "->", Type ] ;
 Assertion    = "#", "[", "implements", "(", Bound, ")", "]" ;
 SuspendImport = "#", "[", "suspend", "]", ImportDefinition ;
 Sendable     = "#", "[", "sendable", "]" ;
@@ -717,7 +740,6 @@ Postfix      = Arguments | "?" | ".", Identifier, [ Arguments ] | ".", TupleInde
 | E222 / E233 | 传播目标或错误类型不匹配，或 try 缺少结果或类型信息 |
 | E239 / E240 | 需要闭包参数类型或闭包体引用了未绑定的名字 |
 | E237 | 状态结构体或初始化签名不合法 |
-| E265 | 可变方法的实参再次写入接收者 |
 | E255 / T019 | defer 目标不合法或任务组登记数超限 |
 | E259 | select 分支、候选操作或任务句柄用法不合法 |
 | E236 | task 所在函数、调用形式或目标返回类型不符合要求 |

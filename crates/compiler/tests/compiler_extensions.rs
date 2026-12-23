@@ -112,3 +112,67 @@ fn reject_attribute_conflicts_and_preserve_original_byte_offsets() {
     assert_eq!(error.code, "CFG01");
     assert_eq!(&source[error.span.start..error.span.end], "bad");
 }
+
+#[test]
+fn host_extension_reads_address_syntax_and_grants_a_typed_import() {
+    use std::sync::Arc;
+    use tyle_compiler::extension::Expression;
+    use tyle_vm::{Frame, Slot, Trap, Value, Vm};
+
+    struct InspectOutput;
+    impl Extension for InspectOutput {
+        const ATTRIBUTE: &'static str = "inspect_output";
+        type Artifact = (String, Type);
+        fn extract(&self, f: FunctionView<'_>) -> Result<Self::Artifact, Diagnostic> {
+            let Statement::Discard(call) = &f.body[1].kind else {
+                panic!("expected discarded call")
+            };
+            let Expression::Call(name, args) = &call.kind else {
+                panic!("expected host call")
+            };
+            assert!(matches!(
+                args[0].kind,
+                Expression::Address { writable: true, .. }
+            ));
+            Ok((name.to_string(), args[0].ty().unwrap()))
+        }
+    }
+    let mut compiler = Compiler::default();
+    compiler.register(InspectOutput).unwrap();
+    let (module, artifacts) = compiler
+        .compile(
+            r#"
+        import fn revise(out:&mut i64)->bool;
+        #[inspect_output]
+        fn main()->i64{
+            let mut n=41;
+            let _=revise(&mut n);
+            n
+        }
+    "#,
+        )
+        .unwrap();
+    let (name, ty) = artifacts.get::<InspectOutput>("main").unwrap();
+    let module = Arc::new(module);
+    let mut slots = vec![Slot::default(); module.slots_for_depth(4).unwrap()];
+    let mut frames = [Frame::default(); 4];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    let shared = module.clone();
+    vm.runtime
+        .grant(name, &[*ty], Type::Bool, 5, move |heap, args| {
+            let types = shared.registry();
+            let out = args[0];
+            assert_eq!(
+                heap.write_ref(types, out, Value::Bool(true), &mut 100),
+                Err(Trap::SignatureMismatch)
+            );
+            assert_eq!(
+                heap.read_ref(types, Value::I64(0), &mut 0),
+                Err(Trap::SignatureMismatch)
+            );
+            assert_eq!(heap.read_ref(types, out, &mut 0)?, Value::I64(41));
+            heap.write_ref(types, out, Value::I64(42), &mut 100)?;
+            Ok(Value::Bool(true))
+        });
+    assert_eq!(vm.call("main", &[], 1000), Ok(Value::I64(42)));
+}

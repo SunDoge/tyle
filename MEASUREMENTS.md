@@ -1,5 +1,21 @@
 # M4 测量与后端决策 · 2026-12-17
 
+## VM 接口分发 · 2026-12-23
+
+Linux x86_64，Intel Core Ultra 9 285K，`cargo build --release -p tyle-cli --locked`。生成 N 个带单个 i64 字段 x 的结构体，依次命名 A0 到 A(N-1)，各自实现 `fn score(self)->i64{self.x}`。分别将首末类型的实例传入 `fn run(a:Score)->i64{let mut total=0;for i in 0..10000 {total+=a.score();}total}`。x 为 42，校验结果 420000。接口声明从 `fn score(self)->i64;` 迁到 `fn score()->i64;`。
+
+每项启动 9 次 `target/release/tyle run --profile --fuel 100000000 bench.tyl`，丢弃前两次，取后七次 execution_ns 中位数。含循环和方法体，不含编译。两个时间分别为 A0 和最后一个类型，单位 ms。
+
+| 实现数 | 原分支链 | 优化后 | 模块 dispatch_bytes 前 → 后 |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.579 | 0.581 | 248 → 248 |
+| 8 | 1.068 / 0.564 | 0.560 / 0.559 | 696 → 714 |
+| 32 | 2.426 / 0.569 | 0.560 / 0.554 | 2232 → 2298 |
+| 64 | 4.244 / 0.567 | 0.553 / 0.557 | 4280 → 4410 |
+| 128 | 7.981 / 0.563 | 0.556 / 0.553 | 8376 → 8634 |
+
+dispatch_bytes 统计执行指令及跳转表数据，不计每个 Stream 新增的切片指针（本平台 16 字节）。此负载只有一个接口调用点，不含 Rust 跨语言调用或 AOT。
+
 ## VM 裁剪与调用成本 · 2026-12-22
 
 在 Linux x86_64、rustc 1.100.1 上运行 `taskset -c 0 python3 scripts/vm-metrics.py`。记录包含工作树中的输出绑定和 GC 修改。各配置分别构建空 Rust 宿主和执行预构造整数循环的宿主，使用 GNU strip 和 size -A。链接增量包含验证器、指令降低、解释器与可达的运行库。CLI、编译器和可选制品解码器均未链接。

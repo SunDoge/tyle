@@ -329,11 +329,11 @@ fn fused_arithmetic_and_map_reads_match_wasm_at_every_fuel_boundary() {
             [I(1), I(i64::MAX / 2), I(42)],
         ),
         (
-            "fn run(n:i64,x:i64,y:i64)->i64{let c=Ref<i64>(x);c.set(n+y);(c.get()+x)*3-y*2}",
+            "fn run(n:i64,x:i64,y:i64)->i64{let c=Ref(x);c.set(n+y);(c.get()+x)*3-y*2}",
             [I(7), I(2), I(11)],
         ),
         (
-            "struct P{x:i64,y:i64} fn run(n:i64,x:i64,y:i64)->i64{let c=Ref<P>(P{x:x,y:y});c.set(P{x:y,y:n});let p=c.get();p.x+p.y}",
+            "struct P{x:i64,y:i64} fn run(n:i64,x:i64,y:i64)->i64{let c=Ref(P{x:x,y:y});c.set(P{x:y,y:n});let p=c.get();p.x+p.y}",
             [I(7), I(2), I(11)],
         ),
         (

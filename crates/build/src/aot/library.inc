@@ -209,15 +209,15 @@ TY_API TyValue ty_quote(TyIsolate *s, TyObject *o) {
 }
 // A vector returned by Ref.get() remains an immutable snapshot.
 TY_API TyValue ty_cell_edit(TyIsolate *s, TyObject *cell, TyValue value, bool remove) {
-    TyValue old = cell->fields.data[0];
+    TyValue old = ty_cell_get(s, cell);
     ty_debit(s, old.obj->size);
     for (size_t i = 0; i < old.obj->size; ++i) {
         if (old.obj->fields.data[i].bits != value.bits) continue;
         if (remove)
-            cell->fields.data[0] = ty_edit(s, old, ty_num(i), NULL);
+            ty_cell_set(s, cell, ty_edit(s, old, ty_num(i), NULL));
         return ty_num(remove);
     }
     if (!remove)
-        cell->fields.data[0] = ty_update(s, old, ty_num(0), value);
+        ty_cell_set(s, cell, ty_update(s, old, ty_num(0), value));
     return ty_num(!remove);
 }

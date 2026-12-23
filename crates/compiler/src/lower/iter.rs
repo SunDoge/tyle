@@ -45,7 +45,7 @@ impl<'a> Builder<'a> {
         let reg = match &e.kind {
             Expression::Closure(c) => self.close(c, hint, None, e.span)?,
             Expression::Name(n) if self.lookup(n).is_some() => {
-                let r = self.lookup(n).unwrap().reg;
+                let r = self.load_local(self.lookup(n).unwrap().reg, e.span)?;
                 self.snapshot(r, e.span)?
             }
             _ => return Ok(None),
@@ -111,13 +111,6 @@ impl<'a> Builder<'a> {
                 };
                 if f.callback.is_some() {
                     return Err(trailing::missing(span));
-                }
-                if !f.mutable_params.is_empty() {
-                    return Err(diag(
-                        "E268",
-                        "mut parameters require explicit arguments",
-                        span,
-                    ));
                 }
                 self.check_registers(f, inputs, span, |_| span)?;
                 self.emit_call(id, f.result, inputs.into(), span)
@@ -317,7 +310,16 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
-        let cursor = if reverse { hi } else { lo };
+        let mut cursor = if reverse { hi } else { lo };
+        if custom.is_some()
+            && self
+                .generics
+                .interfaces
+                .takes_ref(self.regs[cursor], "next")
+        {
+            let ty = self.specialization("&mut", &[self.regs[cursor]], s)?;
+            cursor = self.native(Native::RefNew(ty), vec![cursor], s)?;
+        }
         let start = self.code.len();
         let test = self.reg(Type::Bool, s)?;
         let mut exits = vec![];

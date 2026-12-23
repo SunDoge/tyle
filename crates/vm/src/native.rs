@@ -940,12 +940,13 @@ impl<'a> Runtime<'a> {
                 return Err(Trap::PermissionDenied);
             }
             RefNew(_) | Array(_) | Map(_) => h.insert_values(out, args)?,
-            RefGet => h.read_cell(args[0], fuel)?,
+            RefProject(_, field) => h.project(types, out, args, *field, fuel)?,
+            RefGet => h.read_reference(types, args[0], fuel)?,
             RefPush | RefInsertUnique | RefRemoveValue => {
-                Value::Bool(h.edit_array(args[0], args[1], n, fuel)?)
+                Value::Bool(h.edit_array(types, args[0], args[1], n, fuel)?)
             }
             RefSet => {
-                h.write_cell(args[0], args[1])?;
+                h.write_reference(types, args[0], args[1], fuel)?;
                 Value::Bool(true)
             }
             Push => h.update(out, args[0], &args[1..], None)?,

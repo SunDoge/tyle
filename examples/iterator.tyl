@@ -1,6 +1,6 @@
-// Each loop owns a copy of its iterator state.
+// The interface receives a reference to the original cursor.
 interface Iterator<T> {
-    fn next(mut self) -> Option<T>;
+    fn next() -> Option<T>;
 }
 
 struct Counter {
@@ -9,10 +9,10 @@ struct Counter {
 }
 
 impl Counter {
-    fn next(mut self) -> Option<i64> {
+    fn next(&mut self) -> Option<i64> {
         if self.current < self.end {
             let value = self.current;
-            self = Counter { current: value + 1, end: self.end };
+            self.current = value + 1;
             return Option<i64>::Some(value);
         }
         Option<i64>::None
@@ -26,5 +26,5 @@ fn total(it: Iterator<i64>) -> i64 {
 fn main() -> i64 {
     let mut counter = Counter { current: 0, end: 10 };
     let _ = counter.next();
-    total(counter)
+    total(&mut counter)
 }

@@ -56,13 +56,13 @@ pub fn save_settings(settings: Settings) -> Result<str, str> {
 }
 
 // Only publish a change to the shared editor state after persistence succeeds.
-pub fn apply_edit(current: Ref<Settings>, edit: Edit) -> Result<Settings, str> {
+pub fn apply_edit(current: &mut Settings, edit: Edit) -> Result<Settings, str> {
     let saved = update(edit)?;
     current.set(saved);
     Result<Settings, str>::Ok(saved)
 }
 
 // The editor keeps this handler between UI events.
-pub fn on_apply(current: Ref<Settings>) -> fn(Edit) -> Result<Settings, str> {
+pub fn on_apply(current: &mut Settings) -> fn(Edit) -> Result<Settings, str> {
     [current] |edit| apply_edit(current, edit)
 }

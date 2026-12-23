@@ -1,7 +1,7 @@
 type Score = i64;
 
 interface Scored {
-    fn score(self) -> Score;
+    fn score() -> Score;
 }
 
 struct Entry { points: Score }

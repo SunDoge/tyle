@@ -198,4 +198,7 @@ TY_API TyValue ty_case(TyIsolate *, TyObject *, bool);
 TY_API size_t ty_decimal(char out[384], double x, bool single);
 TY_API TyValue ty_format_float(TyIsolate *, double, bool, int);
 TY_API TyValue ty_quote(TyIsolate *, TyObject *);
+TY_API TyValue ty_cell_get(TyIsolate *, TyObject *);
+TY_API void ty_cell_set(TyIsolate *, TyObject *, TyValue);
+TY_API TyValue ty_cell_project(TyIsolate *, TyValue, TyValue);
 TY_API TyValue ty_cell_edit(TyIsolate *, TyObject *, TyValue, bool);

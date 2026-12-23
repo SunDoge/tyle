@@ -14,22 +14,22 @@ fn aliases_and_closures_share_the_same_cell() {
 #[test]
 fn check_cell_types_and_effects() {
     for source in [
-        "fn f(){let _=Ref<i64>();}",
-        "fn f(c:Ref<Vec<i64>>){let _=c.push(true);}",
-        "fn f(c:Ref<Vec<bool>>){let _=c.insert_unique(true);}",
-        "fn f(c:Ref<i64>){let _=c.remove_value(1);}",
-        "#[pure] fn f(c:Ref<Vec<i64>>)->bool{c.insert_unique(1)}",
-        "fn f(){let _=Ref<i64>(true);}",
-        "fn f(c:Ref<i64>){c.set(false);}",
-        "fn f(c:Ref<i64>)->bool{c.get()}",
-        "fn f(c:Ref<i64>)->i64{c.get(1)}",
-        "#[pure] fn f(c:Ref<i64>)->i64{c.get()}",
-        "#[pure] fn f(c:Ref<i64>){c.set(1);}",
-        "#[pure] fn f()->Ref<i64>{Ref<i64>(1)}",
+        "fn f(){let _=Ref();}",
+        "fn f(c:&mut Vec<i64>){let _=c.push(true);}",
+        "fn f(c:&mut Vec<bool>){let _=c.insert_unique(true);}",
+        "fn f(c:&mut i64){let _=c.remove_value(1);}",
+        "#[pure] fn f(c:&mut Vec<i64>)->bool{c.insert_unique(1)}",
+        "fn f(){let _:&mut i64=Ref(true);}",
+        "fn f(c:&mut i64){c.set(false);}",
+        "fn f(c:&mut i64)->bool{c.get()}",
+        "fn f(c:&mut i64)->i64{c.get(1)}",
+        "#[pure] fn f(c:&mut i64)->i64{c.get()}",
+        "#[pure] fn f(c:&mut i64){c.set(1);}",
+        "#[pure] fn f()->&mut i64{Ref(1)}",
     ] {
         assert!(compile(source.as_bytes()).is_err(), "{source}");
     }
-    let (types, mut ir) = compile(b"fn f(c:Ref<i64>,x:i64){c.set(x);}")
+    let (types, mut ir) = compile(b"fn f(c:&mut i64,x:i64){c.set(x);}")
         .unwrap()
         .into_ir();
     let args = ir[0]
@@ -48,11 +48,11 @@ fn check_cell_types_and_effects() {
 fn trace_edits_across_gc_and_collect_unrooted_cycles() {
     let m = compile(
         br#"
-    fn make(s:str)->Ref<str>{Ref<str>(s)}
-    fn read(c:Ref<str>)->str{c.get()}
-    fn write(c:Ref<str>,s:str){c.set(s);}
-    fn cycle()->Ref<fn()->i64>{
-        let c=Ref<fn()->i64>([] || 1);
+    fn make(s:str)->&mut str{Ref(s)}
+    fn read(c:&mut str)->str{c.get()}
+    fn write(c:&mut str,s:str){c.set(s);}
+    fn cycle()->&mut fn()->i64{
+        let c:&mut fn()->i64=Ref([] || 1);
         c.set([c] || {let _=c.get();42});
         c
     }
@@ -95,9 +95,9 @@ fn trace_edits_across_gc_and_collect_unrooted_cycles() {
 #[test]
 fn array_edits_preserve_snapshots_and_rollback_across_collections() {
     let m=compile(br#"
-        fn make()->Ref<Vec<i64>>{
+        fn make()->&mut Vec<i64>{
             let original=Vec<i64>(1,2);
-            let c=Ref<Vec<i64>>(original);
+            let c=Ref(original);
             let _=c.push(3);
             let before=c.get();
             let _=c.push(4);
@@ -105,11 +105,11 @@ fn array_edits_preserve_snapshots_and_rollback_across_collections() {
             if !c.insert_unique(5) || original.len()!=2 || before.len()!=3 || before[1]!=2 {let _=1/0;}
             c
         }
-        fn grow(c:Ref<Vec<i64>>){
+        fn grow(c:&mut Vec<i64>){
             let _=c.remove_value(1);
             for i in 6..256 {let _=c.push(i);}
         }
-        fn read(c:Ref<Vec<i64>>)->Vec<i64>{c.get()}
+        fn read(c:&mut Vec<i64>)->Vec<i64>{c.get()}
     "#).unwrap();
     let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
@@ -155,15 +155,15 @@ fn reused_struct_and_array_payloads_trace_references_and_bound_allocations() {
     let m = compile(
         br#"
         struct Row { title:str }
-        fn make()->Ref<Row>{Ref<Row>(Row{title:"initial"})}
-        fn write(c:Ref<Row>,s:str)->bool{c.set(Row{title:s});true}
-        fn title(c:Ref<Row>)->str{c.get().title}
-        fn rows()->Ref<Vec<Row>>{
-            let c=Ref<Vec<Row>>(Vec<Row>());
+        fn make()->&mut Row{Ref(Row{title:"initial"})}
+        fn write(c:&mut Row,s:str)->bool{c.set(Row{title:s});true}
+        fn title(c:&mut Row)->str{c.get().title}
+        fn rows()->&mut Vec<Row>{
+            let c=Ref(Vec<Row>());
             for i in 0..128 {let _=c.push(Row{title:"row ${i}"});}
             c
         }
-        fn last(c:Ref<Vec<Row>>)->str{c.get()[127].title}
+        fn last(c:&mut Vec<Row>)->str{c.get()[127].title}
     "#,
     )
     .unwrap();
@@ -200,7 +200,7 @@ fn reused_struct_and_array_payloads_trace_references_and_bound_allocations() {
 
 #[test]
 fn integer_index_preserves_order_duplicates_and_transaction_boundaries() {
-    let m = compile(b"fn make()->Ref<Vec<i64>>{Ref<Vec<i64>>(Vec<i64>())}").unwrap();
+    let m = compile(b"fn make()->&mut Vec<i64>{Ref(Vec<i64>())}").unwrap();
     let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
@@ -260,7 +260,7 @@ fn integer_index_preserves_order_duplicates_and_transaction_boundaries() {
 
 #[test]
 fn collision_chains_charge_fuel_before_editing() {
-    let m = compile(b"fn make()->Ref<Vec<i64>>{Ref<Vec<i64>>(Vec<i64>())}").unwrap();
+    let m = compile(b"fn make()->&mut Vec<i64>{Ref(Vec<i64>())}").unwrap();
     let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);

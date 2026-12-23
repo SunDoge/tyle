@@ -1,5 +1,5 @@
 //! Scoped handle registry. Keys carry no graph fields or payloads. The VM
-//! traces each registered Ref<T>, including its current script value.
+//! traces each registered &mut T, including its current script value.
 use super::*;
 use crate::vm::HostPtr;
 use std::collections::BTreeMap;
@@ -92,7 +92,7 @@ pub(super) fn bind(vm: &mut Vm, limit: usize) -> Result<Arc<Mutex<Pool>>, Trap> 
     let types = vm.module().registry();
     let context = types.lookup("RxContext").ok_or(Trap::SignatureMismatch)?;
     let cell = types
-        .lookup("Ref<RxRecord>")
+        .lookup("&mut RxRecord")
         .ok_or(Trap::SignatureMismatch)?;
     let key = HostPtr::<Key>::bind(types, "RxNode")?;
     let pin = HostPtr::<Key>::bind(types, "RxEffect")?;

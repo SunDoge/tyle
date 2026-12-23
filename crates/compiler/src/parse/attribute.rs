@@ -7,7 +7,7 @@ pub(super) enum Attribute {
     Extension(u16),
     Test { ignored: bool, case: bool },
     TestTemplate { ignored: bool },
-    TupleType,
+    TypePosition,
     NoEscape,
     NoSuspend,
     Sendable,

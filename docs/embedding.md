@@ -57,6 +57,14 @@ assert_eq!(vm.call("select", &args, 10), Ok(Value::Type(Type::I64)));
 
 可跨线程共享 VerifiedModule。函数前 params 个寄存器对应形参。frame_size 返回物理槽数，slots_for_depth 用最大帧宽乘深度，溢出返回 None。CLI 可失败预分配 128 帧。调用返回或失败后清空用过的工作区。M1 基础指令的执行路径保持零分配。使用扩展对象、原生操作或 Wasmi 时会用到额外的内存。
 
+### 从宿主读写脚本引用
+
+脚本可声明 `import fn revise(out: &mut i64) -> bool;`，用 `revise(&mut n)` 传入可变绑定。Rust VM 回调通过 `Heap::read_ref` 和 `Heap::write_ref` 操作该引用。使用当前模块的 Registry。读写都需要传入 `&mut fuel`，用于支付路径遍历和容器复制的成本。只读参数写作 `&T`，调用 `write_ref` 会返回 `SignatureMismatch`。写入检查载荷类型，并沿用 GC 和事务回滚机制。跨回调保存句柄时仍需显式持久化。
+
+宿主属性扩展能在已有语法上添加约定。[扩展示例](../crates/compiler/tests/compiler_extensions.rs)注册 `#[inspect_output]`，从已检查的 `Expression::Address` 读取实参类型，宿主随后按该签名授权导入。扩展还能从 `FunctionView::mutable_params` 查看哪些参数的局部副本可变。声明属性本身不会授予调用权限。
+
+`&mut T` 是有类型的 GC 句柄，不能直接转为 C 地址。宿主拥有的外部资源继续使用 `opaque`。
+
 ## 可选的状态热重载
 
 需要保留 UI 状态时，用 `#[state]` 标出一个结构体并提供 `#[pure] fn init() -> AppState`。宿主按需调用 `tyle_compiler::reload::LiveModule::reload`，无需文件监听器。运行 `cargo run -q -p tyle-compiler --example reload` 可看到[旧脚本](../examples/reload/v1.tyl)的用户名和计数保留，[新脚本](../examples/reload/v2.tyl)的新增字段采用初值。

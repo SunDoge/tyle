@@ -1,9 +1,9 @@
 interface Draw {
-    fn draw(self, scale: i64) -> i64;
+    fn draw(scale: i64) -> i64;
 }
 
 interface Visible {
-    fn visible(self) -> bool;
+    fn visible() -> bool;
 }
 
 interface Widget: Draw + Visible {}
