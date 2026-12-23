@@ -48,7 +48,7 @@ impl PackageUnit<'_> {
                 for t in group {
                     out.extend(t.text.len().to_le_bytes());
                     out.extend(t.text.as_bytes());
-                    out.extend([t.public as u8, t.protected as u8]);
+                    out.extend([t.public as u8, t.protected as u8, t.local_only as u8]);
                     if local {
                         out.extend(self.offset(t.span.start).to_le_bytes());
                         out.extend(self.offset(t.span.end).to_le_bytes());

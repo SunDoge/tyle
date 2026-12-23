@@ -227,7 +227,7 @@ fn error(s: Span, msg: impl Into<String>) -> Diagnostic {
         span: s,
     }
 }
-fn private(s: Span, name: &str) -> Diagnostic {
+pub(crate) fn private(s: Span, name: &str) -> Diagnostic {
     Diagnostic {
         code: "E251",
         message: format!("private or unknown declaration {name}").into(),
@@ -873,6 +873,7 @@ struct Symbol<'a> {
     full: &'a str,
     public: bool,
     is_type: bool,
+    function: bool,
 }
 type Symbols<'a> = BTreeMap<&'a str, Symbol<'a>>;
 fn declaration(g: &[Token]) -> Option<usize> {
@@ -1111,6 +1112,7 @@ impl<'a> Graph<'a> {
                 let symbol = Symbol {
                     full,
                     public: g[0].public,
+                    function: g[0].text == "fn",
                     is_type: matches!(
                         g[0].text,
                         "enum" | "struct" | "interface" | "opaque" | "type"
@@ -1172,6 +1174,9 @@ impl<'a> Graph<'a> {
                 let mut i = 0;
                 while i < g.len() {
                     let mut t = g[i];
+                    let hidden_function = unit.package != entry
+                        && !table.contains_key(t.text)
+                        && tables[entry].get(t.text).is_some_and(|s| s.function);
                     if !t.protected
                         && let Some((target, declaration)) = unit.aliases.get(t.text)
                         && g.get(i + 1).is_some_and(|n| n.text == "::")
@@ -1187,6 +1192,13 @@ impl<'a> Graph<'a> {
                         t.text = symbol.full;
                         t.span.end = item.span.end;
                         i += 2;
+                    } else if hidden_function {
+                        // Labels and binding declarations retain their source
+                        // spelling. Bare uses must resolve to lexical bindings.
+                        t.local_only = true;
+                        if !t.protected {
+                            t.text = self.arena.alloc_str(&format!("{LOCAL_PREFIX}{}", t.text));
+                        }
                     } else if !t.protected {
                         if let Some(symbol) = table.get(t.text) {
                             t.text = symbol.full;

@@ -331,3 +331,37 @@ fn prelude_is_an_implicit_dependency_and_pure_values_are_refolded() {
     let cold = compile(&mut Project::default(), &mut files).unwrap_err();
     assert_eq!((bad.code, bad.span), (cold.code, cold.span));
 }
+
+#[test]
+fn cached_callers_follow_changes_in_reference_retention() {
+    use tyle_vm::{Native, Op};
+    let mut p = Project::incremental();
+    let mut files = Packages {
+        api: "pub fn value(x:&mut i64)->i64{x.*}",
+        private: "import fn keep(p:&mut i64);",
+        root: r#"import "local/lib";fn main()->i64{let mut n=42;lib::value(&mut n)}"#,
+    };
+    let simple = files.api;
+    for (api, escapes) in [
+        (simple, false),
+        ("pub fn value(x:&mut i64)->i64{keep(x);x.*}", true),
+        (simple, false),
+    ] {
+        files.api = api;
+        let m = p.compile("local", &mut files, true).unwrap();
+        let fresh = Project::default()
+            .compile("local", &mut files, true)
+            .unwrap();
+        assert_eq!(m.to_bytecode().unwrap(), fresh.to_bytecode().unwrap());
+        let allocated = m
+            .function("main")
+            .unwrap()
+            .code
+            .iter()
+            .any(|i| matches!(i.op, Op::Native(_, Native::RefNew(_), _)));
+        assert_eq!(allocated, escapes);
+        if escapes {
+            assert_eq!(p.incremental_stats().reused, 4);
+        }
+    }
+}

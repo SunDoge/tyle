@@ -1,5 +1,7 @@
 //! Eliminate private cells only when every use is a known load or store.
 //! A reference that reaches a call, closure, aggregate or return stays traced.
+mod escape;
+mod inline;
 use super::*;
 use constructors::{compact, loop_ends, operands};
 
@@ -10,33 +12,42 @@ struct Place {
 }
 
 pub(super) fn optimize(module: VerifiedIr) -> VerifiedIr {
+    let summaries = escape::analyze(&module);
+    let mut budget = MAX_CODE;
     let patches = module
         .functions()
         .iter()
-        .map(|f| rewrite(module.registry(), f))
+        .map(|f| {
+            if !f
+                .code
+                .iter()
+                .any(|i| matches!(i.op, Op::Native(_, Native::RefNew(_), _)))
+                || f.code.iter().any(|i| matches!(i.op, Op::Select(..)))
+            {
+                return None;
+            }
+            let expanded = summaries
+                .as_ref()
+                .and_then(|s| inline::expand(f, module.functions(), s, &mut budget));
+            rewrite(
+                module.registry(),
+                expanded.unwrap_or_else(|| Function {
+                    name: f.name.clone(),
+                    params: f.params,
+                    result: f.result,
+                    regs: f.regs.clone(),
+                    code: f.code.clone(),
+                }),
+            )
+        })
         .collect();
     apply_patches(module, patches)
 }
 
-fn rewrite(types: &Registry, f: &Function) -> Option<Function> {
-    if !f
-        .code
-        .iter()
-        .any(|i| matches!(i.op, Op::Native(_, Native::RefNew(_), _)))
-        || f.code.iter().any(|i| matches!(i.op, Op::Select(..)))
-    {
-        return None;
-    }
-    let mut out = Function {
-        name: f.name.clone(),
-        params: f.params,
-        result: f.result,
-        regs: f.regs.clone(),
-        code: f.code.clone(),
-    };
-    let mut defs = vec![0usize; f.regs.len()];
-    defs[..f.params].fill(1);
-    let mut used = vec![false; f.regs.len()];
+fn rewrite(types: &Registry, mut out: Function) -> Option<Function> {
+    let mut defs = vec![0usize; out.regs.len()];
+    defs[..out.params].fill(1);
+    let mut used = vec![false; out.regs.len()];
     for i in &mut out.code {
         if let Some(d) = operands(&mut i.op, |r| used[*r] = true) {
             defs[*d] += 1;
@@ -44,16 +55,15 @@ fn rewrite(types: &Registry, f: &Function) -> Option<Function> {
     }
     // One allocation per activation. A loop-local handle could retain a
     // previous iteration's identity, so leave those cells alone.
-    let mut alias = vec![None::<Place>; f.regs.len()];
+    let mut alias = vec![None::<Place>; out.regs.len()];
     let mut end = 0;
-    for (pc, (inst, last)) in f.code.iter().zip(loop_ends(f)).enumerate() {
+    for (pc, (inst, last)) in out.code.iter().zip(loop_ends(&out)).enumerate() {
         end = end.max(last);
-        if pc <= end && end != 0 {
-            continue;
-        }
+        // A loop can copy a stable outer handle, but must not merge
+        // distinct allocations made on different iterations.
         match &inst.op {
-            Op::Native(d, Native::RefNew(_), a) if defs[*d] == 1 => {
-                let t = f.regs[a[0]];
+            Op::Native(d, Native::RefNew(_), a) if defs[*d] == 1 && (pc > end || end == 0) => {
+                let t = out.regs[a[0]];
                 if t.is_numeric()
                     || t == Type::Bool
                     || matches!(types.descriptor(t).map(|d| &d.kind), Some(Kind::Struct(_)))
@@ -77,7 +87,7 @@ fn rewrite(types: &Registry, f: &Function) -> Option<Function> {
             _ => {}
         }
     }
-    let mut escapes = vec![false; f.regs.len()];
+    let mut escapes = vec![false; out.regs.len()];
     for inst in &mut out.code {
         match &inst.op {
             Op::Move(d, _) | Op::Native(d, Native::RefProject(..), _) if alias[*d].is_some() => {
@@ -117,13 +127,13 @@ fn rewrite(types: &Registry, f: &Function) -> Option<Function> {
         }
     }
     let local = |r: Reg| alias[r].filter(|p| !escapes[p.root]);
-    let mut keep = vec![true; f.code.len()];
+    let mut keep = vec![true; out.code.len()];
     let mut changed = false;
     for (pc, inst) in out.code.iter_mut().enumerate() {
         match &inst.op {
             Op::Native(d, Native::RefNew(_), a) if local(*d).is_some() => {
                 changed = true;
-                out.regs[*d] = f.regs[a[0]];
+                out.regs[*d] = out.regs[a[0]];
                 inst.op = Op::Move(*d, a[0]);
             }
             Op::Move(d, _) | Op::Native(d, Native::RefProject(..), _) if local(*d).is_some() => {

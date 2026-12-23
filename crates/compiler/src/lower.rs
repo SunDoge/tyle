@@ -82,6 +82,9 @@ fn duplicate(t: Token) -> Diagnostic {
     diag("E200", "duplicate declaration", t.span)
 }
 fn unknown(name: &str, span: Span) -> Diagnostic {
+    if let Some(local) = name.strip_prefix(LOCAL_PREFIX) {
+        return crate::parse::project::private(span, local);
+    }
     Diagnostic {
         code: "E201",
         message: format!("unknown name `{name}`").into(),
@@ -385,7 +388,7 @@ impl<'a> Builder<'a> {
         self.scopes
             .last_mut()
             .unwrap()
-            .get_mut(t.text)
+            .get_mut(local_name(t.text))
             .unwrap()
             .constant = Some(value.0);
         Ok(())
@@ -411,12 +414,12 @@ impl<'a> Builder<'a> {
         if t.text == "_"
             || intrinsic(t.text)
             || t.type_parameter
-            || self.generics.reserved.contains(t.text)
+            || !t.local_only && self.generics.reserved.contains(t.text)
             || self
                 .namespace
                 .is_some_and(|m| self.generics.reserved.contains(&format!("{m}::{}", t.text)))
             || self.types.lookup(t.text).is_some()
-            || self.signatures.contains_key(t.text)
+            || !t.local_only && self.signatures.contains_key(t.text)
         {
             return Err(diag(
                 "E231",
@@ -433,7 +436,7 @@ impl<'a> Builder<'a> {
             .last_mut()
             .unwrap()
             .insert(
-                t.text,
+                local_name(t.text),
                 Binding {
                     declaration: t.span,
                     handle: None,
@@ -471,7 +474,7 @@ impl<'a> Builder<'a> {
             .scopes
             .iter()
             .rev()
-            .find_map(|s| s.get(name).copied())?;
+            .find_map(|s| s.get(local_name(name)).copied())?;
         // Include uses without a Name expression (e.g. calling a local closure).
         if let Some(index) = &self.generics.locals {
             index.borrow_mut().used.insert(binding.declaration.start);
@@ -761,7 +764,7 @@ impl<'a> Builder<'a> {
                     && let Some(&value) = self
                         .initializer
                         .as_ref()
-                        .and_then(|names| names.get(*n))
+                        .and_then(|names| names.get(local_name(n)))
                         .or_else(|| self.closures.constants.get(*n))
                 {
                     return self.load_constant(value, s);
@@ -887,7 +890,7 @@ impl<'a> Builder<'a> {
                 if self
                     .callback
                     .as_ref()
-                    .is_some_and(|(cb, _)| cb.name.text == *n)
+                    .is_some_and(|(cb, _)| local_name(cb.name.text) == local_name(n))
                 {
                     return self.invoke_block(args, s);
                 }
@@ -1261,7 +1264,7 @@ impl<'a> Builder<'a> {
                     self.scopes
                         .last_mut()
                         .unwrap()
-                        .get_mut(name.text)
+                        .get_mut(local_name(name.text))
                         .unwrap()
                         .handle = Some(result);
                     self.defers.push(Cleanup::Cancel(r));
