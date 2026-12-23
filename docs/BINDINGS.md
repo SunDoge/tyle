@@ -1,5 +1,82 @@
 # Rust 与 Tyle 互调用
 
+## 用 `#[tyle::model]` 声明页面模型
+
+宿主拥有可变状态。脚本拿到一个按值传递的快照，返回动作或原生组件描述。调用脚本时无需把 Rust 实例注册进 VM。
+
+```rust
+use tyle::{Host, Model};
+
+struct HealthPage {
+    selected: usize,
+    counts: Vec<usize>,
+}
+
+#[tyle::model]
+impl HealthPage {
+    #[property]
+    fn selected(&self) -> usize { self.selected }
+
+    #[property]
+    fn counts(&self) -> Vec<usize> { self.counts.clone() }
+
+    #[action]
+    fn select(&mut self, index: usize) {
+        if index < self.counts.len() {
+            self.selected = index;
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut page = HealthPage { selected: 0, counts: vec![2, 1] };
+    let mut view = Host::new().model::<HealthPage>().load(
+        "pub fn next(m: HealthPage) -> HealthPageAction { m.select(index: 1) }"
+    )?;
+    let on_click = view.call::<HealthPageAction>("next", (page.snapshot(),))?;
+    assert_eq!(page.selected, 0);
+    // 实际 GUI 在确认对应按钮被点击后才分发。
+    page.dispatch(on_click);
+    assert_eq!(page.selected, 1);
+    Ok(())
+}
+```
+
+- `#[property]` 接受 `&self`，返回拥有所有权的值。宏生成 `HealthPageSnapshot`，脚本中的公开结构体名为 `HealthPage`。快照实现 `Clone + PartialEq`，可作为缓存比较依据。每次调用 `snapshot()` 都会执行所有 getter，大集合先按页截取。语言、视口、脚本版本等外部依赖仍要纳入缓存失效条件。
+- `#[action]` 接受 `&mut self` 和具名参数，省略返回类型。宏生成 `HealthPageAction::Select(usize)` 等变体。Tyle 的 `m.select(index)` 只构造描述，未授权任何 Rust 回调。脚本也能直接构造枚举。分发前仍须核对当前会话、授权、数据版本及参数范围。密码、密钥、解密能力和真实记录留在宿主。
+- `#[widget] fn matches(&self, ui: &mut Ui)` 生成 `HealthPageWidget::Matches`。所有组件共享同一种具体 UI 上下文。宿主用 `page.render(widget, ui)` 渲染。UI 框架负责将事件和组件描述保存在对应节点上，并在页面替换或锁定时清理旧描述。
+- 外部类型用本地包装器，例如 `struct PathView<'a>(&'a std::path::Path);`，在 `#[tyle::model] impl PathView<'_>` 中只标注允许导出的方法。无需修改依赖库。首版支持具体类型的固有 impl，每个模型至少一个属性。生成类型与模型位于同一 Rust 模块。
+- 在构建阶段调用 `Host::new().model::<HealthPage>().sdk()?` 生成普通 Tyle 声明，可与 `#[tyle::import]` 共用。按入口调用 `inspect::prune` 可以裁剪脚本函数。它不会裁剪 Rust 枚举的分发分支。热更新时先验证新视图签名，再替换旧视图，Rust 状态独立保留。
+
+[完整测试](../crates/tyle/tests/model.rs)覆盖原生组件、外部类型、静态扫描、字节码重载与私有字段检查。
+
+### Plico 保留树适配器
+
+在 Rust 模型上使用 `#[tyle::model(adapter = plico_tyle::panel_model)]`。适配器复用 Tyle 的签名和快照，生成每个原生组件的独立安装函数。Plico 的绘制上下文借自当前帧，组件签名写成 `#[widget] fn matches(&self, ui: &mut Ui<'_>)`。模型由面板持有，必须满足 `'static`。组件可以重复挂载，不能假定脚本只调用一次。
+
+```tyle
+pub fn view(model: HealthPage) -> void {
+    column().show() {
+        text(tr("Vault health")).show();
+        button("Refresh", model.refresh()).show();
+        button("Weak", model.select(index: 1)).show();
+        model.matches().show();
+    }
+}
+```
+
+Plico 将动作枚举保存在当前声明的事件表里，按钮只传递内部索引。脚本调用 `model.refresh()` 生成与现有 `str` 按钮协议兼容的事件标识。宿主在挂载结束后将激活的标识解析为 Rust 枚举，再分发动作。不要持久化标识或把它当成授权凭据。应用仍须在动作内部检查锁定状态、权限和数据范围。
+
+- 开发时用 `ModelPanel::compile(model, source, components)`，在 `show(ui)` 时比较快照。用 `reload` 替换视图，失败时保留原来的声明和 Rust 状态。用 `set_language` 更新翻译并清除旧的翻译缓存。
+- 构建时用 `build_model_package::<HealthPage>(root, "", &["view"], &[])`，将字节码和按可达性选出的安装函数写入 `OUT_DIR`。运行时用 `ModelPanel::from_package(model, plico_tyle::include_package!("health"))`。模型名须在包含生成文件的位置可见。裁剪粒度是原生组件及整张事件表，单个动作仍走同一个枚举分发。
+- 每次挂载都会提取快照。快照、语言或视图变化时会换用新的输入身份，防止上次按下的鼠标在新页面触发动作，也可能重置子树局部状态。锁定或退出时应卸载面板并清理敏感数据。
+
+[合成健康页](../experiments/plico/model/health.rs)与[构建脚本](../experiments/plico/model/build.rs)使用同一份模型。两个工作区都需要包含适配器改动。在 Tyle 仓库执行以下命令，用独立的 Cargo 工程验证热重载和仅字节码的回放。安装了 `nm` 时还会检查宿主二进制中的组件符号。
+
+```sh
+experiments/plico/model/check.sh /path/to/plico
+```
+
 ## 标准输出
 
 `Host::stdout` 和 `Host::stderr` 分别接受实现 `std::io::Write + Send + 'static` 的对象，例如 `Host::new().stdout(std::io::stdout()).stderr(std::io::stderr())`。只需捕获一条流时，可以共享一块缓冲区。

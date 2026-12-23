@@ -10,7 +10,7 @@ pub use tyle_compiler::{
 };
 mod imports;
 pub use imports::{ImportError, Imported, Imports};
-pub use tyle_macros::{Tyle, export, import};
+pub use tyle_macros::{Tyle, export, import, model};
 pub use tyle_vm::{
     self as vm, Failure, Heap, Kind, Persistent, Profile, Registry, Runtime, Trap, Type, Value, Vm,
     WeakValue, ir,
@@ -370,3 +370,27 @@ tuple!(5;A:0,B:1,C:2,D:3,E:4);
 tuple!(6;A:0,B:1,C:2,D:3,E:4,F:5);
 tuple!(7;A:0,B:1,C:2,D:3,E:4,F:5,G:6);
 tuple!(8;A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7);
+
+/// A snapshot crosses the VM boundary by value. The host retains the model
+/// and decides whether to honor each untrusted descriptor returned by a view.
+pub trait Model {
+    const NAME: &'static str;
+    const METHODS: &'static [ModelMethod];
+    type Snapshot: Tyle + Clone + PartialEq;
+    type Action: Tyle;
+    type Widget: Tyle;
+    type Ui<'frame>;
+    fn snapshot(&self) -> Self::Snapshot;
+    fn dispatch(&mut self, action: Self::Action);
+    fn render(&self, widget: Self::Widget, ui: &mut Self::Ui<'_>);
+}
+
+type ModelArg = (&'static str, fn() -> String);
+
+#[doc(hidden)]
+pub struct ModelMethod {
+    pub name: &'static str,
+    pub variant: &'static str,
+    pub output: &'static str,
+    pub args: &'static [ModelArg],
+}
