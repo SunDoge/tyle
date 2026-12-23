@@ -25,6 +25,10 @@
 - [Signal 库](SIGNALS.md) · [Plico 设置面板](../gui/README.md) · [样式与异步 HTTP](experiments/plico/UPDATES.md)
 - [预编译行模板](experiments/plico/TEMPLATE.md) · [组件扩展对照](experiments/plico/COMPONENT.md) · [编辑器设置面板实现](experiments/plico/SETTINGS.md)
 - [1000 行窗口测量](experiments/plico/PANEL_WINDOW.md)记录交互缓存、网络请求和呈现间隔的测试条件。
+- [快照与常驻协程对照](experiments/plico/YIELD.md)比较健康页的更新、点击和长期内存占用。
+- [页面状态与增量提交](experiments/plico/DIFF.md)比较 Rust 和 Tyle 持有状态时的全量声明与字段更新。
+- [双向 yield 桌面示例](experiments/plico/EXCHANGE.md)用原生刷新按钮、类型化事件和按需取数驱动健康页。
+- [声明式 Element 实验](experiments/plico/ELEMENT.md)比较返回组件树和逐控件声明，附桌面示例与测量。
 
 ## 开发与发布
 

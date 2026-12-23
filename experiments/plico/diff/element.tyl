@@ -1,0 +1,38 @@
+fn row_caption(i: i64, count: i64) -> str { "Category ${i}: ${count}" }
+
+fn heading(title: str) -> Element {
+    .Text("", title)
+}
+
+fn category(index: i64) -> Element {
+    .Button("row-${index}", row_caption(index, index), .Select(index))
+}
+
+fn init() -> i64 { 0 }
+
+pub fn view(rows: i64, selected: i64) -> Element {
+    let categories = (0..rows).map(|i| category(i)).collect();
+    .Column(4.0, Vec<Element>(
+        heading("Vault health"),
+        refresh_button(.{label: "Refresh"}, .Refresh),
+        .Group(categories),
+        .Text("summary", "Selected ${selected}")
+    ))
+}
+
+fn refresh(selected: i64) -> i64 {
+    let count: i64 = yield 0;
+    patch("row-0", row_caption(0, count));
+    selected
+}
+
+fn update(selected: i64, action: Action) -> i64 {
+    let next = match action {
+        .Refresh => refresh(selected),
+        .Select(index) => index,
+    };
+    if selected != next {
+        patch("summary", "Selected ${next}");
+    }
+    next
+}

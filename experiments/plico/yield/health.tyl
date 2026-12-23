@@ -1,0 +1,12 @@
+    let selected = SELECTED;
+    column().gap(4.0).show() {
+        text("Vault health").show();
+        button("Refresh", event(.Refresh)).show();
+        for i in 0..5 {
+            let n = COUNT;
+            keyed("row-${i}") {
+                button("Category ${i}: ${n}", event(.Select(i))).show();
+            }
+        }
+        text("Selected ${selected}").show();
+    }

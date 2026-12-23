@@ -1,0 +1,22 @@
+// The host owns the counts. The coroutine owns the view state.
+fn refresh(selected: i64) -> i64 {
+    let count: i64 = yield 0;
+    patch(0, row_caption(0, count));
+    selected
+}
+
+pub fn view() {
+    let mut selected = 0;
+    build_page(selected, 0);
+    loop {
+        let action: Action = yield;
+        let next = match action {
+            .Refresh => refresh(selected),
+            .Select(index) => index,
+        };
+        if selected != next {
+            selected = next;
+            patch(ROWS, "Selected ${selected}");
+        }
+    }
+}
