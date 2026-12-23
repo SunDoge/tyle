@@ -1,4 +1,4 @@
-//! Ref member access lowers to the existing traced get/set operations.
+//! Scalar fields can be loaded and stored without materializing a record.
 //! No interior pointer survives a call, collection or suspension.
 use super::*;
 
@@ -114,6 +114,41 @@ impl<'a> Builder<'a> {
         Ok(r)
     }
 
+    // A direct struct access consumes the field before evaluating any
+    // later operands. Avoid snapshotting the rest of a mutable binding.
+    pub(super) fn field_source(&mut self, e: &Expr<'a>) -> Result<Reg> {
+        if let Expression::Name(name) = e.kind
+            && let Some(b) = self.lookup(name)
+            && b.mutable
+            && b.handle.is_none()
+            && b.constant.is_none()
+            && matches!(
+                self.types.descriptor(self.regs[b.reg]).map(|d| &d.kind),
+                Some(Kind::Struct(_))
+            )
+        {
+            self.record_local(e.span, b.declaration, b.reg);
+            return Ok(self.addresses.get(&b.reg).copied().unwrap_or(b.reg));
+        }
+        self.infer(e)
+    }
+
+    pub(super) fn scalar_ref_field(&self, r: Reg, name: Token) -> Result<Option<(usize, Type)>> {
+        if let Some(Kind::Ref(inner) | Kind::MutRef(inner)) =
+            self.types.descriptor(self.regs[r]).map(|d| &d.kind)
+            && matches!(
+                self.types.descriptor(*inner).map(|d| &d.kind),
+                Some(Kind::Struct(_))
+            )
+        {
+            let (k, t) = self.struct_field(*inner, name)?;
+            if t.is_numeric() || t == Type::Bool {
+                return Ok(Some((k, t)));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn assign_field(
         &mut self,
         mut base: &Expr<'a>,
@@ -140,11 +175,26 @@ impl<'a> Builder<'a> {
             }
             r
         } else {
-            self.infer(base)?
+            self.field_source(base)?
         };
         let mut owner = None;
         let mut path = Vec::new();
         while let Some(field) = names.pop() {
+            if names.is_empty()
+                && let Some((k, t)) = self.scalar_ref_field(source, field)?
+            {
+                // Capture the compound operand before the RHS, but write only
+                // the selected field so mutations to siblings survive.
+                let updated = if let Some(op) = op {
+                    let before = self.native(Native::RefLoadField(k), vec![source], name.span)?;
+                    let right = self.check(rhs, t)?;
+                    self.binary_op(&op, before, right, s)?
+                } else {
+                    self.check(rhs, t)?
+                };
+                self.native(Native::RefStoreField(k), vec![source, updated], s)?;
+                return Ok(());
+            }
             // A direct store only needs the payload after the RHS runs.
             if names.is_empty()
                 && op.is_none()
@@ -188,6 +238,14 @@ impl<'a> Builder<'a> {
         } else {
             self.check(rhs, ty)?
         };
+        if path.is_empty()
+            && owner.is_none()
+            && let Some(r) = local
+            && !self.addresses.contains_key(&r)
+        {
+            self.emit(Op::SetField(r, index, updated), s);
+            return Ok(());
+        }
         // RHS may have changed siblings through an alias. Rebuild from the
         // latest payload, keeping the original receiver and compound operand.
         let mut current = match owner {

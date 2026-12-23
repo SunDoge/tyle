@@ -226,6 +226,17 @@ fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
                     .collect::<Option<Vec<_>>>()
                     .is_some_and(|ts| n.signature(types, &ts) == ty(d))
         }
+        SetField(d, k, v) => {
+            let Some(Kind::Struct(record)) =
+                ty(d).and_then(|t| types.descriptor(t)).map(|d| &d.kind)
+            else {
+                return false;
+            };
+            record
+                .fields
+                .get(k)
+                .is_some_and(|(_, field)| Some(*field) == ty(v))
+        }
         Pack(d, tag, ref args) => ty(d).and_then(|t| types.variant(t, tag)).is_some_and(|v| {
             args.len() == v.fields.len()
                 && args
@@ -345,7 +356,7 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
             | Yield(Some(s))
             | Return(s)
             | JumpIfFalse(s, _) => out.has(*s),
-            Binary(_, _, a, b) => out.has(*a) && out.has(*b),
+            SetField(a, _, b) | Binary(_, _, a, b) => out.has(*a) && out.has(*b),
             Native(_, _, args) | Spawn(_, args) | Call(_, _, args) | Pack(_, _, args) => {
                 args.iter().all(|&r| out.has(r))
             }

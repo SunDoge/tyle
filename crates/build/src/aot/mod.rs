@@ -394,6 +394,9 @@ fn lower(
         Spawn(id, ref a) => format!("ty_spawn(s,{id},{});", args(a)),
         Yield(_) => format!("f->pc={next};ty_enqueue(s,s->current);s->yielded=true;return;"),
         Return(a) => format!("ty_return(s,f,r[{a}]);return;"),
+        SetField(d, k, v) => format!(
+            "{{ TyObject *old=r[{d}].obj; TyValue next=ty_record(s,TY_RECORD,0,old->size,old->fields.data); next.obj->fields.data[{k}]=r[{v}]; r[{d}]=next; }}"
+        ),
         Pack(d, tag, ref a) => format!("r[{d}]=ty_record(s,TY_RECORD,{tag},{});", args(a)),
         Is(d, a, tag) => format!("r[{d}]=ty_num(r[{a}].bits=={tag});"),
         Read(d, a, tag, k) => format!(
@@ -732,6 +735,23 @@ fn native(
             }
         }
         RefNew(_) => format!("ty_record(s,TY_CELL,0,{})", args(a)),
+        RefLoadField(k) | RefStoreField(k) => {
+            let bridge = bindings.rust.as_ref().filter(|b| b.rust_cell(f.regs[a[0]]));
+            let get = bridge
+                .and_then(|b| b.cell_call(f.regs[a[0]], &RefGet, &a[..1]))
+                .unwrap_or_else(|| format!("ty_cell_get(s,{})", obj()));
+            if a.len() == 1 {
+                format!("({get}).obj->fields.data[{k}]")
+            } else {
+                let set = if let Some(b) = bridge {
+                    b.cell_store_field(f.regs[a[0]], a[0])
+                } else {
+                    format!("ty_cell_set(s,{},next)", obj())
+                };
+                write!(code,"{{ TyObject *old=({get}).obj; TyValue next=ty_record(s,TY_RECORD,0,old->size,old->fields.data); next.obj->fields.data[{k}]={}; {set}; }}",y()).unwrap();
+                "ty_num(1)".into()
+            }
+        }
         RefGet => format!("ty_cell_get(s,{})", obj()),
         RefSet => {
             write!(code, "ty_cell_set(s,{},{});", obj(), y()).unwrap();

@@ -830,6 +830,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             | IntegerSlice
                             | ScalarArray
                             | SmallArray
+                            | RefLoadField
+                            | RefStoreField
                             | RefPlain
                             | RefGet
                             | RefSet
@@ -1369,7 +1371,11 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             store_value(heap, types, slots, d, value).map_err(fail)?;
                         }
                     }
-                    RefGet | RefSet | ClosureIs | Capture => {
+                    SetField => {
+                        charge(&mut fuel, c as usize)?;
+                        slots.copy_within(l..l + c as usize, d);
+                    }
+                    RefLoadField | RefStoreField | RefGet | RefSet | ClosureIs | Capture => {
                         let Op::Native(target, ref n, ref regs) = *source_map.payload(f, here)
                         else {
                             unreachable!()
@@ -1378,6 +1384,26 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             .decode(f.regs[regs[0]], types, self.runtime.heap.identity())
                             .map_err(fail)?;
                         let value = match op {
+                            RefLoadField | RefStoreField => {
+                                fuel = fuel.checked_sub(2).ok_or_else(|| fail(OutOfFuel))?;
+                                let write = if op == RefStoreField {
+                                    Some(
+                                        slots[at(regs[1])]
+                                            .decode(
+                                                f.regs[regs[1]],
+                                                types,
+                                                self.runtime.heap.identity(),
+                                            )
+                                            .map_err(fail)?,
+                                    )
+                                } else {
+                                    None
+                                };
+                                self.runtime
+                                    .heap
+                                    .scalar_field(types, v, c as usize, write, &mut fuel)
+                                    .map_err(fail)?
+                            }
                             RefGet => {
                                 charge(&mut fuel, c as usize)?;
                                 fuel = fuel.checked_sub(2).ok_or_else(|| fail(OutOfFuel))?;

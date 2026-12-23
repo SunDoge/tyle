@@ -109,6 +109,54 @@ impl Heap<'_> {
         }
     }
 
+    // Only scalar fields of verified structs enter this path. Plain cells
+    // own a private buffer after the first write. Projected references must
+    // still rebuild and publish through the root transaction.
+    pub(crate) fn scalar_field(
+        &mut self,
+        types: &Registry,
+        cell: Value,
+        off: usize,
+        write: Option<Value>,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        let Value::Ref(owner) = cell else {
+            return Err(Trap::InvalidHandle);
+        };
+        let (old, direct) = match self.values(cell)? {
+            &[v] => (v, true),
+            _ => (self.path_value(types, owner.bits(), None, fuel)?, false),
+        };
+        let (range, private) = match self.stored(old)? {
+            Stored::Values(r) => (r.clone(), false),
+            Stored::Buffer(r, _, _) => (r.clone(), true),
+            _ => return Err(Trap::InvalidHandle),
+        };
+        if off >= range.len() {
+            return Err(Trap::InvalidHandle);
+        }
+        let Some(value) = write else {
+            return Ok(self.values[range.start + off]);
+        };
+        if direct && private && self.exclusive(owner) {
+            // Neither the overwritten value nor its replacement is a GC edge.
+            self.values[range.start + off] = value;
+        } else {
+            let len = range.len();
+            debit(fuel, len)?;
+            let data = self.copy_prefix(range, len)?;
+            self.values[data.start + off] = value;
+            let payload = if direct {
+                Stored::Buffer(data, len, Lookup::Linear)
+            } else {
+                Stored::Values(data)
+            };
+            let next = self.publish(old.ty(), payload);
+            self.write_reference(types, cell, next, fuel)?;
+        }
+        Ok(Value::Bool(true))
+    }
+
     fn copy_prefix(&mut self, src: Range<usize>, capacity: usize) -> Result<Range<usize>, Trap> {
         self.prepare_cell()?;
         let dst = if let Some(dst) = self.reuse_values(capacity) {
