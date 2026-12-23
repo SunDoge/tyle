@@ -1,0 +1,16 @@
+[package]
+name = "tyle-bindgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Discover explicit Rust exports for Tyle SDKs"
+
+[lints]
+workspace = true
+
+[dependencies]
+syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+tyle = { path = "../tyle" }

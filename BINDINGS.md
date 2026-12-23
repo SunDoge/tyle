@@ -349,3 +349,46 @@ pub fn setup(name: str) -> void {
 ## 逐元素计算与 XLA
 
 启用 `jit-xla` 后，宿主可在 `extension::Compiler` 注册 `tyle::jit::xla::Xla { lanes: 4096 }`，通过 `Host::compile_with` 取得 `#[elementwise]` 的 StableHLO 产物。标量调用仍使用 VM，批量计算由宿主提交给 PJRT。详见 [XLA CPU 示例与限制](experiments/xla/README.md)。
+
+## 从 Rust 生成导出清单和 SDK
+
+在 Tyle 仓库运行 `cargo build -p tyle-cli --features bindgen`。以下命令中的 `tyle` 指该构建产物。宿主和 VM 无需依赖 tyle-bindgen。
+
+在宿主中用 `#[tyle::export]` 标记要开放的函数、trait 或具体类型的固有 impl。执行以下命令生成 Rust 清单。
+
+```sh
+tyle bindgen rust src/main.rs -o src/exports.rs
+```
+
+对标记的 trait，例如 `Measure`，清单调用 `MeasureBinding::binding(cost)`。生成的 SDK 在 `interface Measure` 中省略接收者，在 `impl MeasureAdapter` 中保留 `self`。宿主通过 `MeasureBinding::new(value)` 传入 Rust 实例。
+
+在入口文件中引入清单。导出费用和实际授权由宿主决定。下面的例子选择清单中的全部能力，适合受信任的脚本。需要隔离权限时，分别扫描不同的接口模块，或用回调筛选。
+
+```rust
+include!("exports.rs");
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let host = tyle::Host::new().exports(tyle_bindings(10));
+    if std::env::args().nth(1).as_deref() == Some("--tyle-sdk") {
+        print!("{}", host.sdk()?);
+        return Ok(());
+    }
+    // 使用 host 加载脚本。
+    Ok(())
+}
+```
+
+编译宿主后，导出当前目标和 feature 组合的声明。仅对可信宿主运行 `sdk`，它会以 `--tyle-sdk` 启动指定程序，读取 stdout，并在写入前编译检查。日志应写入 stderr。配置 LSP 的 prelude 时使用生成的 .tyl 文件。
+
+```sh
+cargo build
+tyle bindgen sdk target/debug/my-host -o host.tyl
+tyle bindgen rust src/main.rs -o src/exports.rs --check
+tyle bindgen sdk target/debug/my-host -o host.tyl --check
+```
+
+两处检查分别覆盖导出项增删和编译后的签名变化。修改参数、类型或默认值后，先重新构建宿主。CI 应同时运行两项检查。生成器拒绝覆盖没有对应生成标记的文件。
+
+扫描从 crate 根文件开始，遍历内联模块和常规的 `mod name;`，保留显式 `#[cfg]`。所有分支的模块源文件都要存在。请使用精确的 `#[tyle::export]` 路径。扫描器不展开宏、解析别名或跟踪 include!，不支持模块上的 path 和 cfg_attr。生成文件必须能访问导出路径。已在入口统一重导出时可用 `--flat`。默认输出调用宏生成的 binding 工厂，Rust 负责验证类型。链式调用示例见 [host.rs](crates/bindgen/tests/host.rs)。
+
+自定义宿主可以用 `--callback imports` 生成 `imports! { path, ... }`，回调需要处理每项前的 cfg 属性。配合 `--attribute my_crate::widget` 可以为自定义控件生成清单，具体参数转换和注册由宿主宏负责。
