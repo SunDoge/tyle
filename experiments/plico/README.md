@@ -1,9 +1,9 @@
 # Plico 列表与构造函数内联 · 2026-12-18
 
-[1000 行响应式组件窗口复测](PANEL_WINDOW.md)比较通用 Panel、增量 GC 与纯 Rust 的重绘和实际呈现间隔。另有[交互缓存与异步请求](PANEL_WINDOW.md#交互缓存与异步请求)的 1000 行组合测试，包含 Plico 事件修复补丁和复现命令。
+[1000 行响应式组件窗口复测](../../docs/experiments/plico/PANEL_WINDOW.md)比较通用 Panel、增量 GC 与纯 Rust 的重绘和实际呈现间隔。另有[交互缓存与异步请求](../../docs/experiments/plico/PANEL_WINDOW.md#交互缓存与异步请求)的 1000 行组合测试，包含 Plico 事件修复补丁和复现命令。
 
-[可运行的编辑器设置面板](SETTINGS.md)展示了嵌套组件、状态绑定、事件回调和 JSON 保存。
-[异步更新面板](UPDATES.md)展示脚本样式、同步 Rust 函数、异步 HTTP 请求和取消操作。
+[可运行的编辑器设置面板](../../docs/experiments/plico/SETTINGS.md)展示了嵌套组件、状态绑定、事件回调和 JSON 保存。
+[异步更新面板](../../docs/experiments/plico/UPDATES.md)展示脚本样式、同步 Rust 函数、异步 HTTP 请求和取消操作。
 
 
 同一份 [列表脚本和宿主](list.rs)，仅首行文字变化，每次重新生成整份声明。每个 tick 仍给 40,000 条指令。未引入 Signal，未手动提取静态样式。测试使用 Plico 工作区快照（基于 51b78664）及其 Tyle 分支（基于 6b532a2，含本地改动）。在临时副本中只替换本次改动的编译器和验证器文件。两个版本都用相同的 Plico 扩展接口和依赖，单独检出这两个提交无法精确还原本地扩展。
@@ -80,7 +80,7 @@ python3 /path/to/tyle/experiments/plico/window_stats.py 40-live1.csv
 
 ## Signal 原型 · 2026-12-18
 
-[SignalView](signal_view.rs) 在相同 Plico 副本中使用 [Tyle Signal](../../SIGNALS.md)。脚本挂载一次 1000 行，每行各有一个 Signal 和一个 effect。启动时检查 1000 次文本写入，此后每次更新只接受第一行的一次正确写入。每次 show 都执行真实的 Content::show，仍遍历整棵树，窗口记录仍为 3002 个节点。文本定位使用静态列表的声明顺序索引，暂不覆盖插入、删除、重排和点击交互。挂载成本不在稳态数据内。
+[SignalView](signal_view.rs) 在相同 Plico 副本中使用 [Tyle Signal](../../docs/SIGNALS.md)。脚本挂载一次 1000 行，每行各有一个 Signal 和一个 effect。启动时检查 1000 次文本写入，此后每次更新只接受第一行的一次正确写入。每次 show 都执行真实的 Content::show，仍遍历整棵树，窗口记录仍为 3002 个节点。文本定位使用静态列表的声明顺序索引，暂不覆盖插入、删除、重排和点击交互。挂载成本不在稳态数据内。
 
 [配对测量](signals.csv) 中前缀 120 表示原 FrameScript 每次恢复 120k 指令，signal 表示宿主每次 show 同步调用一次 change，分别使用 5000 万挂载 fuel 和 100 万更新 fuel。两边每次 show 都提交一帧。这里比较两种完整更新路径，指令切片与 fuel 的单位不同。final1 至 final3 使用 165 Hz 虚拟输出，第 2 轮交换启动顺序。下表取三轮中位数。
 
@@ -138,6 +138,6 @@ python3 /path/to/tyle/experiments/plico/window_stats.py 40-live1.csv
 
 ## UI 模板编译
 
-[模板、Signal 和 Rust 的窗口对照](TEMPLATE.md)分别测量加载、首次挂载、已开窗挂载和首行更新，并对齐分块缓存与虚拟列表。
+[模板、Signal 和 Rust 的窗口对照](../../docs/experiments/plico/TEMPLATE.md)分别测量加载、首次挂载、已开窗挂载和首行更新，并对齐分块缓存与虚拟列表。
 
-[自动提取与手写模板对照](COMPONENT.md)使用宿主注册的 `#[component]` 扩展，测量加载、挂载和三种布局的更新帧时间。
+[自动提取与手写模板对照](../../docs/experiments/plico/COMPONENT.md)使用宿主注册的 `#[component]` 扩展，测量加载、挂载和三种布局的更新帧时间。

@@ -214,6 +214,12 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
                     visit(r, false);
                 }
             }
+            Exchange(d, s) => {
+                if let Some(s) = s {
+                    visit(*s, false)
+                }
+                visit(*d, true)
+            }
             Yield(Some(s)) | Return(s) | JumpIfFalse(s, _) => visit(*s, false),
             Yield(None) | Jump(_) | InvalidVariant => {}
         }
@@ -527,7 +533,7 @@ impl Stream {
                 Op::JumpIfFalse(s, p) => Word(Branch, at(s), p as u16, 0),
                 Op::Select(..) => Word(Select, 0, 0, 0),
                 Op::Spawn(..) => Word(Spawn, 0, 0, 0),
-                Op::Yield(_) => Word(Yield, 0, 0, 0),
+                Op::Yield(_) | Op::Exchange(..) => Word(Yield, 0, 0, 0),
                 Op::Return(r) => Word(Return, at(r), types.width(f.result) as u16, 0),
                 Op::Is(d, r, t) => Word(Is, at(d), at(r), t as u16),
                 // Precompute the field offset once. Keep the expected tag

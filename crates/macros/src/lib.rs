@@ -51,8 +51,13 @@ pub fn derive(input: TokenStream) -> TokenStream {
 fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     let name = &item.ident;
     let mut marker = "";
+    let mut rename: Option<syn::Ident> = None;
     for attr in item.attrs.iter().filter(|a| a.path().is_ident("tyle")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("name") && rename.is_none() {
+                rename = Some(meta.value()?.parse()?);
+                return Ok(());
+            }
             if meta.path.is_ident("opaque") && marker.is_empty() {
                 marker = "opaque";
                 return Ok(());
@@ -64,6 +69,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
             Ok(())
         })?;
     }
+    let schema_name = rename.as_ref().unwrap_or(name);
     if marker == "opaque" {
         if !item.generics.params.is_empty() || !matches!(item.data, Data::Struct(_) | Data::Enum(_))
         {
@@ -74,7 +80,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
         }
         return Ok(quote! {
             impl ::tyle::Opaque for #name {
-                const NAME: &'static str = stringify!(#name);
+                const NAME: &'static str = stringify!(#schema_name);
             }
         });
     }
@@ -99,7 +105,9 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     };
     let is_enum = matches!(item.data, Data::Enum(_));
     let cases = match item.data {
-        Data::Struct(s) if matches!(s.fields, Fields::Named(_)) => vec![(name.clone(), s.fields)],
+        Data::Struct(s) if matches!(s.fields, Fields::Named(_)) => {
+            vec![(schema_name.clone(), s.fields)]
+        }
         Data::Enum(e) => e
             .variants
             .into_iter()
@@ -191,7 +199,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     let declaration = if is_enum {
         quote!(format!(
             "enum {} {{ {} }}",
-            stringify!(#name),
+            stringify!(#schema_name),
             cases.join(",")
         ))
     } else {
@@ -204,9 +212,9 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     };
     Ok(quote! {
         impl #impl_generics ::tyle::Tyle for #name #type_generics {
-            fn name()->String{stringify!(#name).into()}
+            fn name()->String{stringify!(#schema_name).into()}
             fn dependencies(types:&mut ::tyle::Declarations){#(#dependencies)*}
-            fn matches_name(name:&str)->bool{name==stringify!(#name)}
+            fn matches_name(name:&str)->bool{name==stringify!(#schema_name)}
             fn declaration()->String{let public = false; let cases:[String;#count]=[#(#declarations),*]; format!("{}{}",#marker,#declaration)}
             fn public_declaration()->String{
                 let public = true;
@@ -216,7 +224,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
             fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
                 struct SchemaSite;
                 ::tyle::SchemaGuard::check::<#schema_type, SchemaSite>(types, || {
-                    let ty=types.lookup(stringify!(#name)).ok_or(::tyle::Trap::SignatureMismatch)?;
+                    let ty=types.lookup(stringify!(#schema_name)).ok_or(::tyle::Trap::SignatureMismatch)?;
                     let desc=types.descriptor(ty).ok_or(::tyle::Trap::SignatureMismatch)?;
                     let cases=desc.variants();
                     if !matches!(desc.kind,::tyle::Kind::#kind(_))||cases.len()!=#count{return Err(::tyle::Trap::SignatureMismatch)}
@@ -657,6 +665,25 @@ fn opaque_methods(item: &syn::ItemImpl) -> syn::Result<Tokens> {
 #[proc_macro_attribute]
 pub fn import(attr: TokenStream, input: TokenStream) -> TokenStream {
     imports::expand(attr.into(), parse_macro_input!(input as syn::ItemTrait))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+mod model;
+
+/// Generate a view snapshot and deferred descriptors for explicitly marked methods.
+#[proc_macro_attribute]
+pub fn model(attr: TokenStream, input: TokenStream) -> TokenStream {
+    let mut adapter = None;
+    let parser = syn::meta::parser(|meta| {
+        if !meta.path.is_ident("adapter") || adapter.is_some() {
+            return Err(meta.error("expected adapter = path"));
+        }
+        adapter = Some(meta.value()?.parse::<syn::Path>()?);
+        Ok(())
+    });
+    parse_macro_input!(attr with parser);
+    model::expand(parse_macro_input!(input as syn::ItemImpl), adapter)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

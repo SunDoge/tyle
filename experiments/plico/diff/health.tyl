@@ -1,0 +1,30 @@
+// The harness fills these uppercase markers before compilation.
+INPUT
+fn row_caption(i:i64, refreshed:i64)->str {
+    if i == 0 { return "Category 0: ${refreshed}"; }
+    return "Category ${i}: ${i}";
+}
+fn build_page(selected:i64, refreshed:i64) {
+    column().gap(4.0).show() {
+        text("Vault health").show();
+        refresh_button(event(.Refresh)).show();
+        for i in 0..ROWS {
+            keyed("row-${i}") {
+                button(row_caption(i, refreshed), event(.Select(i))).show();
+            }
+        }
+        text("Selected ${selected}").show();
+    }
+}
+
+pub fn view() {
+    INITIAL
+    build_page(selected, refreshed);
+    loop {
+        yield;
+        let old_selected = selected;
+        let old_refreshed = refreshed;
+        UPDATE
+        COMMIT
+    }
+}

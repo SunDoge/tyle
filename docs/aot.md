@@ -403,7 +403,7 @@ let text = panel::save_settings(settings)?.unwrap();
 assert_eq!(text, r#"{"theme":"system","fontSize":16}"#);
 ```
 
-AOT 根据可达的 `json::decode` 和 `json::encode` 调用生成类型表。未调用 JSON 的模块不包含解析器和编码器。支持数字、bool、UTF-8 字符串、结构体、枚举、Option、元组、定长数组、Vec 和字符串键 Map。字段规则与[语言约定](../LANGUAGE.md#json-解码)共用编译器元数据。字段重命名同时作用于读写，缺失值可以使用显式的 JSON 默认值。编译器在解码成功后调用纯函数校验。多余、缺失的必填字段和解转义后的重复键返回 Err。
+AOT 根据可达的 `json::decode` 和 `json::encode` 调用生成类型表。未调用 JSON 的模块不包含解析器和编码器。支持数字、bool、UTF-8 字符串、结构体、枚举、Option、元组、定长数组、Vec 和字符串键 Map。字段规则与[语言约定](LANGUAGE.md#json-解码)共用编译器元数据。字段重命名同时作用于读写，缺失值可以使用显式的 JSON 默认值。编译器在解码成功后调用纯函数校验。多余、缺失的必填字段和解转义后的重复键返回 Err。
 
 解析直接构造 Isolate 中的值。编码先计算输出长度，再按需分配。嵌套深度超过 48 触发 HeapLimit。临时字符串与无效输入已分配的值由后续 GC 回收。浮点十进制转换使用目标平台 C 库，极端舍入时文本可能与 VM 不同。
 
@@ -557,7 +557,7 @@ target/isolate
 ```
 
 - 同一 Isolate 由一个线程独占。任务共享堆和 fuel，拥有各自的显式帧链。父任务启动子任务后继续，`yield` 在任意调用深度将当前任务放到 FIFO 队尾。入口先结束也要等子任务完成。Trap 中止整组。当前 C 驱动丢弃 yield 的值，只处理调度。
-- 每个 `--route producer:handler` 生成一条路由，从零依次编号。两者必须公开，签名分别为 `fn() -> T` 或 `fn(i64) -> T`、`fn(T) -> i64`。T 必须同型并由注册表自动推导为 [Sendable](../LANGUAGE.md#sendable)。`#[sendable]` 可额外断言整个函数签名。未指定 main 的模块可以只生成路由供 C 包含。
+- 每个 `--route producer:handler` 生成一条路由，从零依次编号。两者必须公开，签名分别为 `fn() -> T` 或 `fn(i64) -> T`、`fn(T) -> i64`。T 必须同型并由注册表自动推导为 [Sendable](LANGUAGE.md#sendable)。`#[sendable]` 可额外断言整个函数签名。未指定 main 的模块可以只生成路由供 C 包含。
 - 宿主包含生成的 C 前定义 `TY_NO_MAIN` 可去掉入口。使用 `ty_isolate_new` 和 `ty_isolate_drop` 管理实例。每次调用开始时重置上次任务组和堆。宿主必须在跨线程交接时同步，不得并发或重入使用同一实例。
 - `ty_send(s, route, input, &msg)` 同步执行生产者，成功返回 0 并交出一份深拷贝的消息。零参数生产者忽略 input。宿主用线程返回值、队列等移交唯一所有权。`ty_receive(s, msg, &output)` 在本地重新构造数据并执行处理函数，无论成功或失败都会消耗消息。未投递的消息用 `ty_message_drop` 释放。错误返回 2，可以读取实例上的 `error` 和源码字节 `offset`。消息只在同一个生成模块内有效，禁止手工构造、复制指针后重复释放或持久化。
 - 可选的 `TY_PTHREADS` 提供 C 宿主函数 `ty_parallel_map(route, inputs, outputs, n, workers)`。每批启动 1 到 32 个 POSIX 工作线程，每个线程复用自己的发送和接收实例，按输入下标写回。输入和输出为互不重叠的 i64 数组，只有返回 0 时输出才完整。没有常驻调度线程、内置邮箱或脚本级 parallel API。

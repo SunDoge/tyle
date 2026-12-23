@@ -1,8 +1,8 @@
 # 从源码运行 Tyle
 
-[文档目录](README.md) · [项目首页](../README.md)
+[文档目录](README.md) · [项目首页](README.zh-CN.md)
 
-以下命令均从仓库根目录运行。首次使用可以先按[快速上手](../README.md#快速上手)构建 CLI。
+以下命令均从仓库根目录运行。首次使用可以先按[快速上手](README.zh-CN.md#快速上手)构建 CLI。
 
 使用 Rust 2024 edition 和 Rust 1.100 或以上工具链，实测 rustc 1.100.1。编译器和 VM 等核心 crate 禁止 unsafe Rust，独立的 tyle-ffi 在 C ABI 边界处理裸指针。Cargo.lock 固定依赖版本。
 
@@ -16,9 +16,9 @@
 
 使用 [tyle inspect](inspect.md) 可以在构建时提取宿主调用、资源与翻译键，按入口生成 Rust 绑定。
 
-开发版的 `tyle cache dir` 显示[用户级模块缓存](../MODULES.md#用户级模块缓存)目录。运行 `tyle fetch` 后可用 `tyle vendor` 将锁定的 Git 依赖放入项目，便于离线构建。
+开发版的 `tyle cache dir` 显示[用户级模块缓存](MODULES.md#用户级模块缓存)目录。运行 `tyle fetch` 后可用 `tyle vendor` 将锁定的 Git 依赖放入项目，便于离线构建。
 
-开发版 CLI 使用 `usage-rs` 声明子命令和参数。运行 `tyle --help` 查看可用命令，运行 `tyle bundle --help` 查看[按入口裁剪源码](../MODULES.md#按入口裁剪源码)选项。单值选项重复会报 E400，`--entry` 等列表选项可以重复。
+开发版 CLI 使用 `usage-rs` 声明子命令和参数。运行 `tyle --help` 查看可用命令，运行 `tyle bundle --help` 查看[按入口裁剪源码](MODULES.md#按入口裁剪源码)选项。单值选项重复会报 E400，`--entry` 等列表选项可以重复。
 
 ## 示例与预期结果
 
@@ -54,7 +54,7 @@ cargo run -q -p tyle-cli --features wasm -- run --wasm examples/build.tyl
 
 [构建规则](../examples/rule.tyl) 要求 CppInfo 和声明动作的权限。普通 CLI 会拒绝它。[Rust 示例宿主](../crates/compiler/examples/build_rule.rs) 提供两项授权，调用后打印 `compile sdk/include/input.cpp`，不会执行命令。也可用 [AOT Rust 宿主](aot.md#rust-构建规则宿主)链接同一份规则。
 
-[开发工具](../TOOLING.md)包含 `tyle fmt`、`tyle test` 和 `tyle lsp`。用 `tyle test examples/schema.tyl` 运行[编译期构造 User 和纯函数校验](../SCHEMA.md)的示例。
+[开发工具](TOOLING.md)包含 `tyle fmt`、`tyle test` 和 `tyle lsp`。用 `tyle test examples/schema.tyl` 运行[编译期构造 User 和纯函数校验](SCHEMA.md)的示例。
 
 ## 命令、退出码与诊断
 
@@ -63,7 +63,7 @@ cargo run -q -p tyle-cli --features wasm -- run --wasm examples/build.tyl
 | `tyle --version`、`tyle --help` | 显示版本或可用命令 |
 | `tyle check [--json] [--strict] [--deny-host NAME] PATH` | 允许无 main 的库模块。没有诊断时静默退出 |
 | `tyle run [--fuel N] [--wasm] PATH` | 零参数 main，默认 1,000,000 fuel。仅构建时启用 wasm 功能才接受 --wasm |
-| `tyle test [--fuel N] [--list] [--json] [--filter TEXT \| --exact ID] [--ignored] [PATH]` | 发现或执行入口包的[测试用例](../TOOLING.md#test) |
+| `tyle test [--fuel N] [--list] [--json] [--filter TEXT \| --exact ID] [--ignored] [PATH]` | 发现或执行入口包的[测试用例](TOOLING.md#test) |
 | `tyle fmt [--check] [PATH ... \| -]`、`tyle lsp` | 格式化与编辑器服务 |
 | 退出 0 / 1 | 成功 / 输入 E001–E003、解析 E1xx、语义 E2xx、验证或后端 E3xx 出错 |
 | 退出 2 / 3 | 运行失败 / 参数错误 E400 |

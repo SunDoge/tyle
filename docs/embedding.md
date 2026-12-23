@@ -1,10 +1,10 @@
 # 嵌入 Tyle
 
-[文档目录](README.md) · [项目首页](../README.md)
+[文档目录](README.md) · [项目首页](README.zh-CN.md)
 
 ## 选择宿主接口
 
-Rust 嵌入可直接使用 [tyle 强类型绑定](../BINDINGS.md)，支持 `pub fn` 入口、Rust 函数和 trait 的自动绑定、结构体与枚举派生、具名事件回调和 Future。
+Rust 嵌入可直接使用 [tyle 强类型绑定](BINDINGS.md)，支持 `pub fn` 入口、Rust 函数和 trait 的自动绑定、结构体与枚举派生、具名事件回调和 Future。
 
 可信脚本可以用 [tyle-build](aot.md#用-cargo-构建) 在 Cargo 构建脚本中直接生成 Rust 函数、宿主 trait 和静态库。支持本地 Future、select、defer 和 Isolate 复用。
 
@@ -16,7 +16,7 @@ Rust 嵌入可直接使用 [tyle 强类型绑定](../BINDINGS.md)，支持 `pub 
 
 [Plico 桌面示例](../gui/README.md)由 Tyle 定义设置面板与点击回调。运行 `cargo run --locked --manifest-path gui/Cargo.toml`。追加 `-- --permissions` 可打开[权限计算器](../gui/README.md#unix-权限计算器)。
 
-用 [Signal](../SIGNALS.md) 追踪状态依赖。[异步更新面板](../experiments/plico/UPDATES.md)演示脚本样式、Rust 函数和异步 HTTP 请求。[窗口测量](../experiments/plico/PANEL_WINDOW.md)记录 1000 行组件的挂载和更新开销。
+用 [Signal](SIGNALS.md) 追踪状态依赖。[异步更新面板](experiments/plico/UPDATES.md)演示脚本样式、Rust 函数和异步 HTTP 请求。[窗口测量](experiments/plico/PANEL_WINDOW.md)记录 1000 行组件的挂载和更新开销。
 
 ## 增量编译
 
@@ -92,7 +92,7 @@ assert_eq!(vm.call("select", &args, 10), Ok(Value::Type(Type::I64)));
 
 需要保留 UI 状态时，用 `#[state]` 标出一个结构体并提供 `#[pure] fn init() -> AppState`。宿主按需调用 `tyle_compiler::reload::LiveModule::reload`，无需文件监听器。运行 `cargo run -q -p tyle-compiler --example reload` 可看到[旧脚本](../examples/reload/v1.tyl)的用户名和计数保留，[新脚本](../examples/reload/v2.tyl)的新增字段采用初值。
 
-[宿主示例](../crates/compiler/examples/reload.rs)中的 `call` 自动将状态作为第一个参数，成功返回同一状态类型才更新它。调用 `collect` 时状态始终保留，宿主需传入其他仍使用的堆值。重载先编译、验证、检查新授权，再在独立堆上初始化和复制字段。成功后独占替换，失败时旧版本仍可用。旧模块可通过 Arc 留给独立 VM 中的在途任务。重载期间两代内存同时存在，初始化受 fuel 和工作区限制，宿主复制字段会额外消耗时间与内存。详见[状态规则](../LANGUAGE.md#可选状态)。
+[宿主示例](../crates/compiler/examples/reload.rs)中的 `call` 自动将状态作为第一个参数，成功返回同一状态类型才更新它。调用 `collect` 时状态始终保留，宿主需传入其他仍使用的堆值。重载先编译、验证、检查新授权，再在独立堆上初始化和复制字段。成功后独占替换，失败时旧版本仍可用。旧模块可通过 Arc 留给独立 VM 中的在途任务。重载期间两代内存同时存在，初始化受 fuel 和工作区限制，宿主复制字段会额外消耗时间与内存。详见[状态规则](LANGUAGE.md#可选状态)。
 
 ## 协作式任务
 
@@ -113,9 +113,26 @@ assert_eq!(task.next(), Some(Ok(Step::Returned(Value::I64(42)))));
 assert_eq!(task.next(), None);
 ```
 
-需要把执行权定期交回 GUI 事件循环时，用 `task.resume(10_000)` 代替 `task.next()`。收到 `Step::TimeSliceExpired` 后保存任务，下一帧再恢复。时间片不会重置总 fuel。异步宿主可用 `task.drive().await`，或通过 `drive_with_slice` 自选每次 poll 的指令上限。见[宿主时间片](../RUNTIME.md#宿主时间片)。
+需要把执行权定期交回 GUI 事件循环时，用 `task.resume(10_000)` 代替 `task.next()`。收到 `Step::TimeSliceExpired` 后保存任务，下一帧再恢复。时间片不会重置总 fuel。异步宿主可用 `task.drive().await`，或通过 `drive_with_slice` 自选每次 poll 的指令上限。见[宿主时间片](RUNTIME.md#宿主时间片)。
 
-运行 `cargo run -q -p tyle-cli -- run examples/async.tyl` 输出 42。CLI、`Vm::call` 和 Wasm 同步执行至返回或 Trap，跳过中间值的导出。需要暂停时使用寄存器 VM 的 `task` 接口。见[语言规则](../LANGUAGE.md#有栈协程)和[任务生命周期](../RUNTIME.md#任务生命周期)。
+运行 `cargo run -q -p tyle-cli -- run examples/async.tyl` 输出 42。CLI、`Vm::call` 和 Wasm 同步执行至返回或 Trap，跳过中间值的导出。需要暂停时使用寄存器 VM 的 `task` 接口。见[语言规则](LANGUAGE.md#有栈协程)和[任务生命周期](RUNTIME.md#任务生命周期)。
+
+### 向协程回复
+
+```rust
+use tyle_vm::{Frame, Slot, Step, Type, Value, Vm};
+let module = tyle_compiler::compile(b"fn main()->i64{let n:i64=yield 21;n*2}").unwrap();
+let mut slots = vec![Slot::default(); module.slots_for_depth(2).unwrap()];
+let mut frames = [Frame::default(); 2];
+let mut vm = Vm::new(&module, &mut slots, &mut frames);
+let mut task = vm.task("main", &[], 100);
+assert_eq!(task.next(), Some(Ok(Step::Yielded(Some(Value::I64(21))))));
+assert_eq!(task.input_type(), Some(Type::I64));
+task.send(Value::I64(21)).unwrap();
+assert_eq!(task.next(), Some(Ok(Step::Returned(Value::I64(42)))));
+```
+
+收到 `Step::Yielded` 后查询 `input_type()`。返回 `None` 时可直接继续。需要回复时，用 `send` 写入，再调用 `next` 或 `resume`。可通过 `task.text`、`task.bytes` 和 `task.import_inline` 构造当前堆的值。类型不匹配或句柄失效时仍可重试。需要跨恢复保留的引用值请用 `task.persist` 注册。
 
 ## 异步宿主请求
 
@@ -125,7 +142,7 @@ fn load() -> i64 { return lookup("answer") + 1; }
 fn main() -> i64 { return load(); }
 ```
 
-运行 `cargo run -q -p tyle-compiler --example suspend` 输出 42。[Rust 示例](../crates/compiler/examples/suspend.rs) 展示授权、提交请求和恢复协程。详见[宿主协议](../RUNTIME.md#可挂起的宿主调用)。
+运行 `cargo run -q -p tyle-compiler --example suspend` 输出 42。[Rust 示例](../crates/compiler/examples/suspend.rs) 展示授权、提交请求和恢复协程。详见[宿主协议](RUNTIME.md#可挂起的宿主调用)。
 
 ## Isolate 与消息传递
 
@@ -145,14 +162,14 @@ let total = receiver.receive::<i64>(update)?;
 
 - 编译一次，在每个线程分别创建 Workspace 和 Isolate。各实例共享只读模块，各自拥有栈、堆、GC 和宿主状态。一个 Workspace 同时借给一个 Isolate，调用需要独占可变借用。实例内的 `task` 仍共享堆。
 - `workspace.isolate()` 不安装导入，模块需要未授权导入时链接失败。选择 `workspace.session()` 会安装该 Script 配置的全部绑定。Session 是 Isolate 的兼容名称。Rust 回调自行捕获的共享状态仍由宿主管理。
-- `Module::route` 在运行前检查两个公开函数。生产者的返回类型必须与处理函数的唯一参数完全相同，并满足 [Sendable](../LANGUAGE.md#sendable)。每个消息固定目标处理函数，仅供同一次编译产生的模块实例使用。重新编译或热重载后要重新绑定，旧消息会被拒绝。
+- `Module::route` 在运行前检查两个公开函数。生产者的返回类型必须与处理函数的唯一参数完全相同，并满足 [Sendable](LANGUAGE.md#sendable)。每个消息固定目标处理函数，仅供同一次编译产生的模块实例使用。重新编译或热重载后要重新绑定，旧消息会被拒绝。
 - `send` 同步运行生产者并返回拥有数据的 Message。宿主决定使用线程返回值、通道或自己的事件循环。`receive::<R>` 消耗该消息并同步调用处理函数，执行前核对 Rust 返回类型。两端各用一次 Host 配置的 fuel。P0 没有内置邮箱、后台线程、异步挂起或跨进程序列化。
 - 用 `isolate.set_message_limits(tyle::MessageLimits { nodes: 4096, bytes: 65536 })` 分别限制每端。默认每条消息 65,536 个节点、1 MiB 字符串和字节内容，遍历深度上限为 64 层。容器、标量、标签和内联填充槽都计入节点。重复引用按展开次数计费。接收端另受本地堆和 atom 配额限制。
 - 消息复制使用宿主分配的临时存储，按节点及内容限额约束，不计入指令 fuel 和 VM 堆预算。达到消息限额返回 HeapLimit。宿主需另行限制在途消息总量。发送失败不撤销已执行的生产者副作用。`Isolate::receive` 在堆空间不足且接收前已有对象时，会在调用间全量回收并重试一次快照恢复。重试不执行生产者或处理函数。最终恢复失败会回收未完成的普通对象，已驻留的 atom 会保留。低层 `MessagePayload::restore` 不主动触发回收，宿主可在调用间使用 `restore_between_calls` 并传入所有临时根。
 
 ## 启动子任务
 
-在普通函数中用 `task worker(1);` 启动返回 void 的子任务。寄存器 VM 按 FIFO 在 yield 或任务结束时切换。整个任务组共享 fuel，任意 Trap 都终止整组。运行 `cargo run -q -p tyle-cli -- run examples/tasks.tyl` 得到 42。见[示例](../examples/tasks.tyl)、[语义与执行顺序](../LANGUAGE.md#task-并发语句)和[宿主容量配置](../RUNTIME.md#并发任务组)。Wasm 暂不支持 task。
+在普通函数中用 `task worker(1);` 启动返回 void 的子任务。寄存器 VM 按 FIFO 在 yield 或任务结束时切换。整个任务组共享 fuel，任意 Trap 都终止整组。运行 `cargo run -q -p tyle-cli -- run examples/tasks.tyl` 得到 42。见[示例](../examples/tasks.tyl)、[语义与执行顺序](LANGUAGE.md#task-并发语句)和[宿主容量配置](RUNTIME.md#并发任务组)。Wasm 暂不支持 task。
 
 ## 每实例分配器
 
@@ -171,11 +188,11 @@ cargo run --locked -q -p tyle-compiler --example fixed_memory
 cargo test --locked -p tyle-compiler --test host_allocator --test allocator_edges
 ```
 
-固定缓冲区不会自动回退到系统堆。上限或固定分区耗尽返回 `HeapLimit`，分配器拒绝申请返回 `OutOfMemory`。编译、验证、模块、宿主注册表与回调、可选 Wasmi 引擎有独立的内存需求。[运行时文档](../RUNTIME.md#内存和回收协议) 说明分区、日志和计量边界。
+固定缓冲区不会自动回退到系统堆。上限或固定分区耗尽返回 `HeapLimit`，分配器拒绝申请返回 `OutOfMemory`。编译、验证、模块、宿主注册表与回调、可选 Wasmi 引擎有独立的内存需求。[运行时文档](RUNTIME.md#内存和回收协议) 说明分区、日志和计量边界。
 
 寄存器 VM 默认开启自动增量 GC。直接创建 VM 并调用脚本即可。需要跨调用保留的堆值用 `vm.persist(value)?` 登记，释放句柄后 GC 才能回收它。返回给 Rust 的自有 String、Vec 等无需登记。
 
-短生命周期的一次性 VM 可以用 `vm.set_auto_gc(false)` 关闭自动回收。手动管理时，可在调用间用 `vm.runtime.collect_if_needed(&roots)` 按阈值回收，或用 `vm.runtime.collect(&roots)` 强制全量回收。详见[运行时文档](../RUNTIME.md#内存和回收协议)和[GC 测量记录](../experiments/gc/README.md)。
+短生命周期的一次性 VM 可以用 `vm.set_auto_gc(false)` 关闭自动回收。手动管理时，可在调用间用 `vm.runtime.collect_if_needed(&roots)` 按阈值回收，或用 `vm.runtime.collect(&roots)` 强制全量回收。详见[运行时文档](RUNTIME.md#内存和回收协议)和[GC 测量记录](../experiments/gc/README.md)。
 
 ## 宿主授权与确定性
 

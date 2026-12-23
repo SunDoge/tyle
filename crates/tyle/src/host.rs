@@ -656,3 +656,41 @@ impl Isolate<'_> {
         entry.call_async(&mut self.vm, args, fuel).await
     }
 }
+
+impl Host {
+    /// Declare a snapshot and pure descriptor constructors. No instance or grant is stored.
+    pub fn model<M: Model>(mut self) -> Self {
+        use std::fmt::Write;
+        self.types.add::<M::Snapshot>();
+        self.types.add::<M::Action>();
+        self.types.add::<M::Widget>();
+        let snapshot = M::Snapshot::name();
+        let model = std::any::type_name::<M>();
+        if let Some(old) = self.types.seen.insert(format!("impl {snapshot}"), model) {
+            if old != model {
+                self.types.conflict = Some(M::NAME.into());
+            }
+            return self;
+        }
+        let sdk = &mut self.types.text;
+        if !M::METHODS.is_empty() {
+            writeln!(sdk, "impl {snapshot} {{").unwrap();
+            for m in M::METHODS {
+                let args: Vec<_> = m.args.iter().map(|(n, t)| (*n, t(), "")).collect();
+                let (params, inputs) = export_params(&args, true);
+                let payload = inputs
+                    .strip_prefix(',')
+                    .map(|names| format!("({names})"))
+                    .unwrap_or_default();
+                writeln!(
+                    sdk,
+                    "fn {}(self{params})->{} {{ .{}{payload} }}",
+                    m.name, m.output, m.variant
+                )
+                .unwrap();
+            }
+            sdk.push_str("}\n");
+        }
+        self
+    }
+}

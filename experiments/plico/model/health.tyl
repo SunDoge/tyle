@@ -1,0 +1,8 @@
+pub fn view(model: HealthPage) -> void {
+    column().show() {
+        text(tr("Vault health")).show();
+        button("Refresh", model.refresh()).show();
+        button("Weak", model.select(index: 1)).show();
+        model.matches().show();
+    }
+}

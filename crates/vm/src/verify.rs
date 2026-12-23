@@ -65,7 +65,7 @@ impl VerifiedModule {
             for (pc, i) in f.code.iter().enumerate() {
                 if unsupported.is_none() {
                     let missing = match &i.op {
-                        Op::Select(..) | Op::Spawn(..) | Op::Yield(_)
+                        Op::Select(..) | Op::Spawn(..) | Op::Yield(_) | Op::Exchange(..)
                             if !cfg!(feature = "tasks") =>
                         {
                             Some("tasks")

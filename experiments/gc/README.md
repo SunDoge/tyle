@@ -57,7 +57,7 @@ taskset -c 4 python3 experiments/gc/run.py --runs 7 --stack --anvix ../anvix
 
 - current 通过 Tyle 的 Runtime::collect_if_needed 检查增长量。每批 8 行产生 40 个对象，超过现行最多 32 个对象的触发阈值。每批 1 行另测较低的分配速率。
 - adaptive 仍调用同一个全堆回收器。首次阈值 256 个对象，之后每新增 clamp(存活对象数, 256, 4096) 个对象或 256 KiB 载荷就回收一次。载荷按本实验的固定行结构计数。没有处理接近堆上限的提前回收，不能直接照搬为通用策略。
-- incremental 使用 `rt.heap.enable_incremental_gc()` 和 `rt.collect_if_needed(&roots)`。根据分配和回收数量把每步清扫预算调整在 64～512 个单元之间，每步最多处理 1,024 个出边字段，根扫描另计。堆内引用计数、空闲块复用和全量回退见[运行时协议](../../RUNTIME.md#内存和回收协议)。
+- incremental 使用 `rt.heap.enable_incremental_gc()` 和 `rt.collect_if_needed(&roots)`。根据分配和回收数量把每步清扫预算调整在 64～512 个单元之间，每步最多处理 1,024 个出边字段，根扫描另计。堆内引用计数、空闲块复用和全量回退见[运行时协议](../../docs/RUNTIME.md#内存和回收协议)。
 - gc-arena 0.7.0 使用原生 Gc、Box&lt;str&gt; 和四元素数组，每轮 mutate_root 一次，按默认债务调用 collect_debt。其指标按对象数调度，字符串的外部分配也在内存测量范围内。
 
 下表保留 1,024 行，每批 8 行，每串 64 字节。轮 P99 包含分配、更新和回收。GC P99 仅统计执行回收的安全点，单步与完整周期的工作量不同。峰值为 allocation-counter 记录的单线程最大同时在用分配字节数，包括容器容量，排除计时样本缓冲区和输入文本。进程 RSS、分配器内部碎片另计。

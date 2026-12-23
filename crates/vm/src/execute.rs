@@ -114,9 +114,53 @@ pub struct Task<'v, 'a, 'mem> {
     boundary: TaskBoundary,
 }
 impl<'mem> Task<'_, '_, 'mem> {
-    /// No runnable lane remains. Complete a pending request before polling again.
+    /// Expected reply at a bidirectional yield. Named types belong to this module.
+    pub fn input_type(&self) -> Option<Type> {
+        self.used.reply.filter(|_| !self.done).map(|r| r.ty)
+    }
+
+    /// Supply one reply without advancing the task. A rejected reply can be retried.
+    pub fn send(&mut self, value: Value) -> Result<(), Failure> {
+        let Some(reply) = self.used.reply.filter(|_| !self.done) else {
+            return Err(Failure {
+                trap: Trap::InvalidHandle,
+                span: Span::default(),
+            });
+        };
+        let fail = |trap| Failure {
+            trap,
+            span: reply.span,
+        };
+        let types = self.vm.module.registry();
+        let heap = &self.vm.runtime.heap;
+        let tag = if value.ty() == reply.ty {
+            None
+        } else {
+            let Some(Kind::Interface(cases)) = types.descriptor(reply.ty).map(|d| &d.kind) else {
+                return Err(fail(Trap::SignatureMismatch));
+            };
+            Some(
+                cases
+                    .iter()
+                    .position(|case| matches!(case.fields.as_slice(), [(_,ty)] if *ty==value.ty()))
+                    .ok_or_else(|| fail(Trap::SignatureMismatch))?,
+            )
+        };
+        heap.validate(types, value).map_err(fail)?;
+        // Pack a registered concrete receiver directly into the inline interface.
+        let slots = &mut self.vm.slots[reply.dest..][..types.width(reply.ty)];
+        store_value(heap, types, slots, usize::from(tag.is_some()), value).map_err(fail)?;
+        if let Some(tag) = tag {
+            slots[0] = Slot(tag as u64);
+            slots[1 + types.width(value.ty())..].fill(Slot::default());
+        }
+        self.used.reply = None;
+        Ok(())
+    }
+
+    /// Complete a pending import or send the requested reply before continuing.
     pub fn is_waiting(&self) -> bool {
-        !self.done && self.used.group.waiting
+        !self.done && (self.used.group.waiting || self.used.reply.is_some())
     }
     pub fn pending(&self) -> impl Iterator<Item = RequestId> + '_ {
         self.used
@@ -273,6 +317,12 @@ impl<'mem> Task<'_, '_, 'mem> {
                         },
                     )?;
                 }
+                if let Some(reply) = self.used.reply {
+                    return Poll::Ready(Err(Failure {
+                        trap: Trap::WouldBlock,
+                        span: reply.span,
+                    }));
+                }
                 if self.is_waiting() {
                     if self.used.group.parked.iter().any(|p| p.future.is_none()) {
                         return Poll::Ready(Err(Failure {
@@ -345,6 +395,9 @@ impl<'mem> Task<'_, '_, 'mem> {
     fn advance(&mut self, budget: &mut u64, waker: &Waker) -> Option<Result<Step, Failure>> {
         if self.done {
             return None;
+        }
+        if self.used.reply.is_some() {
+            return Some(Ok(Step::Waiting));
         }
         if self.used.group.waiting {
             self.boundary = TaskBoundary::Other;
@@ -1803,8 +1856,22 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         continue 'frame;
                     }
                     Yield => {
-                        let Op::Yield(source) = *source_map.payload(f, here) else {
-                            unreachable!()
+                        let source = match *source_map.payload(f, here) {
+                            Op::Yield(source) => source,
+                            Op::Exchange(d, source) => {
+                                if !used.observe {
+                                    return Err(fail(Trap::WouldBlock));
+                                }
+                                charge(&mut fuel, width(d))?;
+                                // Save the absolute destination before rotating runnable lanes.
+                                used.reply = Some(YieldInput {
+                                    dest: at(d),
+                                    ty: f.regs[d],
+                                    span: source_map.span(f, here),
+                                });
+                                source
+                            }
+                            _ => unreachable!(),
                         };
                         if let Some(r) = source {
                             charge(&mut fuel, width(r))?;
@@ -2048,8 +2115,16 @@ impl StackRoots<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct YieldInput {
+    dest: usize,
+    ty: Type,
+    span: Span,
+}
+
 #[derive(Default)]
 struct Usage {
+    reply: Option<YieldInput>,
     cleanups: Cleanups,
     group: Group,
     active: Option<(usize, usize)>,

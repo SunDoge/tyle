@@ -195,6 +195,9 @@ pub unsafe extern "C" fn tyle_begin(
                             }
                             Command::Resume(budget) => match task.resume(budget).unwrap()? {
                                 Step::Returned(value) => (0, Some(value)),
+                                Step::Yielded(_) if task.input_type().is_some() => {
+                                    return Poll::Ready(Err(Trap::WouldBlock.into()));
+                                }
                                 Step::Yielded(value) => (YIELDED, value),
                                 Step::Pending(_) if !task.is_waiting() => (PAUSED, None),
                                 Step::Pending(_) | Step::Waiting => (WAITING, None),
