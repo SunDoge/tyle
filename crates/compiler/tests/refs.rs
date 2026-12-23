@@ -200,3 +200,80 @@ fn reject_forged_field_operations() {
         None
     );
 }
+
+#[test]
+fn direct_calls_and_forwarded_aliases_need_no_heap() {
+    use tyle_vm::*;
+    for body in [
+        "fn inc(p:&mut P){p.x+=1;}",
+        "fn update(p:&mut P){p.x+=1;} fn inc(p:&mut P){update(p);}",
+        "fn same(p:&mut P)->&mut P{p} fn inc(p:&mut P){same(p).x+=1;}",
+        "fn add(a:&mut P,b:&mut P){a.x+=1;b.x+=a.x-42;} fn inc(p:&mut P){add(p,p);}",
+    ] {
+        let src = format!(
+            "struct P{{x:i64}} {body} fn main()->i64{{let mut p=P{{x:41}};inc(&mut p);p.x}}"
+        );
+        let m = compile(src.as_bytes()).unwrap();
+        let f = m.function("main").unwrap();
+        assert!(
+            !f.code
+                .iter()
+                .any(|i| matches!(i.op, Op::Native(_, Native::RefNew(_), _) | Op::Call(..))),
+            "{body}: {:?}",
+            f.code
+        );
+        let mut slots = [Slot::default(); 128];
+        let mut frames = [Frame::default(); 1];
+        let mut vm = Vm::new(&m, &mut slots, &mut frames);
+        assert_eq!(vm.call("main", &[], 1000), Ok(Value::I64(42)));
+        assert_eq!(vm.runtime.heap.live(), 0);
+    }
+}
+
+#[test]
+fn returned_local_stays_alive_and_unknown_calls_keep_handles() {
+    use tyle_vm::*;
+    let src = "fn same(p:&mut i64)->&mut i64{p} fn make()->&mut i64{let mut n=41;same(&mut n)} fn main()->i64{let n=make();n.*+=1;n.*}";
+    check(src);
+    for (code, name) in [
+        (src, "make"),
+        (
+            "import fn keep(p:&mut i64);fn caller(){let mut x=1;keep(&mut x);}",
+            "caller",
+        ),
+    ] {
+        let m = compile(code.as_bytes()).unwrap();
+        assert!(
+            m.function(name)
+                .unwrap()
+                .code
+                .iter()
+                .any(|i| matches!(i.op, Op::Native(_, Native::RefNew(_), _)))
+        );
+    }
+}
+
+#[test]
+fn loop_call_and_traps_keep_control_flow_and_source_spans() {
+    use tyle_vm::*;
+    let src =
+        "fn inc(p:&mut i64){p.*+=1;} fn main()->i64{let mut n=0;for i in 0..42{inc(&mut n);} n}";
+    check(src);
+    let m = compile(src.as_bytes()).unwrap();
+    assert!(
+        !m.function("main")
+            .unwrap()
+            .code
+            .iter()
+            .any(|i| matches!(i.op, Op::Native(_, Native::RefNew(_), _)))
+    );
+    let src = "fn fail(p:&mut i64){p.*+=1/0;}fn main()->i64{let mut n=1;fail(&mut n);n}";
+    let m = compile(src.as_bytes()).unwrap();
+    let mut slots = [Slot::default(); 128];
+    let mut frames = [Frame::default(); 4];
+    let failure = Vm::new(&m, &mut slots, &mut frames)
+        .call("main", &[], 1000)
+        .unwrap_err();
+    assert_eq!(failure.trap, Trap::DivisionByZero);
+    assert!(failure.span.start < src.find("fn main").unwrap());
+}

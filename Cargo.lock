@@ -1086,6 +1086,8 @@ name = "tyle-compiler"
 version = "0.3.1"
 dependencies = [
  "bumpalo",
+ "fixedbitset",
+ "petgraph",
  "postcard",
  "proptest",
  "serde",
