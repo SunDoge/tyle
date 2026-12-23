@@ -4,7 +4,7 @@
 
 ## 实现
 
-[模板源码](template.tyl) 是普通 Tyle，显式声明 Column、RepeatRow、Label 和 Button。加载时先编译并验证，再用 50,000 fuel 执行无参数的 template 一次。[宿主](template.rs) 把结果读成 Rust 枚举序列，检查节点顺序、尺寸、行号和动态函数签名，将固定结构和样式保存为一个可重复使用的行模板。没有逐行执行脚本。每帧复用寄存器和帧空间，在新 VM 上执行一次有 1000 fuel 的 i64 绑定。静态行初始值为 0，首行显示 revision。测试还替换了样式、动态函数和绑定行，验证第 65 行只更新第二块，检查非法模板在开窗前失败。
+[模板源码](../../../experiments/plico/template.tyl) 是普通 Tyle，显式声明 Column、RepeatRow、Label 和 Button。加载时先编译并验证，再用 50,000 fuel 执行无参数的 template 一次。[宿主](../../../experiments/plico/template.rs) 把结果读成 Rust 枚举序列，检查节点顺序、尺寸、行号和动态函数签名，将固定结构和样式保存为一个可重复使用的行模板。没有逐行执行脚本。每帧复用寄存器和帧空间，在新 VM 上执行一次有 1000 fuel 的 i64 绑定。静态行初始值为 0，首行显示 revision。测试还替换了样式、动态函数和绑定行，验证第 65 行只更新第二块，检查非法模板在开窗前失败。
 
 这是固定列表的显式模板协议。还没有从任意 GUI 函数体自动提取模板，未实现通用依赖分析或事件分发。测试只更新第一行，窗口停在列表顶部，没有模拟滚动、点击、增删和行高变化。
 
@@ -12,7 +12,7 @@
 
 - 全量组将 1000 行全部交给 Plico，每行一个 row、text 和 button，共 3002 个节点。Rust 直接循环，模板只运行一次动态绑定，Signal 用回调提交行号和值。
 - 缓存组以 64 行为一个 memo 作用域，3018 个节点。初始化全量提交，以后首行变化只重建首块。模板与 Signal 共用同一个 Rust 列表和分块逻辑。
-- [Signal](template_signal.tyl) 用当前 Tyle 实现，每行一个 signal 和 effect。首帧创建 1000 个订阅并检查 1000 个初始值，此后每帧只允许一处补丁。与旧 SignalView 相比去掉了脚本逐节点声明和字符串跨边界传递。该组测量今天能复现的订阅成本，不能当作原有扩展版的逐帧复现。
+- [Signal](../../../experiments/plico/template_signal.tyl) 用当前 Tyle 实现，每行一个 signal 和 effect。首帧创建 1000 个订阅并检查 1000 个初始值，此后每帧只允许一处补丁。与旧 SignalView 相比去掉了脚本逐节点声明和字符串跨边界传递。该组测量今天能复现的订阅成本，不能当作原有扩展版的逐帧复现。
 - 虚拟列表组仍有 1000 条数据，使用 Plico each，固定行距 26，视口 600，仅保留可见及预加载范围的 123 个节点。模板复用 Rust 渲染路径。
 
 ## 计时与环境
@@ -23,7 +23,7 @@ Linux x86_64、Core Ultra 9 285K、Intel ARL 核显、Vulkan Mailbox、Rust rele
 
 ## 结果
 
-[逐轮记录](template-window.csv)包含 18 组配对。首批虚拟列表测量与 cargo check 有重叠，单独保留在[受干扰的记录](template-window-busy.csv)，下表虚拟列表数据在检查结束后完整重测。
+[逐轮记录](../../../experiments/plico/template-window.csv)包含 18 组配对。首批虚拟列表测量与 cargo check 有重叠，单独保留在[受干扰的记录](../../../experiments/plico/template-window-busy.csv)，下表虚拟列表数据在检查结束后完整重测。
 
 | 路径 | 加载 | 首帧 show | 首帧重绘 | 已开窗挂载重绘 | 更新 show P50 | 更新重绘 P50 / P99 | 呈现 FPS |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -40,7 +40,7 @@ Linux x86_64、Core Ultra 9 285K、Intel ARL 核显、Vulkan Mailbox、Rust rele
 
 ## 复现
 
-沿用[窗口配置](README.md#窗口复测)，设置 refresh-rate=165000、repaint-window=5。在 Tyle 根目录运行。构建脚本创建独立 Cargo 工程并执行模板和组件测试，外部 Plico 工作区保持原样。
+沿用[窗口配置](../../../experiments/plico/README.md#窗口复测)，设置 refresh-rate=165000、repaint-window=5。在 Tyle 根目录运行。构建脚本创建独立 Cargo 工程并执行模板和组件测试，外部 Plico 工作区保持原样。
 
 ```sh
 export WAYLAND_DISPLAY=tyle-window-test

@@ -1,8 +1,8 @@
 # Tyle 语言约定
 
-[Tyle Core 1.0 与源码兼容性](docs/stability.md)列出稳定子集。本文也包含预览和实验特性。
+[Tyle Core 1.0 与源码兼容性](stability.md)列出稳定子集。本文也包含预览和实验特性。
 
-适用于编写脚本、生成代码和实现宿主。以[可执行示例](examples/quickstart.tyl)和[版本回归测试](crates/compiler/tests/v010.rs)核对规则。[版本说明](RELEASE.md)划分本版范围和实验接口。
+适用于编写脚本、生成代码和实现宿主。以[可执行示例](../examples/quickstart.tyl)和[版本回归测试](../crates/compiler/tests/v010.rs)核对规则。[版本说明](RELEASE.md)划分本版范围和实验接口。
 
 ## 推荐写法
 
@@ -105,7 +105,7 @@ fn find_pair(target: i64) -> Option<i64> {
 - 标签只在循环体内可见，不跨函数、闭包或临时回调。内层循环不能重用仍有效的标签。离开循环后可复用同名标签。
 - `loop` 可作为表达式。写 `let x = loop { break 42; };` 可将结果绑定到 x。循环体中的表达式不会自动退出循环。显式的 `break expr;` 只在执行该路径时求值一次。`break 'search expr;` 把值交给外层同名的 `loop`，可从内层 `while` 或 `for` 发起。
 - 同一个循环的退出值必须同型。上下文能约束整数宽度，例如 `let x: u8 = loop { break 42; };`。不带值的 `break;` 对应 void。丢弃非 void 结果要写 `let _ = loop { break 42; };`。
-- `while`、`for` 仍是语句，跳出它们的 `break` 不可携带值。`continue` 也不接受值。见[多层跳转](examples/loops.tyl)和[带值搜索](examples/search.tyl)。
+- `while`、`for` 仍是语句，跳出它们的 `break` 不可携带值。`continue` 也不接受值。见[多层跳转](../examples/loops.tyl)和[带值搜索](../examples/search.tyl)。
 
 ## 函数可见性
 
@@ -175,7 +175,7 @@ fn main() -> i64 {
 - 具体脚本方法可以声明只读的 `&self` 或可写的 `&mut self`。调用时支持自动取址，可写接收者要求可写存储。值接收者在求值实参之前复制，引用接收者能看到实参求值过程中的更新。引用接收者中的修改立即可见。
 - 支持嵌套写入，例如 `panel.theme.size += 1;`。接收者只求值一次，复合赋值先读取目标字段，右侧成功后更新该字段并保留其他字段的新值。发生 Trap 时，之前已完成的写入仍然可见。
 
-[配置加载示例](examples/references.tyl)用 `load(data, &mut config)` 接收解析结果，并从函数返回指向同一配置的引用。
+[配置加载示例](../examples/references.tyl)用 `load(data, &mut config)` 接收解析结果，并从函数返回指向同一配置的引用。
 
 ## 容器操作
 
@@ -188,7 +188,7 @@ fn main() -> i64 {
 
 定长数组和重复初始化的 N 可以是十进制字面量或模块级 `i64` 常量，范围为 1 到 256。每个编译单元最多使用 32 个不同的命名长度。嵌套值还受 VM 内联布局限制，定长数组最多 256 个载荷槽，另用一槽保存内部标签。普通结构体及枚举连同标签最多 256 槽。
 
-`xs[i]` 直接读取元素，`xs.get(i)` 返回 `Option<T>`。两种数组使用从零开始的 `i64` 索引，支持 `len()` 和迭代。定长数组的字面量索引越界在编译时报 E262，其余越界读写触发 Bounds。定长数组不支持增删。完整程序见[示例](examples/arrays.tyl)。
+`xs[i]` 直接读取元素，`xs.get(i)` 返回 `Option<T>`。两种数组使用从零开始的 `i64` 索引，支持 `len()` 和迭代。定长数组的字面量索引越界在编译时报 E262，其余越界读写触发 Bounds。定长数组不支持增删。完整程序见[示例](../examples/arrays.tyl)。
 
 Vec 和 Array 都按值传递。可变绑定支持下标赋值和复合赋值，下标只求值一次。通过 `&mut` 取得可写引用后，写入会更新原变量。复制容器时，元素中已有的引用仍指向同一份存储。
 
@@ -259,14 +259,14 @@ fn offset(index: Scalar) -> Scalar {
 - `interface Widget: Draw + Visible {}` 合并方法集。同名要求合并时检查类型、挂起约束、公开参数名及默认值。匹配的方法去重，冲突、继承环和最终方法集为空都报错。接口可以暂时没有具体实现。一个类型可自动满足多个接口。在结构体或枚举上可写单个 `#[implements(Widget)]`，即使没有使用点也检查。
 - 接口支持类型参数、组合和依赖于其他类型参数的约束，例如 `interface Source<T>: Reader<T> { fn ready() -> bool; }` 和 `fn read<T, S: Source<T>>(source: S) -> T { source.read() }`。实现断言也可写为 `#[implements(Source<i64>)]`。
 - 转为接口时，值 T 提供 `self` 方法，`&T` 还提供 `&self` 方法，`&mut T` 提供全部三种方法。具体方法使用可写接收者时传入 `render(&mut widget)`。接口保存同一个引用，复制接口或转为父接口后仍共享状态。
-- 内置接口 `Iterator<T>` 声明 `fn next() -> Option<T>;`。[Counter 示例](examples/iterator.tyl) 使用 `fn next(&mut self)`。直接遍历值时循环拥有独立的游标副本，遍历 `&mut counter` 或包含该引用的接口时推进原游标。遇到 None 停止。自定义游标不支持 `.rev()`。
+- 内置接口 `Iterator<T>` 声明 `fn next() -> Option<T>;`。[Counter 示例](../examples/iterator.tyl) 使用 `fn next(&mut self)`。直接遍历值时循环拥有独立的游标副本，遍历 `&mut counter` 或包含该引用的接口时推进原游标。遇到 None 停止。自定义游标不支持 `.rev()`。
 - `widget: Draw` 接受满足 Draw 的具体值或方法集包含 Draw 的接口值。接收者和各实参按源码顺序求值一次。支持 `Vec<Draw>`，不做数组类型之间的隐式转换。接口值没有 null 状态。
 - `fn show<T: Draw + Visible>(x: T) -> T` 保留 T，约束在显式或推导出的类型实参实例化时检查。沿用既有泛型的按需检查规则。无须标注分发方式。
 - `implements(t, Draw)` 返回 bool，可用于 `#[pure]`。首参可为运行时类型值，第二参须为静态已知的接口类型值。`type_of(widget)` 返回寄存器声明类型，接口参数在函数体内仍为接口类型。
 - `void` 使用无字段结构体表示。返回 void 的函数和方法可用 `return;` 或自然结束，调用可单独写成语句。其他结果仍须使用或显式丢弃。
 - 实例方法和普通函数一样可以挂起。保留迭代器终结操作 `sum` 和 `fold`。没有默认方法、关联类型或运行时注册实现。方法尚不能标注纯度，纯函数不允许调用它们。
 
-见[完整示例](examples/interface.tyl)与[正反例测试](crates/compiler/tests/interface.rs)。
+见[完整示例](../examples/interface.tyl)与[正反例测试](../crates/compiler/tests/interface.rs)。
 
 ## 枚举构造
 
@@ -330,7 +330,7 @@ fn extract_value(x: Result<Option<i64>, str>) -> i64 {
 ```
 
 - 每层的 `.变体` 只在当前被匹配的枚举类型中查找。上例的 `.Ok` 来自 Result，`.Some` 来自 Ok 的载荷 Option。也可保留完整的 `Option<i64>::Some(n)`。构造规则见[枚举构造](#枚举构造)。
-- 枚举具名载荷和结构体模式都允许同名绑定。`.Done { code, .. }` 在 [Build 示例](examples/build.tyl) 中等价于 `Build::Done { code: code, rebuilt: _ }`。重命名写 `.Done { code: n, .. }`。绑定只在该分支的守卫和结果中可见。
+- 枚举具名载荷和结构体模式都允许同名绑定。`.Done { code, .. }` 在 [Build 示例](../examples/build.tyl) 中等价于 `Build::Done { code: code, rebuilt: _ }`。重命名写 `.Done { code: n, .. }`。绑定只在该分支的守卫和结果中可见。
 - `..` 只能出现在具名模式末尾，忽略的字段按通配符参与穷尽检查。未写 `..` 时必须列出全部字段。重复字段、未知字段、`.Done { .., code }` 和 `.Some(..)` 均报错。
 
 ## 可选状态
@@ -362,7 +362,7 @@ fn main() -> i64 {
 
 普通调用在同一协程的 VM 栈上执行。遇到 `yield;`、`yield expr;` 或等待宿主请求时，VM 保存整个调用链。恢复后从暂停点继续。各次 yield 可以产生不同类型的值，宿主不能把响应写入 yield。只有显式的 `task` 语句才启动另一条协程。
 
-`task` 和 `yield` 是关键字。见 [Rust 驱动示例](docs/embedding.md#协作式任务)。
+`task` 和 `yield` 是关键字。见 [Rust 驱动示例](embedding.md#协作式任务)。
 
 ### 挂起效果
 
@@ -382,7 +382,7 @@ fn draw_width(n: i64) -> i64 { return n * 2; }
 
 ## defer 资源清理
 
-[完整示例](examples/defer.tyl) 依赖宿主授权的同步导入。下面的块先执行 release(2)，返回函数时执行 release(1)。
+[完整示例](../examples/defer.tyl) 依赖宿主授权的同步导入。下面的块先执行 release(2)，返回函数时执行 release(1)。
 
 ```tyl
 import fn release(id: i64);
@@ -405,11 +405,11 @@ fn main() -> i64 {
 - 同一任务组所有帧共享 16 个登记位置，递归或并发超限触发 DeferLimit。正常执行时各帧独立清理。发生 Trap 或宿主丢弃未完成任务时，在回滚堆之前按全组登记的逆序尝试剩余回调。取消时无法返回清理错误。回调执行的外部操作不会回滚。
 - 宿主须保证清理有界、不会挂起或 panic，最好不依赖额外的脚本堆分配。清理参数是 GC 根。进程终止、宿主强制遗忘任务和宿主代码崩溃不提供清理保证。脚本有权直接或多次调用已授权导入，宿主仍须校验资源所有权和句柄有效性。
 
-见[退出与故障测试](crates/compiler/tests/defer.rs)和[两后端的 fuel 对照](crates/wasm/tests/differential.rs)。
+见[退出与故障测试](../crates/compiler/tests/defer.rs)和[两后端的 fuel 对照](../crates/wasm/tests/differential.rs)。
 
 ## Sendable
 
-编译器为每个类型自动推导能否在同一模块的不同 Isolate 间按值传递。Rust 宿主通过 `Registry::is_sendable` 查询，通过 [消息路由](docs/embedding.md#isolate-与消息传递) 连接公开函数。普通函数和同堆的 `task` 不需要标注。
+编译器为每个类型自动推导能否在同一模块的不同 Isolate 间按值传递。Rust 宿主通过 `Registry::is_sendable` 查询，通过 [消息路由](embedding.md#isolate-与消息传递) 连接公开函数。普通函数和同堆的 `task` 不需要标注。
 
 ```tyl
 struct Update { label: str, rows: Vec<i64> }
@@ -471,7 +471,7 @@ fn main() -> str {
 }
 ```
 
-执行 `cargo run -q -p tyle-compiler --example select` 运行[完整宿主示例](crates/compiler/examples/select.rs)。第一次计时器就绪，原来的读取操作会保留到下一轮。
+执行 `cargo run -q -p tyle-compiler --example select` 运行[完整宿主示例](../crates/compiler/examples/select.rs)。第一次计时器就绪，原来的读取操作会保留到下一轮。
 
 - 每个分支用 `名称 = 操作 => 结果`，用 `_` 忽略结果。名称只在该分支可见，绑定不可变。候选操作的结果类型可以不同，各分支最终产生的值必须同型。分支支持表达式、块、`break` 和 `continue`。块内可以提前返回。
 - 作为语句使用时，正常结束的分支应返回 void。作为表达式使用时可以写 `let n = select { x = tick() => x, else => 0 };`。至少要有一个操作，`else` 只能出现一次且放在最后。
@@ -482,7 +482,7 @@ fn main() -> str {
 
 ## Result、try 与错误传播
 
-`try` 是保留字。表达式 `try { 语句… 末尾表达式 }` 产生 `Result<T,E>`，末尾表达式不带分号。可在任何返回类型的函数中局部处理错误。见[完整示例](examples/try.tyl)。
+`try` 是保留字。表达式 `try { 语句… 末尾表达式 }` 产生 `Result<T,E>`，末尾表达式不带分号。可在任何返回类型的函数中局部处理错误。见[完整示例](../examples/try.tyl)。
 
 ```tyl
 fn sum(a: str, b: str) -> Result<i64, str> {
@@ -504,7 +504,7 @@ fn sum(a: str, b: str) -> Result<i64, str> {
 
 ### 创建错误与补充上下文
 
-这组错误辅助功能处于 Preview 阶段。[端口配置示例](examples/errors.tyl)展示了如何区分缺少配置、端口越界和读取失败。
+这组错误辅助功能处于 Preview 阶段。[端口配置示例](../examples/errors.tyl)展示了如何区分缺少配置、端口越界和读取失败。
 
 ```tyl
 enum ConfigError {
@@ -538,7 +538,7 @@ fn main() -> bool {
 | Result | `input.context(ConfigError::Read)` | 仅在 Err 时用指定的单字段位置变体包装原错误。字段类型必须与原错误同型，Ok 值原样保留 |
 | Result | `input.with_context(\|source\| "config: ${source}")` | 等价于 `map_err`。仅在 Err 时把原错误传给回调，由回调决定新错误的类型和内容 |
 
-`context` 和 `with_context` 返回普通 Result。需要立即传播时在调用后加 `?`。Result 的 `context` 参数使用完整变体名，不带括号。若要补充文件名等额外字段，用 `with_context` 显式构造。见[正反例](crates/compiler/tests/error_helpers.rs)。
+`context` 和 `with_context` 返回普通 Result。需要立即传播时在调用后加 `?`。Result 的 `context` 参数使用完整变体名，不带括号。若要补充文件名等额外字段，用 `with_context` 显式构造。见[正反例](../crates/compiler/tests/error_helpers.rs)。
 
 ### Option 和 Result 辅助方法
 
@@ -566,7 +566,7 @@ fn main() -> i64 {
 | `flatten()` | `Option<Option<T>>` 去掉一层 | `Result<Result<T,E>,E>` 去掉一层，两层错误类型必须相同 |
 | `transpose()` | `Option<Result<T,E>>` 转为 `Result<Option<T>,E>` | 反向转换 |
 
-`transpose()` 的三组对应关系为 `Some(Ok(v)) ↔ Ok(Some(v))`、`Some(Err(e)) ↔ Err(e)`、`None ↔ Ok(None)`。这些方法均不捕获 Trap。见[回归测试](crates/compiler/tests/stdlib.rs)。
+`transpose()` 的三组对应关系为 `Some(Ok(v)) ↔ Ok(Some(v))`、`Some(Err(e)) ↔ Err(e)`、`None ↔ Ok(None)`。这些方法均不捕获 Trap。见[回归测试](../crates/compiler/tests/stdlib.rs)。
 
 ## 宿主对象句柄
 
@@ -586,7 +586,7 @@ fn paint(widget: RustWidget) -> i64 {
 
 opaque 的 impl 内可同时声明宿主导入和普通脚本方法。导入方法以 `self` 开头，以分号结束。导入和脚本方法共享同一个方法集，可以满足 interface。声明导入不会授予权限，链接时宿主必须按完整名称（如 `RustWidget.draw`）和签名授权。
 
-脚本可传参、返回、保存、获取类型和比较同型句柄。相等比较按注册身份。同一堆、同一类型内，重复传入同一份 Arc 分配或同一宿主数字键会复用存活的句柄。独立借用有各自的身份。撤销或回收后重新登记得到新身份。脚本不能构造句柄、解引用、访问地址或虚表、执行指针运算或与整数互转。宿主决定开放哪些操作。可以直接把句柄传给匹配的 Tyle interface，见[完整例子](examples/host_widget.tyl)。
+脚本可传参、返回、保存、获取类型和比较同型句柄。相等比较按注册身份。同一堆、同一类型内，重复传入同一份 Arc 分配或同一宿主数字键会复用存活的句柄。独立借用有各自的身份。撤销或回收后重新登记得到新身份。脚本不能构造句柄、解引用、访问地址或虚表、执行指针运算或与整数互转。宿主决定开放哪些操作。可以直接把句柄传给匹配的 Tyle interface，见[完整例子](../examples/host_widget.tyl)。
 
 ## UTF-8 文本与二进制
 
@@ -605,7 +605,7 @@ fn count(data: bytes) -> Result<i64, str> {
 }
 ```
 
-[完整示例](examples/utf8.tyl)中 `"你好🦀"` 占 10 字节，遍历得到 3 项。
+[完整示例](../examples/utf8.tyl)中 `"你好🦀"` 占 10 字节，遍历得到 3 项。
 
 ## JSON 解码
 
@@ -620,7 +620,7 @@ fn count(data: bytes) -> Result<i64, str> {
 | `Map<str,T>` | JSON 对象，保留输入顺序，拒绝解转义后相同的键。不隐式转换其他键类型 |
 | 枚举 | 无载荷变体写 `"Idle"`，单位置载荷写 `{"Count":3}`，多个位置载荷写 `{"Pair":[4,5]}`，具名载荷写 `{"Point":{"x":7}}`。对象必须只有一个变体键 |
 
-null 只作为 JSON 输入存在。解码不执行隐式类型转换。字段规则和跨字段校验见[数据校验](#数据校验)。json::encode(value) 按相同映射返回 Result<str,str>。格式与传播的正反例见[双后端测试](crates/wasm/tests/try_json.rs)。
+null 只作为 JSON 输入存在。解码不执行隐式类型转换。字段规则和跨字段校验见[数据校验](#数据校验)。json::encode(value) 按相同映射返回 Result<str,str>。格式与传播的正反例见[双后端测试](../crates/wasm/tests/try_json.rs)。
 
 ## 显式捕获闭包
 
@@ -643,7 +643,7 @@ fn main() -> i64 {
 - 方括号声明完整捕获列表，`[]` 表示无捕获。简写 `[x]` 等价于 `[x = x]`。所有初始化式从左至右在外层作用域各求值一次，新绑定只对闭包体可见。捕获名和参数不得重复。未列出的外层局部变量不可见，顶层函数仍可用。
 - 闭包捕获和闭包参数均不可重新赋值。捕获可变绑定时只保存创建时的值。不可变容器共享原有数据，opaque 复制句柄并继续受撤销检查约束。禁止 `[&x]`、`[=]` 和 `[&]`。需要共享可变数据时由宿主提供受控操作。
 - 形参类型可由目标闭包类型或已知迭代元素类型推导。缺少上下文时写 `[offset] |x:i64| x + offset`。闭包体接受表达式或语句块，允许末尾表达式、显式 return 和 void。参数为空时保留 `||`。在 map、filter、fold 中直接传入显式闭包，捕获列表在进入循环前求值一次，即使输入为空。
-- 仅当函数或导入标有 `#[trailing]` 且最后一个参数为可保存的闭包 时，才可写 `button("Open") [id] || { save(id); };`。同一个闭包也能作为普通实参放在圆括号内。无列表的临时块只能用于原有模板。见[可运行示例](examples/closures.tyl)。
+- 仅当函数或导入标有 `#[trailing]` 且最后一个参数为可保存的闭包 时，才可写 `button("Open") [id] || { save(id); };`。同一个闭包也能作为普通实参放在圆括号内。无列表的临时块只能用于原有模板。见[可运行示例](../examples/closures.tyl)。
 - 闭包体独立检查返回路径、循环和错误传播。纯函数不能间接调用闭包。挂起效果保守地合并同一签名所有可能的闭包体。当前最多 15 个参数，闭包体嵌套最多 8 层，编译阶段不构建闭包。Rust 侧保存和调用见[宿主协议](BINDINGS.md#保存带捕获的回调)。
 
 ## 块边界
@@ -761,7 +761,7 @@ cargo run -q -p tyle-cli -- run examples/clarity.tyl
 | `u8`、`u16`、`u32`、`u64` | 无符号 N 位，0 到 2ᴺ−1 |
 | `f32`、`f64` | IEEE 754 binary32、binary64 |
 
-这十种内建类型都有独立的类型身份，可作类型值、参数、返回值、字段和泛型实参。宿主必须提供签名对应的 Value 变体。见[颜色与坐标示例](examples/widths.tyl)。
+这十种内建类型都有独立的类型身份，可作类型值、参数、返回值、字段和泛型实参。宿主必须提供签名对应的 Value 变体。见[颜色与坐标示例](../examples/widths.tyl)。
 
 ### 目标相关整数
 
@@ -801,7 +801,7 @@ fn main() -> i64 {
 }
 ```
 
-上例先计算 `10 + 10`，再用 `add` 的默认增量 1，最后乘以 2，得到 42。完整代码见 [pipeline.tyl](examples/pipeline.tyl)。
+上例先计算 `10 + 10`，再用 `add` 的默认增量 1，最后乘以 2，得到 42。完整代码见 [pipeline.tyl](../examples/pipeline.tyl)。
 
 右侧必须写出函数名和圆括号，允许模块限定名和显式类型实参。不支持裸函数名、方法简写、尾随块或用 `_` 指定插入位置。后缀 `?` 作用于当前调用，`x |> parse()? |> normalize()` 等价于 `normalize(parse(x)?)`。传播错误时跳过后续调用及其实参。
 
@@ -812,7 +812,7 @@ fn main() -> i64 {
 - `!`、`&&` 和 `||` 只接受 bool。`false && rhs` 和 `true || rhs` 跳过右侧求值，但仍对其做类型与效果检查。
 - `%` 取向零截断后的余数。除数为零触发 DivisionByZero，最小有符号整数对 −1 取余触发 Overflow。
 - `~` 和二元位运算只接受整数，二元操作数必须同型。左移丢弃宽度外的位，右移按有符号性补符号位或零。移位数为负或大于等于位宽时触发 Bounds。
-- 可变局部变量可写 `+= -= *= /= %= &= |= ^= <<= >>=`，先读取原值再求右侧，成功后写回。复合赋值是语句。例见[权限计算器](gui/plugin/permissions.tyl)。
+- 可变局部变量可写 `+= -= *= /= %= &= |= ^= <<= >>=`，先读取原值再求右侧，成功后写回。复合赋值是语句。例见[权限计算器](../gui/plugin/permissions.tyl)。
 
 
 - 二元数值运算要求操作数同型。整数按本类型检查加减乘除，除法向零截断。除零触发 DivisionByZero，越界触发 Overflow，包括最小有符号整数除以 −1。无符号类型不支持一元负号。
@@ -835,7 +835,7 @@ fn main() -> i64 {
 
 `argument = [identifier ":"] expression`。调用列表允许结尾逗号。位置实参必须在所有命名实参之前，每个形参最多提供一次，必填参数不能缺失。名字只在当前调用签名里解析。先按书写顺序求值，再按声明顺序传递寄存器。拒绝 `size(width = 7, ...)`，等号保留给赋值。现有位置调用无需修改。
 
-具名函数、导入、泛型函数、方法、task 和尾随块前的普通参数都适用。接口调用采用静态接口声明中的名字。参数改名会影响使用该名字的调用方。尾随块占据最后一个回调位置。闭包类型和内建操作没有公开参数名，按位置调用。见[正反例](crates/compiler/tests/named_arguments.rs)。
+具名函数、导入、泛型函数、方法、task 和尾随块前的普通参数都适用。接口调用采用静态接口声明中的名字。参数改名会影响使用该名字的调用方。尾随块占据最后一个回调位置。闭包类型和内建操作没有公开参数名，按位置调用。见[正反例](../crates/compiler/tests/named_arguments.rs)。
 
 ## 默认值与派生比较
 
@@ -866,9 +866,9 @@ fn main() -> bool {
 
 ## 数据校验
 
-校验也可以完全用普通函数编写。[Settings 示例](examples/validate.tyl) 使用 `#[pure] fn validate(kind: Type<Settings>, data: Settings) -> Result<Settings, str>` 返回业务错误。已有具体参数类型时可省略第一个形参。泛型版本可用 `Type<T>` 关联类型值与数据，访问具体字段需已知布局。
+校验也可以完全用普通函数编写。[Settings 示例](../examples/validate.tyl) 使用 `#[pure] fn validate(kind: Type<Settings>, data: Settings) -> Result<Settings, str>` 返回业务错误。已有具体参数类型时可省略第一个形参。泛型版本可用 `Type<T>` 关联类型值与数据，访问具体字段需已知布局。
 
-若调用方只需要成功时的类型值，可用下列[已测试写法](crates/compiler/tests/stdlib.rs)。`Type<T>` 在编译期关联两个实参。`?` 原样传播校验错误。成功时的 `type` 仍是普通类型值，不能作为数据已经校验的凭证。
+若调用方只需要成功时的类型值，可用下列[已测试写法](../crates/compiler/tests/stdlib.rs)。`Type<T>` 在编译期关联两个实参。`?` 原样传播校验错误。成功时的 `type` 仍是普通类型值，不能作为数据已经校验的凭证。
 
 ```tyl
 #[pure]
@@ -905,7 +905,7 @@ fn main() -> bool {
 
 ## 标准库与插值
 
-参见[服务器配置示例](examples/standard.tyl)和[语义测试](crates/compiler/tests/stdlib.rs)。
+参见[服务器配置示例](../examples/standard.tyl)和[语义测试](../crates/compiler/tests/stdlib.rs)。
 
 | 类型 | 操作 |
 | --- | --- |
@@ -931,7 +931,7 @@ fn main() -> bool {
 
 ## 分支表达式和解构
 
-[完整示例](examples/branches.tyl) 返回 42。
+[完整示例](../examples/branches.tyl) 返回 42。
 
 ```tyl
 fn bounds(a: i64, b: i64) -> (i64, i64) {
@@ -948,4 +948,4 @@ fn width(input: Option<(i64, i64)>) -> i64 {
 - if 作表达式时必须有 else，支持 else if。条件为 bool，只执行选中的分支。每个能继续执行的分支以同型表达式结尾，末尾不写分号。提前 return、break 或 continue 的路径不产生合流值。没有任何结果路径的表达式会被拒绝。普通条件语句仍可省略 else。
 - 元组是固定布局的值，支持 2 至 16 个元素，位置从 0 开始。用 `(T, U)` 写类型，`(a, b)` 构造，按书写顺序求值。多返回值就是返回一个元组。嵌套元组可按位置读取、解构，JSON 表示为固定长度数组。`(x)` 仍然只是括号，暂不支持单元素元组。注册表中元组的规范名为 `Tuple<T,U>`。
 - `let Point { x, y: other } = p;` 按字段名解构。用 `..` 忽略剩余字段。解构绑定不可变，初始化表达式只求值一次。可能匹配失败的模式必须带 `else { ... };`，失败块必须退出当前路径，不可引用成功绑定。不可失败的模式不允许 else。
-- 枚举模式可用限定名或 `.Variant`，let 模式最外层的 Some、Ok、Err 还允许省略前导点。检查沿用 match 的模式矩阵。见[分支测试](crates/compiler/tests/if_expr.rs)和[解构测试](crates/compiler/tests/destructure.rs)。
+- 枚举模式可用限定名或 `.Variant`，let 模式最外层的 Some、Ok、Err 还允许省略前导点。检查沿用 match 的模式矩阵。见[分支测试](../crates/compiler/tests/if_expr.rs)和[解构测试](../crates/compiler/tests/destructure.rs)。

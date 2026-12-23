@@ -19,7 +19,7 @@ cargo run -q -p tyle-cli -- run --fuel 1 examples/sum.tyl
 
 最后一条预期退出 2 并报告 T001 OutOfFuel。扩展验收可执行 `cargo test --workspace --all-features`、`./scripts/measure.sh` 和 `./scripts/compare.py`。同机对照使用 `./scripts/luau.py` 和 `./scripts/quickjs.py`。
 
-[运行时边界与资源限制](../RUNTIME.md) 说明内存、回收、权限和未覆盖的安全边界。当前版本是实验性实现，不承诺生产级隔离、稳定 ABI 或磁盘字节码兼容性。
+[运行时边界与资源限制](RUNTIME.md) 说明内存、回收、权限和未覆盖的安全边界。当前版本是实验性实现，不承诺生产级隔离、稳定 ABI 或磁盘字节码兼容性。
 
 ## 属性测试和模糊测试
 

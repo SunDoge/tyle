@@ -4,7 +4,7 @@
 
 ## 快速体验
 
-Git 标签是 CLI 和 Rust crate 的共同版本。GitHub Release 提供版本说明。按 [README](README.md#快速上手) 从标签安装 CLI，或从同一标签检出示例并编译。升级时将 CLI 和各 Rust crate 的 tag 一起更新，提交宿主 Cargo.lock。需要未发布的功能时可在 Cargo.toml 固定完整 rev，安装 CLI 时也使用同一个 `--rev`。
+Git 标签是 CLI 和 Rust crate 的共同版本。GitHub Release 提供版本说明。按 [README](../README.md#快速上手) 从标签安装 CLI，或从同一标签检出示例并编译。升级时将 CLI 和各 Rust crate 的 tag 一起更新，提交宿主 Cargo.lock。需要未发布的功能时可在 Cargo.toml 固定完整 rev，安装 CLI 时也使用同一个 `--rev`。
 
 在源码目录中用已安装的 `tyle` 执行示例。
 
@@ -20,7 +20,7 @@ tyle run --fuel 1 examples/sum.tyl
 
 ## 源码约定
 
-[Tyle Core 1.0](docs/stability.md)定义跨版本保持兼容的源码子集，适用于 0.x 发行版。[语言手册](LANGUAGE.md)记录当前语法。重点是静态类型、明确的求值顺序、可恢复错误与宿主 Trap 分离。本文列出默认交付面。
+[Tyle Core 1.0](stability.md)定义跨版本保持兼容的源码子集，适用于 0.x 发行版。[语言手册](LANGUAGE.md)记录当前语法。重点是静态类型、明确的求值顺序、可恢复错误与宿主 Trap 分离。本文列出默认交付面。
 
 - `fn`、`let mut`、`pub`、`impl`、结构化 `interface`。局部类型可推导，函数返回类型省略时为 void。无隐式数值转换或真值转换。
 - 定宽整数和浮点、不可变 UTF-8 文本、元素为 u8 的 bytes、结构体、元组、封闭枚举和穷尽匹配。枚举可按预期类型构造，例如 `.Ok(user)`。支持短路逻辑、整数位运算、复合赋值、Option、Result、try、显式捕获闭包、迭代器和标记的尾随块。
@@ -57,11 +57,11 @@ RUNS=10000 ./scripts/fuzz.sh
 
 ## Web 预览
 
-源码包附带 [Web 独立构建及测试说明](web/README.md)。CLI 发行包不包含站点或 npm 包。
+源码包附带 [Web 独立构建及测试说明](../web/README.md)。CLI 发行包不包含站点或 npm 包。
 
 ## Git 版本管理
 
-[release-plz 配置](release-plz.toml) 使用 Git-only 模式。向 main 推送后，[CI](.github/workflows/ci.yml) 的五项检查全部通过才会调用[发布工作流](.github/workflows/release-plz.yml)，为同一提交发布版本并维护 `release-plz-tyle` 分支的版本 PR。生成版本更新后如 Cargo.toml 有变化，会再次测试更新后的工作区。PR 和手动运行 CI 都不会触发发布。需在 GitHub Actions 设置中允许工作流创建 PR，并允许工作流写入版本标签。保留 `release-plz-` 分支前缀给版本 PR 使用。
+[release-plz 配置](../release-plz.toml) 使用 Git-only 模式。向 main 推送后，[CI](../.github/workflows/ci.yml) 的五项检查全部通过才会调用[发布工作流](../.github/workflows/release-plz.yml)，为同一提交发布版本并维护 `release-plz-tyle` 分支的版本 PR。生成版本更新后如 Cargo.toml 有变化，会再次测试更新后的工作区。PR 和手动运行 CI 都不会触发发布。需在 GitHub Actions 设置中允许工作流创建 PR，并允许工作流写入版本标签。保留 `release-plz-` 分支前缀给版本 PR 使用。
 
 - 首次合并版本 PR 生成 `v0.1.0`。后续根据 Conventional Commits 更新共享版本、精确依赖、锁文件和根目录 CHANGELOG.md。所有 crate 由 tyle-cli 统一创建一个标签。
 - 合并前检查版本、变更记录和发布说明。独立的 Web、GUI、fuzz、GC 和 JIT 实验项目只同步路径依赖锁文件，单独修改这些项目不会触发根工作区升版。

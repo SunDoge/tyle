@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-10 是每次进入 adjust 前扣除的 fuel，1,000 是此次脚本调用的总预算。宿主函数处理脚本提供的数值时也应考虑溢出。运行 `cargo run -q -p tyle --example bindings` 可查看[完整 Rust 示例](crates/tyle/examples/bindings.rs)与[脚本](examples/bindings.tyl)，输出 42。
+10 是每次进入 adjust 前扣除的 fuel，1,000 是此次脚本调用的总预算。宿主函数处理脚本提供的数值时也应考虑溢出。运行 `cargo run -q -p tyle --example bindings` 可查看[完整 Rust 示例](../crates/tyle/examples/bindings.rs)与[脚本](../examples/bindings.tyl)，输出 42。
 
 加载单文件时把 `load(source)` 换成 `load_file(path)`。宿主只读取一个有大小限制的 UTF-8 文件，脚本没有文件权限。两者都返回 Workspace，自动分配并复用栈，`stack_bytes()` 返回槽和帧占用的字节数。只有 `pub fn` 可以作为绑定入口。
 
@@ -107,7 +107,7 @@ let mut app = tyle::Host::new()
 assert_eq!(app.call::<i64>("size", ())?, 4);
 ```
 
-[网络面板](experiments/plico/updates.rs)使用的异步注册方式如下。宿主保留客户端和授权地址，脚本只调用 fetch_feed。
+[网络面板](../experiments/plico/updates.rs)使用的异步注册方式如下。宿主保留客户端和授权地址，脚本只调用 fetch_feed。
 
 ```rust
 let script = tyle::Host::new()
@@ -153,7 +153,7 @@ for n in 0_i64..10 {
 
 原来的 with_vm 闭包接口已移除。Workspace 复用帧和寄存器存储。每个 Session 拥有独立的堆和导入闭包副本，可多次调用 call 和 call_async。丢弃正在等待的调用会取消该调用，之后仍能继续使用当前 Session。结束 Session 后再次调用 workspace.session() 可获得新的堆，宿主通过 Arc 共享的外部状态仍会保留。长时间持有 Session 会累积堆对象，建议按任务或一批界面绑定划分生命周期。
 
-编译器扩展用 `Host::new().ty::<Editor>().compile_with(&compiler, source)?` 同时获得 Script 和 Artifacts。类型声明追加在用户代码之后，支持嵌套派生类型。见 [Plico 面板](experiments/plico/panel.rs)。
+编译器扩展用 `Host::new().ty::<Editor>().compile_with(&compiler, source)?` 同时获得 Script 和 Artifacts。类型声明追加在用户代码之后，支持嵌套派生类型。见 [Plico 面板](../experiments/plico/panel.rs)。
 
 使用 `cargo run --locked -q -p tyle --release --example call_bench` 测量查找和重复调用。基准查找最后一个函数，每组预编译一次，测量 20 万次查找及各 2 万次独立调用和会话调用。输入为一个 i64，返回值是输入加一。会话列不含开启会话的时间。
 
@@ -172,7 +172,7 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 - Rust 自由函数上的 `#[tyle::export]` 生成同名模块，提供 `declaration()` 与 `grant(&module, &mut vm.runtime, cost)`。声明由宿主在编译前拼入源文件，成本在导入执行前扣除。用 `vm.runtime.link(&module)` 在启动前检查所有导入。注册过宏绑定的 Runtime 只接受当前注册表，替换模块后重新创建 Runtime 并显式授权。
 - `#[derive(Tyle)] #[tyle(opaque)]` 为具体 Rust 结构体或枚举生成同名 opaque 声明。字段保持私有。高层绑定只接受 `Arc<T>`，不能直接传入 T、&T 或 Box<T>。借用对象使用底层 [tyle::vm::HostPtr](RUNTIME.md#rust-对象与动态分发)。
 
-- `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。例如 Rust 的 `fn draw(&self, scale: i64) -> i64` 生成接口签名 `fn draw(scale: i64) -> i64`，适配器实现保留 `self`。虚调用由 Rust 完成。参见[可运行测试](crates/tyle/tests/bindings.rs)。
+- `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。例如 Rust 的 `fn draw(&self, scale: i64) -> i64` 生成接口签名 `fn draw(scale: i64) -> i64`，适配器实现保留 `self`。虚调用由 Rust 完成。参见[可运行测试](../crates/tyle/tests/bindings.rs)。
 - 绑定宏依赖 Rust crate 名 `tyle`。生成的声明参与正常的名称检查和语法检查，源位置按拼接后的文本计算。程序员仍需选择权限、执行预算和宿主对象的生命周期。
 
 ## 导出 opaque 方法
@@ -201,7 +201,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 每个类型用一个带标记的固有 impl 集中列出要导出的方法。宏只收集其中的 `pub fn`，要求同步、非泛型和 `&self`，其他公开函数请放到未标记的 impl 中。支持命名实参、`#[tyle(default = ...)]` 参数以及返回 `Arc<Self>`。方法接收者在调用期间借用堆持有的 Arc，无需为每次调用克隆 Arc。
 
-`Window::binding(cost)` 生成整组绑定，默认按 cost 收费。可在单个公开方法上写 `#[tyle(cost = 100)]` 覆盖默认值。只注册 `.ty::<Arc<Window>>()` 不会授权方法。用 `Arc::<Window>::declaration()` 查看类型声明，用 `Window::tyle_methods()` 查看生成的 impl。脚本可以另写 impl 添加方法。运行 `cargo run -q -p tyle --example window` 查看[完整示例](crates/tyle/examples/window.rs)。
+`Window::binding(cost)` 生成整组绑定，默认按 cost 收费。可在单个公开方法上写 `#[tyle(cost = 100)]` 覆盖默认值。只注册 `.ty::<Arc<Window>>()` 不会授权方法。用 `Arc::<Window>::declaration()` 查看类型声明，用 `Window::tyle_methods()` 查看生成的 impl。脚本可以另写 impl 添加方法。运行 `cargo run -q -p tyle --example window` 查看[完整示例](../crates/tyle/examples/window.rs)。
 
 用 `Window::binding_with(2, |name, cost| match name { "width" => Some(cost), _ => None })` 只允许 width。策略在注册时接收方法名和已应用属性的费用，返回最终费用或 None。拒绝的方法不会生成导入或绑定。
 
@@ -229,7 +229,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 宿主在验证后编译指定的公开入口。重复名称只编译一次，再次配置 `.jit()` 会覆盖前一次选择。`Script` 的克隆共享机器码。未知名称、私有入口和后端编译错误会使加载失败。后端不支持的函数保留解释执行，`jit_code_bytes` 返回 `None`。执行期间的 Trap 直接返回，保留 fuel 和源码位置，不重试。
 
-只有 `Script`、`Workspace` 和 `Session` 的同步 `call` 使用已编译入口。开启 profiling、异步调用、直接调用 VM 或 Callback 时仍走解释器。Cranelift 支持 i64、f64、bool 的算术、比较、取负、分支、循环和 i64 的按位与、或、异或、取反。入口可以直接调用可内联的短标量函数。内联保留每条指令的 fuel 与源码位置，宿主只给一帧时有调用的入口回退到 VM。原生栈和编译内存没有纳入 VM 预算，仅在 Linux x86-64 测试。详见[支持范围和基准](experiments/jit/README.md)。
+只有 `Script`、`Workspace` 和 `Session` 的同步 `call` 使用已编译入口。开启 profiling、异步调用、直接调用 VM 或 Callback 时仍走解释器。Cranelift 支持 i64、f64、bool 的算术、比较、取负、分支、循环和 i64 的按位与、或、异或、取反。入口可以直接调用可内联的短标量函数。内联保留每条指令的 fuel 与源码位置，宿主只给一帧时有调用的入口回退到 VM。原生栈和编译内存没有纳入 VM 预算，仅在 Linux x86-64 测试。详见[支持范围和基准](../experiments/jit/README.md)。
 
 自定义引擎只需打开 `jit`，实现 `tyle::jit::Engine` 与 `tyle::jit::Executable`。引擎是可信宿主代码，必须自行维持解释器语义和计费，只接管无需 VM 堆和宿主授权的函数。返回 `Ok(None)` 可跳过不支持的入口。
 
@@ -326,7 +326,7 @@ pub fn setup(name: str) -> void {
 }
 ```
 
-宿主把 `button::declaration()` 加入源码并调用 `button::grant`。setup 完成后可取出 handler，释放锁，再执行 `handler.call(&mut vm, (1,), 500)`。支持通过 call_async 驱动可挂起闭包。可以用 `let handler = vm.persist(handler)?;` 自动登记并在注销时 drop。若手动管理，每次 GC 都要把 `handler.root()` 加入根集合，例如 `vm.runtime.collect(&[handler.root()])`。仅克隆 Rust 句柄不会自动登记 GC 根。注销事件时释放句柄并停止保留根。跨堆、跨模块或环境被回收后调用会返回 InvalidHandle。回调中不要重入正在执行的 VM。参见[完整测试](crates/tyle/tests/bindings.rs)。
+宿主把 `button::declaration()` 加入源码并调用 `button::grant`。setup 完成后可取出 handler，释放锁，再执行 `handler.call(&mut vm, (1,), 500)`。支持通过 call_async 驱动可挂起闭包。可以用 `let handler = vm.persist(handler)?;` 自动登记并在注销时 drop。若手动管理，每次 GC 都要把 `handler.root()` 加入根集合，例如 `vm.runtime.collect(&[handler.root()])`。仅克隆 Rust 句柄不会自动登记 GC 根。注销事件时释放句柄并停止保留根。跨堆、跨模块或环境被回收后调用会返回 InvalidHandle。回调中不要重入正在执行的 VM。参见[完整测试](../crates/tyle/tests/bindings.rs)。
 
 ## 宿主调用点
 
@@ -348,7 +348,7 @@ pub fn setup(name: str) -> void {
 
 ## 逐元素计算与 XLA
 
-启用 `jit-xla` 后，宿主可在 `extension::Compiler` 注册 `tyle::jit::xla::Xla { lanes: 4096 }`，通过 `Host::compile_with` 取得 `#[elementwise]` 的 StableHLO 产物。标量调用仍使用 VM，批量计算由宿主提交给 PJRT。详见 [XLA CPU 示例与限制](experiments/xla/README.md)。
+启用 `jit-xla` 后，宿主可在 `extension::Compiler` 注册 `tyle::jit::xla::Xla { lanes: 4096 }`，通过 `Host::compile_with` 取得 `#[elementwise]` 的 StableHLO 产物。标量调用仍使用 VM，批量计算由宿主提交给 PJRT。详见 [XLA CPU 示例与限制](../experiments/xla/README.md)。
 
 ## 从 Rust 生成导出清单和 SDK
 
@@ -389,6 +389,6 @@ tyle bindgen sdk target/debug/my-host -o host.tyl --check
 
 两处检查分别覆盖导出项增删和编译后的签名变化。修改参数、类型或默认值后，先重新构建宿主。CI 应同时运行两项检查。生成器拒绝覆盖没有对应生成标记的文件。
 
-扫描从 crate 根文件开始，遍历内联模块和常规的 `mod name;`，保留显式 `#[cfg]`。所有分支的模块源文件都要存在。请使用精确的 `#[tyle::export]` 路径。扫描器不展开宏、解析别名或跟踪 include!，不支持模块上的 path 和 cfg_attr。生成文件必须能访问导出路径。已在入口统一重导出时可用 `--flat`。默认输出调用宏生成的 binding 工厂，Rust 负责验证类型。链式调用示例见 [host.rs](crates/bindgen/tests/host.rs)。
+扫描从 crate 根文件开始，遍历内联模块和常规的 `mod name;`，保留显式 `#[cfg]`。所有分支的模块源文件都要存在。请使用精确的 `#[tyle::export]` 路径。扫描器不展开宏、解析别名或跟踪 include!，不支持模块上的 path 和 cfg_attr。生成文件必须能访问导出路径。已在入口统一重导出时可用 `--flat`。默认输出调用宏生成的 binding 工厂，Rust 负责验证类型。链式调用示例见 [host.rs](../crates/bindgen/tests/host.rs)。
 
 自定义宿主可以用 `--callback imports` 生成 `imports! { path, ... }`，回调需要处理每项前的 cfg 属性。配合 `--attribute my_crate::widget` 可以为自定义控件生成清单，具体参数转换和注册由宿主宏负责。

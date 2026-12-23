@@ -2,7 +2,7 @@
 
 Tyle 是用 Rust 实现的静态强类型嵌入式脚本语言。源码使用 `.tyl` 扩展名。编译器先检查类型，再由独立验证器检查指令，默认在寄存器 VM 上执行。宿主决定可调用的能力、内存和执行预算。
 
-[网站开发](website/README.md) · [文档目录](docs/README.md) · [Core 1.0 兼容性](docs/stability.md) · [语言约定](LANGUAGE.md) · [Rust 绑定](BINDINGS.md) · [AOT 与 Rust 互调](docs/aot.md) · [C/C++ 嵌入](crates/ffi/README.md) · [版本说明](RELEASE.md)
+[网站开发](website/README.md) · [文档目录](docs/README.md) · [Core 1.0 兼容性](docs/stability.md) · [语言约定](docs/LANGUAGE.md) · [Rust 绑定](docs/BINDINGS.md) · [AOT 与 Rust 互调](docs/aot.md) · [C/C++ 嵌入](crates/ffi/README.md) · [版本说明](docs/RELEASE.md)
 
 ## 快速上手
 
@@ -20,7 +20,7 @@ Rust 宿主可以在 Cargo.toml 中固定同一个标签。
 tyle = { git = "https://github.com/SunDoge/tyle.git", tag = "v0.3.0" }
 ```
 
-体验当前开发版的 [Anvix 路径依赖与单文件分发](MODULES.md#打包离线源码)时，在本仓库根目录构建。
+体验当前开发版的 [Anvix 路径依赖与单文件分发](docs/MODULES.md#打包离线源码)时，在本仓库根目录构建。
 
 ```sh
 cargo build --release --locked -p tyle-cli
@@ -51,13 +51,13 @@ fn main() -> bool {
 
 | 目标 | 文档 |
 | --- | --- |
-| 运行脚本、管理依赖 | [CLI 与诊断](docs/cli.md) · [模块与 Git 依赖](MODULES.md) |
+| 运行脚本、管理依赖 | [CLI 与诊断](docs/cli.md) · [模块与 Git 依赖](docs/MODULES.md) |
 | 学习语法和类型系统 | [语言导览](docs/language-tour.md) · [示例目录](examples/) |
 | 在应用中嵌入 Tyle | [嵌入指南](docs/embedding.md) · [C/C++](crates/ffi/README.md) · [浏览器与 Node.js](web/README.md) |
-| 构建 GUI | [Plico 桌面示例](gui/README.md) · [异步网络面板](experiments/plico/UPDATES.md) |
-| 开发和验证 | [测试与验收](docs/testing.md) · [性能测量](MEASUREMENTS.md) |
+| 构建 GUI | [Plico 桌面示例](gui/README.md) · [异步网络面板](docs/experiments/plico/UPDATES.md) |
+| 开发和验证 | [测试与验收](docs/testing.md) · [性能测量](docs/MEASUREMENTS.md) |
 
-当前版本不承诺生产级隔离、稳定 ABI 或磁盘字节码兼容性。运行不可信脚本前请阅读[运行时安全边界](RUNTIME.md#安全边界)。
+当前版本不承诺生产级隔离、稳定 ABI 或磁盘字节码兼容性。运行不可信脚本前请阅读[运行时安全边界](docs/RUNTIME.md#安全边界)。
 
 ## 许可证
 

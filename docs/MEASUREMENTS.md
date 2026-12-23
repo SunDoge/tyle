@@ -138,7 +138,7 @@ GNU strip 后的文件字节数与 size -A 报告的 .text 字节数如下。可
 
 预验证 sum 模块使用 4 槽和 1 帧。9 进程首次调用中位数 1442 ns，复用 10 万次的均值中位数 64 ns。完整 CLI 启动并执行 sum.tyl 的 100 次中位数 0.555 ms。旧值依次为 1050 ns、55 ns 和 0.541 ms。短任务有回退。独立 width_timing 用运行时输入测 1000 次累加，i32 从 15669–15698 ns 降到 412 ns，f32 从 15538–15548 ns 降到 439 ns，i64 为 317 ns，f64 为 437 ns。
 
-下表由 [Luau 对照脚本](scripts/luau.py) 测得。Luau 固定在 `d991dad59c209f02ffa3579c2451dd45cc0255bb`，Release 解释器，无 JIT。固定逻辑 CPU 0，两轮各轮换启动 11 个进程，每进程复用 2000 次并校验输出，取进程均值的中位数。冷调用从宿主入口计时，含内存中源码的编译、加载、初始化和首次调用，不含操作系统创建进程。两侧运行库及标准库初始化不同。热调用对比 Tyle 按名和 Luau 缓存函数。所有时间单位为 ns，每格依次列出 Tyle / Luau。
+下表由 [Luau 对照脚本](../scripts/luau.py) 测得。Luau 固定在 `d991dad59c209f02ffa3579c2451dd45cc0255bb`，Release 解释器，无 JIT。固定逻辑 CPU 0，两轮各轮换启动 11 个进程，每进程复用 2000 次并校验输出，取进程均值的中位数。冷调用从宿主入口计时，含内存中源码的编译、加载、初始化和首次调用，不含操作系统创建进程。两侧运行库及标准库初始化不同。热调用对比 Tyle 按名和 Luau 缓存函数。所有时间单位为 ns，每格依次列出 Tyle / Luau。
 
 | 负载 | 冷调用第一轮 | 冷调用第二轮 | 热调用第一轮 | 热调用第二轮 |
 |---|---:|---:|---:|---:|
@@ -229,7 +229,7 @@ sum 模块预先验证并准备好工作区，9 个进程首次调用中位数 1
 
 ## 端到端负载
 
-[对照宿主](crates/wasm/)examples/common/mod.rs) 为每个组合启动七个新进程，取中位数。每项左侧为寄存器，右侧为 Wasmi。冷启动包含源码编译、验证、创建实例、首次执行和一次回收阈值检查。Wasmi 另含 IR 转换、WAT 解析和引擎编译。复用列为每个进程 2,000 次调用加按需回收的每次均值。峰值取共享模块的 64 个实例各调用两次后的进程 VmHWM，含语言运行库、模块和引擎，未扣空进程。两端采用相同输入、授权、128 帧、100,000 fuel、4 MiB 分页堆和 4,096 个对象上限。
+[对照宿主](../crates/wasm/)examples/common/mod.rs) 为每个组合启动七个新进程，取中位数。每项左侧为寄存器，右侧为 Wasmi。冷启动包含源码编译、验证、创建实例、首次执行和一次回收阈值检查。Wasmi 另含 IR 转换、WAT 解析和引擎编译。复用列为每个进程 2,000 次调用加按需回收的每次均值。峰值取共享模块的 64 个实例各调用两次后的进程 VmHWM，含语言运行库、模块和引擎，未扣空进程。两端采用相同输入、授权、128 帧、100,000 fuel、4 MiB 分页堆和 4,096 个对象上限。
 
 | 负载 | 冷启动 µs | 复用 ns | 64 实例峰值 KiB | 生成 Wasm 字节 |
 | --- | ---: | ---: | ---: | ---: |
@@ -254,7 +254,7 @@ Slot 从 24 B 降至 8 B，Frame 仍为 32 B。sum.tyl 消耗 98 fuel，9 个逻
 
 ## 与 Luau、QuickJS 的嵌入式对照
 
-分别运行 `./scripts/luau.py` 和 `./scripts/quickjs.py`。脚本首次运行需联网。Luau 固定在 d991dad59c209f02ffa3579c2451dd45cc0255bb，使用 CMake、Ninja 构建 Release，g++ -O2 编译 [C++ 宿主](scripts/luau_bench.cpp)。默认优化级别，标准库，无 CodeGen。QuickJS 使用 Bellard 2026-06-04 的源包和上游 Makefile，GCC -O2 编译 [C 宿主](scripts/quickjs_bench.c)。Tyle 使用 Cargo release 的寄存器宿主。
+分别运行 `./scripts/luau.py` 和 `./scripts/quickjs.py`。脚本首次运行需联网。Luau 固定在 d991dad59c209f02ffa3579c2451dd45cc0255bb，使用 CMake、Ninja 构建 Release，g++ -O2 编译 [C++ 宿主](../scripts/luau_bench.cpp)。默认优化级别，标准库，无 CodeGen。QuickJS 使用 Bellard 2026-06-04 的源包和上游 Makefile，GCC -O2 编译 [C 宿主](../scripts/quickjs_bench.c)。Tyle 使用 Cargo release 的寄存器宿主。
 
 两轮独立采样均固定逻辑 CPU 0。每组轮换启动 11 个独立进程，取中位数。从宿主入口计时，首次包含选择内存中的源码、构造环境、编译和首次执行，排除进程启动。复用列为每进程 2,000 次调用均值的中位数，每次检查结果。Tyle 两次测量按 Luau 轮 / QuickJS 轮排列。其他引擎复用列为按名查找 / 缓存函数。
 
@@ -274,15 +274,15 @@ Slot 从 24 B 降至 8 B，Frame 仍为 32 B。sum.tyl 消耗 98 fuel，9 个逻
 | 固定 Map 动态键 | 44.3 / 43.6 | 93.2 | 121.3 | 15 / 15 | 61 / 53 | 124 / 104 |
 | 响应式布局 | 55.1 / 56.7 | 109.6 | 132.4 | 62 / 62 | 115 / 106 | 215 / 201 |
 
-返回常量、范围和累加循环受益于专门的执行路径。范围组分别使用 Tyle 的 for-in、Luau 数值 for 和 JS 的 while。过滤组遍历 0 到 999，仅累加小于 500 的项的平方，结果为 41,541,750。浮点组从 0.25 开始每次加 1.0，累加器初值为 0.125。Tyle 基准入口均未标记 pure。动态边界、整数溢出、浮点及 fuel 边界另有 [Wasmi 差分测试](crates/wasm/)tests/differential.rs)。
+返回常量、范围和累加循环受益于专门的执行路径。范围组分别使用 Tyle 的 for-in、Luau 数值 for 和 JS 的 while。过滤组遍历 0 到 999，仅累加小于 500 的项的平方，结果为 41,541,750。浮点组从 0.25 开始每次加 1.0，累加器初值为 0.125。Tyle 基准入口均未标记 pure。动态边界、整数溢出、浮点及 fuel 边界另有 [Wasmi 差分测试](../crates/wasm/)tests/differential.rs)。
 
-常量路径和固定 Map 常量查询在编译时折叠。动态两组交替传入已创建的字符串，分别测试 out / obj 和 two / one，Tyle 编译为文本比较或查表。以上时间不能用来估算动态构建容器的成本。Provider 组在授权和堆状态不变时复用只读标量结果。宿主自增组每次实际调用回调。[响应式布局](crates/wasm/)examples/common/layout.tyl) 交替传入宽度 320 和 1,200，分别计算单列和双列卡片宽度 304 和 576，包含嵌套尾随块与捕获，不含渲染。另测[分支边界与预算](crates/wasm/)tests/immutable.rs)和[宿主重新授权](crates/wasm/)tests/forward.rs)。
+常量路径和固定 Map 常量查询在编译时折叠。动态两组交替传入已创建的字符串，分别测试 out / obj 和 two / one，Tyle 编译为文本比较或查表。以上时间不能用来估算动态构建容器的成本。Provider 组在授权和堆状态不变时复用只读标量结果。宿主自增组每次实际调用回调。[响应式布局](../crates/wasm/)examples/common/layout.tyl) 交替传入宽度 320 和 1,200，分别计算单列和双列卡片宽度 304 和 576，包含嵌套尾随块与捕获，不含渲染。另测[分支边界与预算](../crates/wasm/)tests/immutable.rs)和[宿主重新授权](../crates/wasm/)tests/forward.rs)。
 
 本机 13 组首次与按名复用的中位耗时均低于两种对照。缓存函数后，QuickJS 宿主自增为 14 ns，Tyle 按名为 20 ns。数纳秒的差距易受环境与代码布局影响。各宿主权限和计费不同。Tyle 保留逐指令 fuel 与受检整数，使用分页堆和按需 GC。QuickJS 使用 Number、可变 Map 和标准回收，Luau 使用数值与 table，均未启用同等指令预算。Tyle 的 put 返回新值，Provider 需构造并匹配 Result。微基准无法证明任意 GUI、动态数据或插件负载的性能。
 
 ## 源码编译速度
 
-在 Intel Core Ultra 9 285K、Linux x86_64、rustc 1.100.1 上测 [compile_timing](crates/compiler/)examples/compile_timing.rs)。输入已在内存中，计时从调用 `tyle_compiler::compile` 到得到 VerifiedModule，含静态检查、优化和验证，排除文件读取、模块析构和 VM 执行。固定逻辑 CPU 2，每项独立启动 7 次。每个进程测第一次调用，再预热 5 次，逐次计时 101 次完整重编。表中三列分别取各进程对应统计量的中位数。全部时间单位为 µs。
+在 Intel Core Ultra 9 285K、Linux x86_64、rustc 1.100.1 上测 [compile_timing](../crates/compiler/)examples/compile_timing.rs)。输入已在内存中，计时从调用 `tyle_compiler::compile` 到得到 VerifiedModule，含静态检查、优化和验证，排除文件读取、模块析构和 VM 执行。固定逻辑 CPU 2，每项独立启动 7 次。每个进程测第一次调用，再预热 5 次，逐次计时 101 次完整重编。表中三列分别取各进程对应统计量的中位数。全部时间单位为 µs。
 
 | 输入 | 行数 | 首次 | 重编 P50 | 重编 P95 |
 |---|---:|---:|---:|---:|

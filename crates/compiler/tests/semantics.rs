@@ -190,7 +190,7 @@ fn generic_signature_and_independent_calls_are_checked() {
 
 #[test]
 fn language_guide_examples_typecheck() {
-    let guide = include_str!("../../../LANGUAGE.md");
+    let guide = include_str!("../../../docs/LANGUAGE.md");
     let mut blocks = 0;
     for block in guide.split("```").skip(1).step_by(2) {
         if let Some(src) = block

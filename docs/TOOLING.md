@@ -14,7 +14,7 @@ target/debug/tyle lsp
 
 `tyle fmt [--check] [PATH ...]` 接受文件和目录，默认当前目录。目录仅处理本层 .tyl 文件，不遍历依赖。默认使用四空格缩进、LF 换行，整理分隔符和运算符间距。保留行注释和字符串内容，插值内部保持原样。工具使用编译器的词法分析器，写入前再次检查 token 序列，在同一目录创建临时文件并替换原文件。不能分词、括号不配对、文件非普通文件时拒绝写入。按文件独立处理，跨文件不提供事务。格式化不检查类型，不保证消除所有可能的换行差异。
 
-`--check` 只列出需修改的文件，存在差异或失败时退出 1。示例的重复格式化与编译检查见 [命令级回归测试](crates/cli/tests/packages.rs)。
+`--check` 只列出需修改的文件，存在差异或失败时退出 1。示例的重复格式化与编译检查见 [命令级回归测试](../crates/cli/tests/packages.rs)。
 
 用 `tyle fmt -` 从标准输入读取单个 UTF-8 文档，将格式化结果写到标准输出。上限为 1 MiB，不能同时指定文件路径。`tyle fmt --check -` 只返回状态，已格式化时为 0，需要修改或输入无效时为 1。诊断写到标准错误。
 
@@ -48,7 +48,7 @@ tyle test --ignored examples/cases.tyl
 - 执行报告另含 `passed`、`failed`、`ignored` 计数和每项的 `status`。实际执行的用例含 `duration_ns`，失败项含 `error` 的错误码、消息与位置。编译错误仍走 stderr。
 - 每个用例使用新 VM、独立堆和独立 `--fuel N` 预算，默认一百万。返回 true 通过，false 报 E403。Trap 不影响剩余用例。成功退出 0，执行时无匹配、编译错误或返回 false 退出 1，出现 Trap 退出 2，参数错误退出 3。
 
-Rust 宿主可通过 `Project::test_cases()` 读取完整清单，使用 ID 对 VM 发起零参数调用。`Project::tests()` 和 `Module::compile_with_tests()` 只返回默认启用的入口。参见[参数化示例](examples/cases.tyl)与[项目测试](crates/cli/tests/packages.rs)。
+Rust 宿主可通过 `Project::test_cases()` 读取完整清单，使用 ID 对 VM 发起零参数调用。`Project::tests()` 和 `Module::compile_with_tests()` 只返回默认启用的入口。参见[参数化示例](../examples/cases.tyl)与[项目测试](../crates/cli/tests/packages.rs)。
 
 ## 原生 VM 性能统计
 
@@ -63,7 +63,7 @@ Rust 宿主可通过 `Project::test_cases()` 读取完整清单，使用 ID 对 
 - 支持全文格式化、顶层符号列表、同文件声明补全和跳转、跨包公开名称、预置 SDK、枚举变体及构造器方法的补全与导航。
 - 悬浮在具名函数上显示签名。通过类型检查后，悬浮在普通形参或局部绑定上显示推导类型，跳转会定位到对应声明。不同泛型实例的类型不一致时省略该提示。未完成的代码仍可按词法块补全简单的 `let` 和 `const` 绑定。接收者为局部变量或形参时，按推导类型补全可见方法。悬浮显示签名和相邻的行注释。跳转可定位源码中的方法，内存注入的 SDK 没有文件位置。未完成的 `w.` 可从显式标注、self 和简单构造调用恢复部分候选。尚不支持重命名。
 - 工作区中的 `tyle.toml` 项目和宿主配置的 `projectPrelude` 会读取本地源码，已打开文档覆盖磁盘文件。服务器不执行脚本入口、不联网获取依赖。其他文档按单文件处理。收到 `workspace/didChangeWatchedFiles` 或 `textDocument/didSave` 时刷新打开项目的诊断。磁盘变更依赖客户端通知，服务器本身不监听文件系统。
-- 最多同时打开 256 个文档，单文件上限 1 MiB，文档和 URI 合计上限 16 MiB，单条协议消息上限 8 MiB。见[独立进程协议测试](crates/cli/tests/lsp.rs)。
+- 最多同时打开 256 个文档，单文件上限 1 MiB，文档和 URI 合计上限 16 MiB，单条协议消息上限 8 MiB。见[独立进程协议测试](../crates/cli/tests/lsp.rs)。
 
 ### 增量分析
 
@@ -77,7 +77,7 @@ Rust 宿主如果只需要语法缓存，可以使用 `tyle_compiler::Project::w
 
 - 单文件 `compile_file` 从上次源码与当前源码共有的安全分隔位置继续分词，最多缓存前 16,384 个 token。切换目标位宽会清空缓存。`reused_tokens()` 返回复用量。
 - 多文件项目缓存导入文件的语法，开启索引或增量会话时还缓存入口包内的文件。按路径和原始字节精确匹配，最多 128 个文件、4 MiB，每个候选文件最多 2,048 个 token。`syntax_cache_hits()` 返回命中文件数。
-- 仅启用语法缓存时，修改源码后仍检查全部函数体。需要包级复用时，请参阅[增量编译](docs/embedding.md#增量编译)和[编辑耗时测量](MEASUREMENTS.md#包级增量编译)。
+- 仅启用语法缓存时，修改源码后仍检查全部函数体。需要包级复用时，请参阅[增量编译](embedding.md#增量编译)和[编辑耗时测量](MEASUREMENTS.md#包级增量编译)。
 
 ### 宿主提供的类型声明
 

@@ -45,7 +45,9 @@ tar -xzf "$stage/$src.tar.gz" -C "$stage/check"
     cc -std=c11 -ffp-contract=off -c "$stage/rule.c" -o "$stage/rule.o"
     OUT_DIR="$stage" rustc --edition=2024 examples/aot-rule.rs -C link-arg="$stage/rule.o" -o "$stage/rule"
     test "$("$stage/rule")" = "compile sdk/include/input.cpp"
-    cp -r LICENSE examples LANGUAGE.md TOOLING.md MODULES.md RELEASE.md "$stage/$bin/"
+    cp -r LICENSE examples "$stage/$bin/"
+    mkdir "$stage/$bin/docs"
+    cp docs/LANGUAGE.md docs/TOOLING.md docs/MODULES.md docs/RELEASE.md "$stage/$bin/docs/"
 )
 (
     cd "$stage/$bin"
