@@ -1,0 +1,14 @@
+// The result and the progress message use the same cooperative task group.
+fn worker(progress: Channel<i64>) -> i64 {
+    progress.send(40);
+    2
+}
+
+fn main() -> i64 {
+    let progress = Channel<i64>(0);
+    let job: Task<i64> = spawn worker(progress);
+    select {
+        message = progress.recv() => message.unwrap_or(0) + job.join(),
+        result = job => result,
+    }
+}

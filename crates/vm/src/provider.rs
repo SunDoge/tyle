@@ -70,6 +70,7 @@ pub(crate) fn eligible(f: &Function) -> bool {
             ) => {}
             Op::Select(..)
             | Op::Spawn(..)
+            | Op::Fork(..)
             | Op::Yield(_)
             | Op::Exchange(..)
             | Op::Native(..)

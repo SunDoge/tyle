@@ -210,7 +210,7 @@ pub(super) fn emit(
             match ins.op {
                 Op::Native(_, Native::Library(Library::Lower), _) => case[0] = true,
                 Op::Native(_, Native::Library(Library::Upper), _) => case[1] = true,
-                Op::Call(_, id, _) | Op::Spawn(id, _) => roots.push(id),
+                Op::Call(_, id, _) | Op::Spawn(id, _) | Op::Fork(_, id, _) => roots.push(id),
                 _ => {}
             }
         }
@@ -223,7 +223,9 @@ pub(super) fn emit(
         for (i, f) in fs.iter().enumerate().filter(|(i, _)| used[*i]) {
             for ins in &f.code {
                 match ins.op {
-                    Op::Call(_, callee, _) | Op::Spawn(callee, _) => callers[callee].push(i),
+                    Op::Call(_, callee, _) | Op::Spawn(callee, _) | Op::Fork(_, callee, _) => {
+                        callers[callee].push(i)
+                    }
                     Op::Native(_, Native::Host(ref name, ..) | Native::Defer(ref name, ..), _)
                         if !bindings.imports.contains_key(name) =>
                     {
@@ -392,7 +394,10 @@ fn lower(
             args(a)
         ),
         Spawn(id, ref a) => format!("ty_spawn(s,{id},{});", args(a)),
-        Exchange(..) => return Err("bidirectional yield requires the register VM".into()),
+        Fork(..) => return Err("typed tasks require the register VM".into()),
+        Exchange(..) => {
+            return Err("bidirectional yield requires the register VM".into());
+        }
         Yield(_) => format!("f->pc={next};ty_enqueue(s,s->current);s->yielded=true;return;"),
         Return(a) => format!("ty_return(s,f,r[{a}]);return;"),
         SetField(d, k, v) => format!(
@@ -788,7 +793,10 @@ fn native(
         }
         Library(lib) => numeric::library(f.regs[a[0]], lib, a, &mut code)?,
         Host(..) | Provider(..) | Action | Suspend(..) | Start(..) | Wait(..) | Cancel
-        | Defer(..) | Drain(..) => return Err(format!("unsupported C operation {op:?}")),
+        | Channel(..) | ChannelSend | ChannelClose | CancelTask | ScopeBegin | ScopeEnd
+        | TryWait(_) | Recv(_) | Defer(..) | Drain(..) => {
+            return Err(format!("unsupported C operation {op:?}"));
+        }
     };
     write!(code, "r[{d}]={expr};").unwrap();
     Ok(code)

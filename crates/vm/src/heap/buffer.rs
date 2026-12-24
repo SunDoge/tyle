@@ -401,6 +401,25 @@ fn link(buckets: &mut [Value], i: usize, item: Value) {
 // offsets into a movable heap. A path with no indices only drops write access.
 const MAX_PATH: usize = 64;
 impl Heap<'_> {
+    /// Create a read-only view of the same location without copying its payload.
+    pub fn readonly_ref(
+        &mut self,
+        types: &Registry,
+        reference: Value,
+        out: Type,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        let element = self.ref_element(types, reference)?;
+        if !matches!(types.descriptor(out).map(|d|&d.kind),Some(Kind::Ref(inner)) if *inner==element)
+        {
+            return Err(Trap::SignatureMismatch);
+        }
+        if reference.ty() == out {
+            return Ok(reference);
+        }
+        self.project(types, out, &[reference], None, fuel)
+    }
+
     pub(crate) fn project(
         &mut self,
         types: &Registry,

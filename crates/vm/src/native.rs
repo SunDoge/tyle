@@ -120,6 +120,7 @@ pub struct Runtime<'a> {
     suspend: BTreeMap<String, SuspendImport>,
     epoch: usize,
     allow_actions: bool,
+    suspended: Vec<std::sync::Weak<[Value]>>,
     record: bool,
     batch: Option<HostBatch>,
 }
@@ -134,6 +135,7 @@ impl<'a> Runtime<'a> {
             suspend: BTreeMap::new(),
             epoch: 0,
             allow_actions: false,
+            suspended: Vec::new(),
             record: false,
             batch: None,
         }
@@ -196,6 +198,13 @@ impl<'a> Runtime<'a> {
             .heap
             .collection_cost()
             .saturating_add(scan)
+            .saturating_add(
+                self.suspended
+                    .iter()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .map(|s| s.len())
+                    .sum::<usize>(),
+            )
             .saturating_add(args.len())
             .saturating_add(
                 cleanups
@@ -239,8 +248,14 @@ impl<'a> Runtime<'a> {
         );
     }
     fn collect_with_limit(&mut self, roots: impl Iterator<Item = Value>, window: Option<usize>) {
+        let tasks: arrayvec::ArrayVec<_, MAX_TASKS> = self
+            .suspended
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect();
         self.heap.collect(
             roots
+                .chain(tasks.iter().flat_map(|s| s.iter().copied()))
                 .chain(self.providers.values().flatten().copied())
                 .chain(
                     self.batch
@@ -258,6 +273,23 @@ impl<'a> Runtime<'a> {
         self.epoch = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .unwrap_or(0);
+    }
+    // Once a task is active, collect_stack scans its registers and arguments.
+    // Remove the queued root set before installing a replacement at suspension.
+    pub(crate) fn activate_stack(&mut self, roots: &Arc<[Value]>) {
+        self.suspended
+            .retain(|s| !std::ptr::eq(s.as_ptr(), Arc::as_ptr(roots)));
+    }
+    pub(crate) fn register_stack(&mut self, roots: &Arc<[Value]>) -> Result<(), Trap> {
+        self.suspended.retain(|s| s.strong_count() != 0);
+        if self.suspended.len() >= MAX_TASKS {
+            return Err(Trap::TaskLimit);
+        }
+        self.suspended.push(Arc::downgrade(roots));
+        Ok(())
+    }
+    pub(crate) fn supports_interleaving(&self) -> bool {
+        !self.allow_actions && self.batch.is_none()
     }
     pub(crate) fn epoch(&self) -> usize {
         if self.record { 0 } else { self.epoch }
@@ -1062,7 +1094,10 @@ impl<'a> Runtime<'a> {
                 h.action(args[0], args[1])?;
                 Value::Bool(true)
             }
-            Start(..) | Cancel | Wait(_) | Suspend(..) => return Err(Trap::WouldBlock),
+            Channel(_) | ChannelClose | CancelTask | ScopeBegin | ScopeEnd | TryWait(_)
+            | ChannelSend | Recv(_) | Start(..) | Cancel | Wait(_) | Suspend(..) => {
+                return Err(Trap::WouldBlock);
+            }
             Host(name, ..) => {
                 let owner = h.identity();
                 let handler = &mut self.grants[self.imports[name]].handler;
@@ -1216,6 +1251,23 @@ impl Cleanup {
     }
 }
 impl Cleanups {
+    pub(crate) fn roots(&self) -> impl Iterator<Item = Value> + '_ {
+        self.entries.iter().flat_map(|e| e.args.iter().copied())
+    }
+    pub(crate) fn cancel_lanes(
+        &mut self,
+        mask: u32,
+        frames: usize,
+        rt: &mut Runtime,
+        types: &Registry,
+    ) -> Result<(), Trap> {
+        for i in (0..self.entries.len()).rev() {
+            if mask & (1 << (self.entries[i].frame / frames)) != 0 {
+                self.entries.remove(i).run(rt, types)?;
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn has_frame(&self, frame: usize) -> bool {
         self.entries.iter().any(|entry| entry.frame == frame)
     }

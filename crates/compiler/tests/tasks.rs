@@ -72,7 +72,7 @@ fn child_failure_cancels_group() {
         }
         fn main()->i64{
             let _=build::action("parent","pending");
-            task child();
+            spawn child();
             return 42;
         }
     "#,
@@ -106,10 +106,10 @@ fn worker_can_spawn_after_root_returns() {
         struct Job{a:i64,b:i64}
         fn inner(n:i64)->i64{yield n;return n+1;}
         fn leaf(job:Job)->void{yield inner(job.a)+job.b;}
-        fn child(job:Job)->void{task leaf(job);yield 0;}
+        fn child(job:Job)->void{spawn leaf(job);yield 0;}
         fn main()->i64{
             let mut x=9;
-            task child(Job{a:x,b:10});
+            spawn child(Job{a:x,b:10});
             x=100;
             return x;
         }
@@ -132,7 +132,7 @@ fn bounded_stacks() {
     let m = compile(
         b"
         fn recurse(n:i64)->void{yield;recurse(n+1);yield;}
-        fn main()->i64{task recurse(0);return 9;}
+        fn main()->i64{spawn recurse(0);return 9;}
     ",
     )
     .unwrap();
@@ -156,10 +156,10 @@ fn bounded_stacks() {
 #[test]
 fn reject_invalid_tasks() {
     for s in [
-        "fn f()->void{} #[no_suspend] fn main()->i64{task f();return 0;}",
-        "fn f()->i64{return 0;} fn main()->i64{task f();return 0;}",
-        "fn f(n:i64)->void{} fn main()->i64{task f(true);return 0;}",
-        "fn f()->void{} fn main()->i64{task f().await;return 0;}",
+        "fn f()->void{} #[no_suspend] fn main()->i64{spawn f();return 0;}",
+        "fn f()->i64{return 0;} fn main()->i64{spawn f();return 0;}",
+        "fn f(n:i64)->void{} fn main()->i64{spawn f(true);return 0;}",
+        "fn f()->void{} fn main()->i64{spawn f().await;return 0;}",
     ] {
         assert!(compile(s.as_bytes()).is_err(), "{s}");
     }

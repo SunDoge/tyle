@@ -33,7 +33,7 @@ fn long_calls_preserve_parked_lane_and_host_roots() {
     fn churn(){for i in 0..1000 {let _="temp ${i}";}}
     fn main()->str{
         let keep="parked".to_uppercase();
-        task churn();
+        spawn churn();
         let suffix=read();
         keep+suffix
     }
@@ -90,7 +90,7 @@ fn incremental_steps_preserve_suspended_frames_and_heap_views() {
         fn main()->str {
             let view = "preserve".to_uppercase().bytes();
             let items = Vec<bytes>(view);
-            task churn();
+            spawn churn();
             let extra = wait();
             str.from_utf8(items[0]).unwrap_or("bad") + extra
         }

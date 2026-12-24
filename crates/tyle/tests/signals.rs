@@ -203,7 +203,7 @@ fn derived_cycle_and_interleaved_tasks_fail_closed() {
     probe(
         r#"
         fn child(){}
-        fn spawn(){task child();}
+        fn launch(){spawn child();}
         fn read(c:Computed<i64>)->i64 { c.get() }
         fn cycle()->i64{
             let c=computed([] || 1);
@@ -219,7 +219,7 @@ fn derived_cycle_and_interleaved_tasks_fail_closed() {
                 Trap::HostError
             );
             assert_eq!(
-                vm.call("spawn", &[], 10_000).unwrap_err().trap,
+                vm.call("launch", &[], 10_000).unwrap_err().trap,
                 Trap::TaskLimit
             );
             assert_eq!(vm.call("good", &[], 10_000), Ok(Value::I64(42)));

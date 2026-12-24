@@ -98,8 +98,11 @@ fn check(types: &Registry, functions: &[Function]) -> Result<(), VerifyError> {
             if let Op::Native(_, crate::Native::Literal(_, b), _) = &i.op {
                 literal_bytes = literal_bytes.checked_sub(b.len()).ok_or_else(limit)?;
             }
-            if let Op::Native(_, _, a) | Op::Spawn(_, a) | Op::Call(_, _, a) | Op::Pack(_, _, a) =
-                &i.op
+            if let Op::Native(_, _, a)
+            | Op::Spawn(_, a)
+            | Op::Fork(_, _, a)
+            | Op::Call(_, _, a)
+            | Op::Pack(_, _, a) = &i.op
             {
                 arguments = arguments.checked_sub(a.len()).ok_or_else(limit)?;
             }
@@ -128,26 +131,41 @@ fn check(types: &Registry, functions: &[Function]) -> Result<(), VerifyError> {
                 return Err(error("invalid instruction", i.span));
             }
         }
-        check_handles(f)?;
+        check_handles(types, f, functions)?;
         initialized(f, &mut work)?;
     }
     Ok(())
 }
 
-// The bool register is a private marker. A matching Start must exist;
+// The bool register is a private marker. A matching Start or Fork must exist;
 // frame-local liveness and consumption remain runtime checks.
-fn check_handles(f: &Function) -> Result<(), VerifyError> {
+fn check_handles(
+    types: &Registry,
+    f: &Function,
+    functions: &[Function],
+) -> Result<(), VerifyError> {
     if !f.code.iter().any(|i| {
         matches!(
             i.op,
-            Op::Select(..) | Op::Native(_, Native::Start(..) | Native::Cancel, _)
+            Op::Fork(..)
+                | Op::Select(..)
+                | Op::Native(
+                    _,
+                    Native::Start(..) | Native::CancelTask | Native::Cancel,
+                    _
+                )
         )
     }) {
         return Ok(());
     }
     let mut handles = vec![None; f.regs.len()];
     for i in &f.code {
-        if let Op::Native(r, Native::Start(_, _, ty), _) = i.op
+        let marker = match i.op {
+            Op::Native(r, Native::Start(_, _, ty), _) => Some((r, ty)),
+            Op::Fork(r, id, _) => Some((r, functions[id].result)),
+            _ => None,
+        };
+        if let Some((r, ty)) = marker
             && handles[r].replace(ty).is_some()
         {
             return Err(error("duplicate task marker", i.span));
@@ -158,7 +176,15 @@ fn check_handles(f: &Function) -> Result<(), VerifyError> {
             Op::Select(cases, _) => {
                 let mut seen = Bits::default();
                 for c in cases {
-                    if let Native::Wait(ty) = c.import {
+                    if let Native::Wait(ty) | Native::TryWait(ty) = c.import {
+                        let ty = if matches!(c.import, Native::TryWait(_)) {
+                            types
+                                .result_parts(ty)
+                                .ok_or_else(|| error("invalid try_join type", c.span))?
+                                .0
+                        } else {
+                            ty
+                        };
                         let r = c.args[0];
                         if handles[r] != Some(ty) || seen.has(r) {
                             return Err(error("invalid select handle", c.span));
@@ -167,7 +193,9 @@ fn check_handles(f: &Function) -> Result<(), VerifyError> {
                     }
                 }
             }
-            Op::Native(_, Native::Cancel, args) if handles[args[0]].is_none() => {
+            Op::Native(_, Native::CancelTask | Native::Cancel, args)
+                if handles[args[0]].is_none() =>
+            {
                 return Err(error("invalid task cleanup", i.span));
             }
             _ => {}
@@ -203,7 +231,11 @@ fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
                 && cases.iter().all(|case| {
                     matches!(
                         case.import,
-                        crate::Native::Suspend(..) | crate::Native::Wait(_)
+                        crate::Native::Suspend(..)
+                            | crate::Native::Wait(_)
+                            | crate::Native::TryWait(_)
+                            | crate::Native::ChannelSend
+                            | crate::Native::Recv(_)
                     ) && case.span.start <= case.span.end
                         && target(case.target)
                         && case.args.len() <= MAX_REGS
@@ -217,8 +249,13 @@ fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
                 })
         }
         Native(d, ref n, ref args) => {
-            !matches!(n, crate::Native::Wait(_))
-                && args.len() <= MAX_REGS
+            !matches!(
+                n,
+                crate::Native::Wait(_)
+                    | crate::Native::TryWait(_)
+                    | crate::Native::ChannelSend
+                    | crate::Native::Recv(_)
+            ) && args.len() <= MAX_REGS
                 && ty(d).is_some()
                 && args
                     .iter()
@@ -271,6 +308,13 @@ fn valid(types: &Registry, fs: &[Function], f: &Function, op: &Op) -> bool {
         }
         Jump(p) => target(p),
         JumpIfFalse(c, p) => ty(c) == Some(Bool) && target(p),
+        Fork(d, id, ref args) => {
+            ty(d) == Some(Bool)
+                && fs.get(id).is_some_and(|g| {
+                    args.len() == g.params
+                        && args.iter().zip(&g.regs).all(|(&a, &t)| ty(a) == Some(t))
+                })
+        }
         Spawn(id, ref args) => fs.get(id).is_some_and(|g| {
             let unit = matches!(
                 types.descriptor(g.result).map(|d| &d.kind),
@@ -336,9 +380,11 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
         let cost = 2 * entry.0.len()
             + match &i.op {
                 Select(cases, _) => cases.iter().map(|c| c.args.len() + 2 * entry.0.len()).sum(),
-                Native(_, _, args) | Spawn(_, args) | Call(_, _, args) | Pack(_, _, args) => {
-                    args.len()
-                }
+                Native(_, _, args)
+                | Spawn(_, args)
+                | Fork(_, _, args)
+                | Call(_, _, args)
+                | Pack(_, _, args) => args.len(),
                 _ => 0,
             };
         *work = work
@@ -359,9 +405,11 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
             | Return(s)
             | JumpIfFalse(s, _) => out.has(*s),
             SetField(a, _, b) | Binary(_, _, a, b) => out.has(*a) && out.has(*b),
-            Native(_, _, args) | Spawn(_, args) | Call(_, _, args) | Pack(_, _, args) => {
-                args.iter().all(|&r| out.has(r))
-            }
+            Native(_, _, args)
+            | Spawn(_, args)
+            | Fork(_, _, args)
+            | Call(_, _, args)
+            | Pack(_, _, args) => args.iter().all(|&r| out.has(r)),
         };
         if !reads {
             return Err(error("uninitialized register", i.span));
@@ -377,6 +425,7 @@ fn initialized(f: &Function, work: &mut usize) -> Result<(), VerifyError> {
             | Neg(d, _)
             | Binary(d, ..)
             | TypeOf(d, _)
+            | Fork(d, ..)
             | Exchange(d, _)
             | Call(d, ..) => out.insert(d),
             Return(_) | InvalidVariant => continue,

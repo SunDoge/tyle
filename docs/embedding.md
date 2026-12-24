@@ -115,7 +115,7 @@ assert_eq!(task.next(), None);
 
 需要把执行权定期交回 GUI 事件循环时，用 `task.resume(10_000)` 代替 `task.next()`。收到 `Step::TimeSliceExpired` 后保存任务，下一帧再恢复。时间片不会重置总 fuel。异步宿主可用 `task.drive().await`，或通过 `drive_with_slice` 自选每次 poll 的指令上限。见[宿主时间片](RUNTIME.md#宿主时间片)。
 
-运行 `cargo run -q -p tyle-cli -- run examples/async.tyl` 输出 42。CLI、`Vm::call` 和 Wasm 同步执行至返回或 Trap，跳过中间值的导出。需要暂停时使用寄存器 VM 的 `task` 接口。见[语言规则](LANGUAGE.md#有栈协程)和[任务生命周期](RUNTIME.md#任务生命周期)。
+运行 `cargo run -q -p tyle-cli -- run examples/async.tyl` 输出 42。CLI、`Vm::call` 和 Wasm 同步执行至返回或 Trap，跳过中间值的导出。需要暂停时使用寄存器 VM 的 `spawn` 接口。见[语言规则](LANGUAGE.md#有栈协程)和[任务生命周期](RUNTIME.md#任务生命周期)。
 
 ### 向协程回复
 
@@ -160,7 +160,7 @@ let update = worker.join().expect("worker panicked")?;
 let total = receiver.receive::<i64>(update)?;
 ```
 
-- 编译一次，在每个线程分别创建 Workspace 和 Isolate。各实例共享只读模块，各自拥有栈、堆、GC 和宿主状态。一个 Workspace 同时借给一个 Isolate，调用需要独占可变借用。实例内的 `task` 仍共享堆。
+- 编译一次，在每个线程分别创建 Workspace 和 Isolate。各实例共享只读模块，各自拥有栈、堆、GC 和宿主状态。一个 Workspace 同时借给一个 Isolate，调用需要独占可变借用。实例内的 `spawn` 仍共享堆。
 - `workspace.isolate()` 不安装导入，模块需要未授权导入时链接失败。选择 `workspace.session()` 会安装该 Script 配置的全部绑定。Session 是 Isolate 的兼容名称。Rust 回调自行捕获的共享状态仍由宿主管理。
 - `Module::route` 在运行前检查两个公开函数。生产者的返回类型必须与处理函数的唯一参数完全相同，并满足 [Sendable](LANGUAGE.md#sendable)。每个消息固定目标处理函数，仅供同一次编译产生的模块实例使用。重新编译或热重载后要重新绑定，旧消息会被拒绝。
 - `send` 同步运行生产者并返回拥有数据的 Message。宿主决定使用线程返回值、通道或自己的事件循环。`receive::<R>` 消耗该消息并同步调用处理函数，执行前核对 Rust 返回类型。两端各用一次 Host 配置的 fuel。P0 没有内置邮箱、后台线程、异步挂起或跨进程序列化。
@@ -169,7 +169,7 @@ let total = receiver.receive::<i64>(update)?;
 
 ## 启动子任务
 
-在普通函数中用 `task worker(1);` 启动返回 void 的子任务。寄存器 VM 按 FIFO 在 yield 或任务结束时切换。整个任务组共享 fuel，任意 Trap 都终止整组。运行 `cargo run -q -p tyle-cli -- run examples/tasks.tyl` 得到 42。见[示例](../examples/tasks.tyl)、[语义与执行顺序](LANGUAGE.md#task-并发语句)和[宿主容量配置](RUNTIME.md#并发任务组)。Wasm 暂不支持 task。
+在普通函数中用 `spawn worker(1);` 启动返回 void 的子任务。寄存器 VM 按 FIFO 在 yield 或任务结束时切换。整个任务组共享 fuel，任意 Trap 都终止整组。运行 `cargo run -q -p tyle-cli -- run examples/tasks.tyl` 得到 42。见[示例](../examples/tasks.tyl)、[语义与执行顺序](LANGUAGE.md#spawn-并发语句)和[宿主容量配置](RUNTIME.md#并发任务组)。Wasm 暂不支持 spawn。
 
 ## 每实例分配器
 

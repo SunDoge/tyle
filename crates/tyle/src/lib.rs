@@ -27,7 +27,11 @@ mod convert;
 #[cfg(feature = "compiler")]
 mod host;
 #[cfg(feature = "compiler")]
+mod instance;
+#[cfg(feature = "compiler")]
 mod isolate;
+#[cfg(feature = "compiler")]
+pub use instance::{Instance, Method, TaskHandle};
 #[cfg(feature = "compiler")]
 pub use isolate::{Message, Route};
 pub use vm::MessageLimits;
@@ -131,7 +135,7 @@ impl Module {
         convert()
     }
 
-    fn public_entry(&self, name: &str) -> Result<usize, Trap> {
+    fn entry_index(&self, name: &str) -> Result<usize, Trap> {
         let name_at = |i| self.signature(i).unwrap().0;
         let index = &self.0.by_name;
         let id = if index.is_empty() {
@@ -144,6 +148,10 @@ impl Module {
                 .map_err(|_| Trap::UnknownFunction)?;
             index[pos]
         };
+        Ok(id)
+    }
+    fn public_entry(&self, name: &str) -> Result<usize, Trap> {
+        let id = self.entry_index(name)?;
         if !self.registry().is_public(name) {
             return Err(Trap::PermissionDenied);
         }

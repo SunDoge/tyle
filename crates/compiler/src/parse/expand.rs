@@ -104,6 +104,7 @@ fn group_with<'a>(
         }
         let first = src[i];
         if matches!(marker, Some(Attribute::Extension(_) | Attribute::Sendable))
+            && !(matches!(marker, Some(Attribute::Extension(_))) && first.text == "struct")
             && (first.text != "fn" || src.get(i + 2).is_none_or(|t| t.text != "("))
         {
             return Err(attribute::misplaced(first.span));
@@ -174,13 +175,20 @@ fn group_with<'a>(
             while j < item.len() - 1 {
                 let span = item[j].span;
                 let marker = attribute::prefix(&item, &mut j)?;
+                let public = concrete && item.get(j).is_some_and(|t| t.text == "pub");
+                if public {
+                    j += 1;
+                }
                 if !matches!(marker, None | Some(Attribute::NoSuspend))
-                    && !(concrete && marker == Some(Attribute::Trailing))
+                    && !(concrete
+                        && matches!(marker, Some(Attribute::Trailing | Attribute::Suspend)))
                 {
                     return Err(attribute::misplaced(span));
                 }
                 let imported = concrete && item.get(j).is_some_and(|t| t.text == "import");
-                if imported && marker == Some(Attribute::Trailing) {
+                if (imported && marker == Some(Attribute::Trailing))
+                    || (!imported && marker == Some(Attribute::Suspend))
+                {
                     return Err(attribute::misplaced(span));
                 }
                 if item
@@ -204,6 +212,7 @@ fn group_with<'a>(
                 };
                 let mut method = item[j..=last].to_vec();
                 method[0].attribute = marker;
+                method[0].public |= public;
                 if has_body {
                     attribute::parameters(&mut method)?;
                 }
@@ -438,8 +447,10 @@ impl<'a> Expand<'a> {
             && !tuple
             && (function
                 || g.get(*i).is_none_or(|v| v.text != "<")
-                || (!matches!(t.text, "Map" | "Array" | "Vec" | "Type" | "Tuple")
-                    && !self.templates.contains_key(t.text)))
+                || (!matches!(
+                    t.text,
+                    "Map" | "Array" | "Vec" | "Task" | "Channel" | "Type" | "Tuple"
+                ) && !self.templates.contains_key(t.text)))
         {
             return Ok(t);
         }
@@ -511,6 +522,13 @@ impl<'a> Expand<'a> {
             "Tuple" if args.len() >= 2 => self.containers.push((t.text, args)),
             "fn" => self.containers.push((t.text, args)),
             "Map" | "Array" if args.len() == 2 => self.containers.push((t.text, args)),
+            "Task" if args.len() == 1 => {}
+            "Channel" if args.len() == 1 => {
+                // recv always has an Option result, even without an explicit annotation.
+                let option = ["Option", "<", args[0], ">"].map(|s| Token::new(s, t.span));
+                self.specialize(&option, &mut 0, depth + 1)?;
+                self.containers.push((t.text, args));
+            }
             "Vec" if args.len() == 1 => self.containers.push((t.text, args)),
             "Type" if args.len() == 1 => {}
             _ => {
@@ -658,8 +676,10 @@ pub(super) fn expand_prepared<'a>(
 ) -> Result<Checked<'a>> {
     if all.iter().any(|g| {
         g.iter().any(|t| {
-            matches!(t.text, "void" | "loop" | "Ref" | "&" | "ensure")
-                || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
+            matches!(
+                t.text,
+                "void" | "loop" | "scope" | "spawn" | "Channel" | "Ref" | "&" | "ensure"
+            ) || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
         }) || g
             .windows(2)
             .any(|w| matches!((w[0].text, w[1].text), ("]", "|") | ("select", "{")))
@@ -667,6 +687,15 @@ pub(super) fn expand_prepared<'a>(
         let mut unit = lex("struct void {}")?;
         unit.pop();
         all.push(unit);
+    }
+    if all
+        .iter()
+        .flatten()
+        .any(|t| matches!(t.text, "try_join" | "TaskError"))
+    {
+        let mut err = lex("enum TaskError { Cancelled }")?;
+        err.pop();
+        all.push(err);
     }
     let mut pre = lex(PRELUDE)?;
     pre.pop();
@@ -694,7 +723,13 @@ pub(super) fn expand_prepared<'a>(
 
     let mut assertions = vec![];
     let mut state_name = None;
+    let mut struct_extensions = Vec::new();
     for item in &all {
+        if item[0].text == "struct"
+            && let Some(Attribute::Extension(key)) = item[0].attribute
+        {
+            struct_extensions.push((key, item[1]));
+        }
         if item[0].attribute == Some(Attribute::State) && state_name.replace(item[1]).is_some() {
             return Err(diag(
                 "E237",
@@ -933,6 +968,7 @@ pub(super) fn expand_prepared<'a>(
         );
         let Some(request) = generics.pending.take() else {
             return Ok(Checked {
+                struct_extensions,
                 state: state_name.and_then(|n| types.lookup(n.text)),
                 functions,
                 types,
@@ -952,7 +988,7 @@ pub(super) fn expand_prepared<'a>(
         let mut call = vec![tok(arena.alloc_str(&request.name))];
         if !matches!(
             request.name.as_str(),
-            "Result" | "fn" | "Vec" | "Array" | "Option" | "Tuple"
+            "Result" | "fn" | "Vec" | "Channel" | "Array" | "Option" | "Tuple"
         ) {
             call.push(tok("::"));
         }
@@ -1174,6 +1210,8 @@ fn drain<'a>(state: &mut Expand<'a>, types: &mut Registry, eof: Token<'a>) -> Re
                 captures: vec![],
                 dispatch: None,
             }
+        } else if name.starts_with("Channel<") {
+            Kind::Channel(resolve(args[0])?)
         } else if name.starts_with("Array<") {
             let element = resolve(args[0])?;
             let n = args[1].parse::<usize>().map_err(|_| bad(eof.span))?;

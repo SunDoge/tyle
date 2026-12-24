@@ -98,7 +98,7 @@ pub enum Statement<'a> {
     DerefAssign(Box<Expr<'a>>, Option<Infix>, Expr<'a>),
     FieldAssign(Box<Expr<'a>>, Token<'a>, Option<Infix>, Expr<'a>),
     Defer(Expr<'a>),
-    Start(Token<'a>, Expr<'a>),
+    Start(Token<'a>, Option<Type>, Expr<'a>),
     Spawn(Expr<'a>),
     Exchange(bool, Token<'a>, Type, Option<Expr<'a>>),
     Yield(Option<Expr<'a>>),
@@ -179,6 +179,7 @@ pub struct MethodBlock<'a> {
     pub body: Vec<Stmt<'a>>,
 }
 pub enum Expression<'a> {
+    Scope(Vec<Stmt<'a>>),
     Select(Vec<SelectArm<'a>>),
     Address {
         place: Box<Expr<'a>>,
@@ -296,7 +297,7 @@ fn keyword(s: &str) -> bool {
             | "interface"
             | "impl"
             | "defer"
-            | "task"
+            | "spawn"
             | "yield"
             | "try"
             | "module"
@@ -540,6 +541,7 @@ pub(crate) struct Locals {
     pub unreachable: std::collections::BTreeMap<usize, Span>,
 }
 pub struct Checked<'a> {
+    pub struct_extensions: Vec<(u16, Token<'a>)>,
     pub state: Option<Type>,
     pub functions: Vec<Decl<'a>>,
     pub types: Registry,
@@ -864,7 +866,8 @@ fn parse_tokens<'a>(
                         signature,
                         span: name.span,
                         imported,
-                        no_suspend: imported || marker == Some(Attribute::NoSuspend),
+                        no_suspend: (imported && marker != Some(Attribute::Suspend))
+                            || marker == Some(Attribute::NoSuspend),
                         public: requirement
                             || p.tokens[method_start + usize::from(imported)].public,
                     },
@@ -910,7 +913,11 @@ fn parse_tokens<'a>(
                     name,
                     &params,
                     result,
-                    (imported || marker == Some(Attribute::NoSuspend), default_id),
+                    (
+                        (imported && marker != Some(Attribute::Suspend))
+                            || marker == Some(Attribute::NoSuspend),
+                        default_id,
+                    ),
                 )?;
             }
             if requirement {
@@ -1312,7 +1319,9 @@ impl<'a> Parser<'a> {
                 "{" => Block(self.block(depth + 1)?),
                 "for" => self.for_statement(depth, label)?,
                 "loop" => self.loop_statement(depth, label, tail)?,
-                "select" if self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "{") => {
+                "scope" | "select"
+                    if self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "{") =>
+                {
                     self.select_statement(depth, tail)?
                 }
                 "while" => {
@@ -1396,7 +1405,7 @@ impl<'a> Parser<'a> {
         Ok(if tail && self.peek().text == "}" {
             Tail(expr)
         } else {
-            if matches!(expr.kind, Expression::Select(_)) {
+            if matches!(expr.kind, Expression::Select(_) | Expression::Scope(_)) {
                 self.eat(";");
             } else {
                 self.expect(";")?;
@@ -1477,12 +1486,35 @@ impl<'a> Parser<'a> {
                 }
                 let mutable = self.eat("mut");
                 let name = self.name()?;
+                let mut handle = None;
                 let ty = if self.eat(":") {
-                    Some(self.annotation()?)
+                    if let Some(inner) = self
+                        .peek()
+                        .text
+                        .strip_prefix("Task<")
+                        .and_then(|v| v.strip_suffix('>'))
+                    {
+                        let tok = self.take()?;
+                        handle = Some(
+                            builtin(inner)
+                                .or_else(|| self.types.lookup(inner))
+                                .ok_or_else(|| syntax(tok.span))?,
+                        );
+                        None
+                    } else {
+                        Some(self.annotation()?)
+                    }
                 } else {
                     None
                 };
                 self.expect("=")?;
+                if handle.is_some() && self.peek().text != "spawn" {
+                    return Err(diag(
+                        "E259",
+                        "Task<T> requires a spawn initializer",
+                        name.span,
+                    ));
+                }
                 if self.eat("yield") {
                     let Some(Annotation { ty, exact: None }) = ty.filter(|_| name.text != "_")
                     else {
@@ -1500,17 +1532,17 @@ impl<'a> Parser<'a> {
                     self.expect(";")?;
                     return Ok(Exchange(mutable, name, ty, request));
                 }
-                if self.eat("task") {
+                if self.eat("spawn") {
                     if mutable || ty.is_some() || name.text == "_" {
                         return Err(diag(
                             "E259",
-                            "task requires an immutable local handle",
+                            "spawn requires an immutable local handle",
                             name.span,
                         ));
                     }
                     let request = self.expr(0, 0)?;
                     self.expect(";")?;
-                    return Ok(Start(name, request));
+                    return Ok(Start(name, handle, request));
                 }
                 let value = self.expr(0, 0)?;
                 if name.text == "_" {
@@ -1540,7 +1572,7 @@ impl<'a> Parser<'a> {
                 self.take()?;
                 Defer(self.expr(0, 0)?)
             }
-            "task" => {
+            "spawn" => {
                 self.take()?;
                 Spawn(self.expr(0, 0)?)
             }
@@ -2096,6 +2128,13 @@ impl<'a> Parser<'a> {
             "[" if self.capture_list(self.pos) => self.closure(t, depth, &mut height)?,
             "[" => self.array_expr(depth, &mut height)?,
             "|" => self.lambda_expr(depth, &mut height)?,
+            "scope" if self.peek().text == "{" => {
+                self.uses_blocks = true;
+                self.nested += depth + 2;
+                let body = self.block_inner(0, true)?;
+                self.nested -= depth + 2;
+                Scope(body)
+            }
             "select" if self.peek().text == "{" => {
                 self.uses_blocks = true;
                 self.nested += depth + 2;

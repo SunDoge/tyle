@@ -14,6 +14,10 @@ impl<'a> Builder<'a> {
                     | Native::Action
                     | Native::Host(..)
                     | Native::Defer(..)
+                    | Native::Channel(_)
+                    | Native::ScopeBegin
+                    | Native::CancelTask
+                    | Native::ChannelClose
                     | Native::Start(..)
                     | Native::Suspend(..)
                     | Native::RefNew(_)
@@ -97,6 +101,7 @@ impl<'a> Builder<'a> {
             _ => {
                 let ty = self.types.lookup(name).ok_or_else(|| unknown(name, s))?;
                 match self.types.descriptor(ty).map(|d| &d.kind) {
+                    Some(Kind::Channel(_)) => Native::Channel(ty),
                     Some(Kind::Array(_)) => Native::Array(ty),
                     Some(Kind::Ref(_) | Kind::MutRef(_)) => Native::RefNew(ty),
                     Some(Kind::Map(..)) => Native::Map(ty),

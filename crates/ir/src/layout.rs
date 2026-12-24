@@ -46,6 +46,7 @@ pub enum Kind {
         captures: Vec<Vec<Type>>,
         dispatch: Option<usize>,
     },
+    Channel(Type),
 }
 #[derive(Debug, Clone)]
 pub struct Descriptor {
@@ -567,7 +568,9 @@ impl Registry {
                         }
                     }
                 }
-                Kind::Ref(t) | Kind::MutRef(t) | Kind::Array(t) if !self.valid(t) => {
+                Kind::Ref(t) | Kind::MutRef(t) | Kind::Array(t) | Kind::Channel(t)
+                    if !self.valid(t) =>
+                {
                     return Err("invalid element type");
                 }
                 Kind::Map(k, v) if !self.valid(k) || !self.valid(v) => {
@@ -720,7 +723,7 @@ impl VerifiedModule {
         }
         for f in &mut kept {
             for i in &mut f.code {
-                if let Op::Call(_, id, _) | Op::Spawn(id, _) = &mut i.op {
+                if let Op::Call(_, id, _) | Op::Spawn(id, _) | Op::Fork(_, id, _) = &mut i.op {
                     remap(id, i.span)?;
                 }
             }

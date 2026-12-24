@@ -5,7 +5,7 @@ const TWO: &str = r#"
     #[suspend] import fn fetch(n:i64)->i64;
     fn read_value(n:i64)->i64{return fetch(n)+n;}
     fn child(n:i64)->void{yield read_value(n);}
-    fn main()->i64{task child(1); task child(2); return 42;}
+    fn main()->i64{spawn child(1); spawn child(2); return 42;}
 "#;
 fn request(task: &mut Task<'_, '_, '_>) -> RequestId {
     let Step::Pending(id) = task.next().unwrap().unwrap() else {

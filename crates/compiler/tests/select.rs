@@ -106,7 +106,7 @@ fn rejects_invalid() {
 fn bound_request_survives_another_winner_and_scope_cancels_it() {
     with_vm(
         "fn main()->i64{
-        let saved=task fetch(1);
+        let saved=spawn fetch(1);
         let first=select {x=saved=>x,y=fetch(2)=>y};
         yield first;
         let next=select{x=saved=>x};
@@ -141,7 +141,7 @@ fn future_default_and_cancellation() {
     }
     with_vm(
         "fn main()->i64{
-        let saved=task fetch(1);
+        let saved=spawn fetch(1);
         let first=select{x=saved=>x,y=fetch(2)=>y,else=>10};
         yield first;
         let second=select{x=saved=>x,y=fetch(3)=>y};
@@ -242,12 +242,12 @@ fn rejects_forged_branches_and_cross_arm_reads() {
 #[test]
 fn invalid_and_consumed_handles() {
     for body in [
-        "let h=task fetch(0); return h;",
-        "let h=task fetch(0);return select {x=h=>x,y=h=>y};",
-        "let mut h=task fetch(0);return 1;",
+        "let h=spawn fetch(0); return h;",
+        "let h=spawn fetch(0);return select {x=h=>x,y=h=>y};",
+        "let mut h=spawn fetch(0);return 1;",
         "let h=1;return select{x=h=>x};",
-        "let h=task main();return 1;",
-        "let h=task fetch(0);return select {x=h=>{x=2; x}};",
+        "let h:Task<bool> =spawn main();return 1;",
+        "let h=spawn fetch(0);return select {x=h=>{x=2; x}};",
     ] {
         assert!(
             compile(format!("{IMPORT}fn main()->i64{{{body}}}").as_bytes()).is_err(),
@@ -255,7 +255,7 @@ fn invalid_and_consumed_handles() {
         );
     }
     with_vm(
-        "fn main()->i64{let h=task fetch(0); let _=select{x=h=>x}; select{x=h=>x}}",
+        "fn main()->i64{let h=spawn fetch(0); let _=select{x=h=>x}; select{x=h=>x}}",
         |vm| {
             ready_fetch(vm);
             assert_eq!(
@@ -331,7 +331,7 @@ fn bound_ready_values_survive_gc_and_slice_boundaries() {
         br#"
         #[suspend] import fn read()->str;
         fn main()->str{
-            let h=task read();
+            let h=spawn read();
             for i in 0..1000 {let _="temp ${i}";}
             select {s=h=>s}
         }
@@ -370,7 +370,7 @@ fn bound_ready_values_survive_gc_and_slice_boundaries() {
 fn simultaneous_lanes_dont_cancel_each_other() {
     with_vm(
         "fn child(){let n=select{a=fetch(1)=>a,b=fetch(2)=>b};yield n;}
-        fn main()->i64{task child();select{x=fetch(3)=>x,y=fetch(4)=>y}}",
+        fn main()->i64{spawn child();select{x=fetch(3)=>x,y=fetch(4)=>y}}",
         |vm| {
             pending_fetch(vm);
             let mut task = vm.task("main", &[], 1000);
@@ -426,7 +426,7 @@ fn registration_order_and_unused_operands() {
 
 #[test]
 fn handle_signature_must_match_the_start_operation() {
-    let (types, mut fs) = script("fn main()->i64{let h=task fetch(0); select{x=h=>x}}").into_ir();
+    let (types, mut fs) = script("fn main()->i64{let h=spawn fetch(0); select{x=h=>x}}").into_ir();
     let f = fs.iter_mut().find(|f| &*f.name == "main").unwrap();
     for i in &mut f.code {
         if let Op::Native(_, Native::Start(_, _, ty), _) = &mut i.op {
@@ -444,7 +444,7 @@ fn repeated_else_keeps_only_the_bound_future() {
     use std::task::Poll;
     with_vm(
         "fn main()->i64{
-        let h=task fetch(1);
+        let h=spawn fetch(1);
         let a=select{x=h=>x,else=>2};
         let b=select{x=h=>x,else=>0};
         a+b
@@ -479,7 +479,7 @@ fn sibling_requests_share_one_parked_stack_scan() {
         fn churn(){{for i in 0..800 {{let _="tmp ${{i}}";}}}}
         fn main()->str {{
             let saved="parked".to_uppercase();
-            task churn();
+            spawn churn();
             let _=select{{{arms}}};
             saved
         }}"#

@@ -124,7 +124,7 @@ fn checked_arithmetic_and_budget() {
         ("fn main()->type{type_of(1/0)}", "DivisionByZero"),
         ("fn main()->i64{Vec<i64>()[0]}", "Bounds"),
         (
-            "fn worker(){yield;let n=1/0;} fn main()->i64{task worker();42}",
+            "fn worker(){yield;let n=1/0;} fn main()->i64{spawn worker();42}",
             "DivisionByZero",
         ),
     ] {
@@ -150,7 +150,7 @@ fn containers_copy_on_update_and_tasks_retain_suspended_roots() {
         let sorted=values.sort().slice(1,3);
         let a=Map<str,i64>().put("zero",0).put("answer",7);
         let b=a.put("answer",31);
-        task churn();
+        spawn churn();
         yield;
         values[0]+sorted[0]+a["answer"]+b["answer"]
     }"#;
@@ -741,7 +741,7 @@ fn rust_actions_commit_only_after_task_group_success() {
         }
         pub fn parent(n: i64) -> bool {
             let ok = stage("parent");
-            task child(n);
+            spawn child(n);
             ok
         }
         pub fn ordinary() -> Result<bool, str> {

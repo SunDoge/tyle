@@ -98,6 +98,14 @@ pub enum Native {
     Drain(usize),
     RefLoadField(usize),
     RefStoreField(usize),
+    Channel(Type),
+    ChannelSend,
+    Recv(Type),
+    ChannelClose,
+    CancelTask,
+    TryWait(Type),
+    ScopeBegin,
+    ScopeEnd,
 }
 fn container(types: &Registry, t: Type) -> Option<&Kind> {
     Some(&types.descriptor(t)?.kind)
@@ -255,6 +263,30 @@ impl Native {
                 Start(..) => types.valid(*out).then_some(Bool),
                 _ => types.valid(*out).then_some(*out),
             },
+            (Channel(t), [I64]) if matches!(container(types, *t), Some(Kind::Channel(_))) => {
+                Some(*t)
+            }
+            (ChannelSend, [c, v]) if matches!(container(types,*c),Some(Kind::Channel(t)) if t==v) => {
+                types.lookup("void")
+            }
+            (ChannelClose, [c]) if matches!(container(types, *c), Some(Kind::Channel(_))) => {
+                types.lookup("void")
+            }
+            (Recv(out), [c]) if matches!(container(types,*c),Some(Kind::Channel(t)) if types.option_element(*out)==Some(*t)) => {
+                Some(*out)
+            }
+            (ScopeBegin | ScopeEnd, []) => Some(Bool),
+            (CancelTask, [Bool]) => types.lookup("void"),
+            (TryWait(out), [Bool])
+                if types.result_parts(*out).is_some_and(|(_, err)| {
+                    types.name(err) == "TaskError"
+                        && types
+                            .variant(err, 0)
+                            .is_some_and(|v| v.name == "Cancelled" && v.fields.is_empty())
+                }) =>
+            {
+                Some(*out)
+            }
             (Wait(out), [Bool]) if types.valid(*out) => Some(*out),
             (Cancel, [Bool]) => Some(Bool),
             (Drain(1..=MAX_DEFERRED), []) => Some(Bool),

@@ -146,7 +146,7 @@ fn interleaved_frames_and_group_cancel() {
         r#"
         import fn release(id:i64);
         fn child(id:i64){defer release(id);yield id;}
-        fn main()->i64{task child(1);task child(2);42}
+        fn main()->i64{spawn child(1);spawn child(2);42}
     "#,
         |vm, events| {
             {
@@ -349,4 +349,19 @@ fn guard_evaluates_once_and_drains_only_exited_scopes() {
             assert_eq!(*events.lock().unwrap(), [1, 2, 3, 4, 5, 6]);
         },
     );
+}
+
+#[test]
+fn cancel_only_drains_target_lanes() {
+    exercise(
+        r#"
+        import fn release(id:i64);
+        fn worker(c:Channel<i64>){defer release(1);defer release(2);let _=c.recv();}
+        fn main()->i64{defer release(3);let h=spawn worker(Channel<i64>(0));yield;h.cancel();release(4);42}
+    "#,
+        |vm, events| {
+            assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
+            assert_eq!(*events.lock().unwrap(), [2, 1, 4, 3]);
+        },
+    )
 }

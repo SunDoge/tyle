@@ -21,7 +21,12 @@ pub(crate) fn missing_native(
         Encode(_) | Decode(..) if !cfg!(feature = "json") => Some("json"),
         Fields | Methods | Variants | Name if !cfg!(feature = "reflection") => Some("reflection"),
         Library(_) if !cfg!(feature = "stdlib") => Some("stdlib"),
-        Suspend(..) | Start(..) | Wait(_) | Cancel if !cfg!(feature = "tasks") => Some("tasks"),
+        Channel(_) | ChannelClose | CancelTask | ScopeBegin | ScopeEnd | TryWait(_)
+        | ChannelSend | Recv(_) | Suspend(..) | Start(..) | Wait(_) | Cancel
+            if !cfg!(feature = "tasks") =>
+        {
+            Some("tasks")
+        }
         Get | Length
             if !cfg!(feature = "collections")
                 && receiver
@@ -65,7 +70,11 @@ impl VerifiedModule {
             for (pc, i) in f.code.iter().enumerate() {
                 if unsupported.is_none() {
                     let missing = match &i.op {
-                        Op::Select(..) | Op::Spawn(..) | Op::Yield(_) | Op::Exchange(..)
+                        Op::Select(..)
+                        | Op::Spawn(..)
+                        | Op::Fork(..)
+                        | Op::Yield(_)
+                        | Op::Exchange(..)
                             if !cfg!(feature = "tasks") =>
                         {
                             Some("tasks")

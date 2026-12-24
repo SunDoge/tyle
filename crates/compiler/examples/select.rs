@@ -8,7 +8,7 @@ fn main() {
         #[suspend] import fn tick() -> i64;
 
         fn main() -> str {
-            let message = task read();
+            let message = spawn read();
             loop {
                 select {
                     text = message => break text,

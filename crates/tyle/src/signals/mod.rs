@@ -199,7 +199,9 @@ impl ReactiveWorkspace {
             vm,
         };
         let result = run(&mut session);
-        let mut runtime = session.vm.runtime;
+        session.cancel_tasks();
+        let mut runtime = std::mem::take(&mut session.vm.runtime);
+        drop(session);
         let finish = runtime.heap.finish_cell_edits(result.is_ok());
         self.runtime = Some(runtime);
         self.pool

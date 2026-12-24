@@ -8,13 +8,13 @@ fn worker() {
     log(tick(2));
 }
 pub fn fetch(key: str) -> str {
-    task worker();
+    spawn worker();
     let result = get(key);
     log(3);
     "hi " + result
 }
 pub fn race() -> i64 {
-    let h = task tick(5);
+    let h = spawn tick(5);
     let first = select {
         x = h => x,
         y = tick(1) => y
@@ -32,7 +32,7 @@ pub fn fallback() -> i64 {
 }
 
 pub fn reused() -> i64 {
-    let h = task tick(1);
+    let h = spawn tick(1);
     let a = select {
         x = h => x
     };
@@ -55,12 +55,12 @@ pub fn rotate() -> i64 {
 }
 
 pub fn parent() -> str {
-    task worker();
+    spawn worker();
     "parent"
 }
 
 pub fn trap() -> i64 {
-    task worker();
+    spawn worker();
     yield;
     1 / 0
 }
@@ -93,7 +93,7 @@ fn child() {
 
 pub fn group() -> i64 {
     defer release(1);
-    task child();
+    spawn child();
     yield;
     42
 }

@@ -109,7 +109,7 @@ pub fn expand(attr: TokenStream, item: ItemTrait) -> syn::Result<TokenStream> {
         }
         let super::Params {
             args: params, ret, ..
-        } = super::params(sig, false)?;
+        } = super::params(sig, false, true)?;
         let tuple = quote!((#(#params,)*));
         fields.push(quote!(#ident: ::tyle::Imported<#tuple, #ret>));
         bindings.push(quote!(#ident: ::tyle::Imported::bind(module, #entry, #depth, #fuel)?));

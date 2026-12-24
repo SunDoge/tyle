@@ -103,6 +103,12 @@ pub(super) fn prefix_with(
                     hash.span,
                 ));
             }
+        } else if matches!(attr, Attribute::Extension(_))
+            && src.get(*i).is_some_and(|t| t.text == "struct")
+        {
+            if src.get(*i + 2).is_none_or(|t| t.text != "{") {
+                return Err(misplaced(hash.span));
+            }
         } else if attr == Attribute::Suspend
             || matches!(attr, Attribute::Trailing | Attribute::NoSuspend)
                 && src.get(*i).is_some_and(|t| t.text == "import")

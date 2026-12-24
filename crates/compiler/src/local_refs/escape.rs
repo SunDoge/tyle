@@ -142,7 +142,10 @@ fn summarize(
                 }
                 // Unknown natives, captures, aggregates and spawned tasks may
                 // outlive this frame. Never rely on a host no-escape promise.
-                Op::Native(_, _, args) | Op::Spawn(_, args) | Op::Pack(_, _, args) => {
+                Op::Native(_, _, args)
+                | Op::Spawn(_, args)
+                | Op::Fork(_, _, args)
+                | Op::Pack(_, _, args) => {
                     *budget = budget.checked_sub(words * args.len())?;
                     for &r in args {
                         result.retained.union_with(&origins[r]);

@@ -1,5 +1,9 @@
 use super::*;
 use std::task::Waker;
+mod background;
+pub use background::TaskTicket;
+mod local;
+mod scope;
 mod select;
 
 /// Raw bits. The verified instruction and layout determine the representation.
@@ -247,13 +251,21 @@ impl<'mem> Task<'_, '_, 'mem> {
         };
         let p = g.parked.remove(i);
         let types = self.vm.module.registry();
-        let heap = &self.vm.runtime.heap;
+        let heap = &mut self.vm.runtime.heap;
         let stored = result.and_then(|v| {
             if v.ty() != p.ty {
                 return Err(Trap::SignatureMismatch);
             }
             heap.validate(types, v)?;
-            store_value(heap, types, self.vm.slots, p.dest, v)
+            let v = if let Some(out) = p.choice.and_then(|c| c.wrap) {
+                heap.pack(types, out, 0, &[v])?
+            } else {
+                v
+            };
+            if let Some(dest) = p.dest {
+                store_value(heap, types, self.vm.slots, dest, v)?;
+            }
+            Ok(())
         });
         if let Err(trap) = stored {
             self.vm.capture(Some((p.lane * g.frames, p.top)), p.span);
@@ -291,64 +303,68 @@ impl<'mem> Task<'_, '_, 'mem> {
         mut self,
         instructions: std::num::NonZeroU64,
     ) -> Result<Value, Failure> {
+        std::future::poll_fn(|cx| self.poll_slice(cx, instructions.get())).await
+    }
+
+    fn poll_slice(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        mut budget: u64,
+    ) -> std::task::Poll<Result<Value, Failure>> {
         use std::task::Poll;
-        std::future::poll_fn(|cx| {
-            let mut budget = instructions.get();
-            for _ in 0..64 {
-                let mut completed = None;
-                for p in &mut self.used.group.parked {
-                    if let Some(future) = &mut p.future
-                        && let Poll::Ready(resolve) = future.as_mut().poll(cx)
-                    {
-                        completed = Some((p.id, resolve));
-                        break;
-                    }
-                }
-                if let Some((id, resolve)) = completed {
-                    let heap = &mut self.vm.runtime.heap;
-                    let owner = heap.identity();
-                    let value = resolve(heap);
-                    self.complete(
-                        id,
-                        if owner == self.vm.runtime.heap.identity() {
-                            value
-                        } else {
-                            Err(Trap::InvalidHandle)
-                        },
-                    )?;
-                }
-                if let Some(reply) = self.used.reply {
-                    return Poll::Ready(Err(Failure {
-                        trap: Trap::WouldBlock,
-                        span: reply.span,
-                    }));
-                }
-                if self.is_waiting() {
-                    if self.used.group.parked.iter().any(|p| p.future.is_none()) {
-                        return Poll::Ready(Err(Failure {
-                            trap: Trap::WouldBlock,
-                            span: Span::default(),
-                        }));
-                    }
-                    return Poll::Pending;
-                }
-                match self.advance(&mut budget, cx.waker()) {
-                    Some(Ok(Step::TimeSliceExpired)) => break,
-                    Some(Ok(Step::Returned(v))) => return Poll::Ready(Ok(v)),
-                    Some(Err(e)) => return Poll::Ready(Err(e)),
-                    None => {
-                        return Poll::Ready(Err(Failure {
-                            trap: Trap::InvalidHandle,
-                            span: Span::default(),
-                        }));
-                    }
-                    _ => {}
+        for _ in 0..64 {
+            let mut completed = None;
+            for p in &mut self.used.group.parked {
+                if let Some(future) = &mut p.future
+                    && let Poll::Ready(resolve) = future.as_mut().poll(cx)
+                {
+                    completed = Some((p.id, resolve));
+                    break;
                 }
             }
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        })
-        .await
+            if let Some((id, resolve)) = completed {
+                let heap = &mut self.vm.runtime.heap;
+                let owner = heap.identity();
+                let value = resolve(heap);
+                self.complete(
+                    id,
+                    if owner == self.vm.runtime.heap.identity() {
+                        value
+                    } else {
+                        Err(Trap::InvalidHandle)
+                    },
+                )?;
+            }
+            if let Some(reply) = self.used.reply {
+                return Poll::Ready(Err(Failure {
+                    trap: Trap::WouldBlock,
+                    span: reply.span,
+                }));
+            }
+            if self.is_waiting() {
+                if self.used.group.parked.iter().any(|p| p.future.is_none()) {
+                    return Poll::Ready(Err(Failure {
+                        trap: Trap::WouldBlock,
+                        span: Span::default(),
+                    }));
+                }
+                return Poll::Pending;
+            }
+            match self.advance(&mut budget, cx.waker()) {
+                Some(Ok(Step::TimeSliceExpired)) => break,
+                Some(Ok(Step::Returned(v))) => return Poll::Ready(Ok(v)),
+                Some(Err(e)) => return Poll::Ready(Err(e)),
+                None => {
+                    return Poll::Ready(Err(Failure {
+                        trap: Trap::InvalidHandle,
+                        span: Span::default(),
+                    }));
+                }
+                _ => {}
+            }
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
     pub fn runtime(&self) -> &Runtime<'mem> {
         &self.vm.runtime
@@ -473,6 +489,7 @@ pub struct Vm<'a, 'mem> {
     pub runtime: Runtime<'mem>,
     module: &'a VerifiedModule,
     task_limit: usize,
+    background: std::collections::VecDeque<Box<background::Job>>,
     select_cursors: std::collections::BTreeMap<(usize, usize), usize>,
     auto_gc: bool,
     linked_epoch: usize,
@@ -499,6 +516,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
             runtime,
             module,
             task_limit: 8,
+            background: Default::default(),
             select_cursors: Default::default(),
             auto_gc: true,
             linked_epoch: 0,
@@ -723,6 +741,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
         })
     }
     fn finish(&mut self, used: &mut Usage, checkpoint: usize, failed: bool) {
+        used.group.local.clear();
+        used.group.scopes.clear();
         used.group.parked.clear();
         used.group.handles.clear();
         used.cleanups
@@ -1534,7 +1554,11 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         let Op::Select(ref cases, fallback) = *source_map.payload(f, here) else {
                             unreachable!()
                         };
-                        if !used.observe {
+                        if !used.observe
+                            && cases
+                                .iter()
+                                .any(|c| matches!(c.import, crate::Native::Suspend(..)))
+                        {
                             return Err(fail(WouldBlock));
                         }
                         let site = (id, here);
@@ -1548,6 +1572,8 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             f,
                             top,
                             group: &mut used.group,
+                            frames: self.frames,
+                            cursors: &mut self.select_cursors,
                             fuel: &mut fuel,
                         };
                         match selection.start(cases, cursor, fallback.is_some(), waker)? {
@@ -1556,6 +1582,33 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                 pc = choice.target;
                             }
                             select::Outcome::Default => pc = fallback.unwrap(),
+                            select::Outcome::Blocked => {
+                                self.frames[top] = Frame {
+                                    id,
+                                    pc: here,
+                                    base,
+                                    dest,
+                                };
+                                if let Some(step) = used.schedule(&mut top, fuel).map_err(fail)? {
+                                    return Ok(step);
+                                }
+                                continue 'frame;
+                            }
+                            select::Outcome::Cancelled => {
+                                used.cancel_lane(
+                                    used.group.current,
+                                    &mut self.runtime,
+                                    types,
+                                    self.frames,
+                                    slots,
+                                    &mut self.select_cursors,
+                                )
+                                .map_err(fail)?;
+                                if let Some(step) = used.schedule(&mut top, fuel).map_err(fail)? {
+                                    return Ok(step);
+                                }
+                                continue 'frame;
+                            }
                             select::Outcome::Pending(request) => {
                                 self.frames[top] = Frame {
                                     id,
@@ -1576,17 +1629,133 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                             charge(&mut fuel, width(s))?
                         }
                         charge(&mut fuel, width(target))?;
+                        if matches!(
+                            n,
+                            crate::Native::ScopeBegin
+                                | crate::Native::ScopeEnd
+                                | crate::Native::CancelTask
+                        ) && !cfg!(feature = "tasks")
+                        {
+                            return Err(fail(PermissionDenied));
+                        }
+                        if matches!(n, crate::Native::ScopeBegin | crate::Native::ScopeEnd) {
+                            if matches!(n, crate::Native::ScopeBegin) {
+                                used.group.enter_scope(top).map_err(fail)?;
+                            } else if !used.group.leave_scope(top).map_err(fail)? {
+                                self.frames[top] = Frame {
+                                    id,
+                                    pc: here,
+                                    base,
+                                    dest,
+                                };
+                                if let Some(step) = used.schedule(&mut top, fuel).map_err(fail)? {
+                                    return Ok(step);
+                                }
+                                continue 'frame;
+                            }
+                            slots[at(target)] = Slot::encode(Value::Bool(true));
+                            continue;
+                        }
+                        if matches!(n, crate::Native::CancelTask) {
+                            let h = used
+                                .group
+                                .handles
+                                .iter_mut()
+                                .find(|h| h.top == top && h.reg == regs[0])
+                                .ok_or_else(|| fail(InvalidHandle))?;
+                            if let Some(lane) = h.child {
+                                used.cancel_lane(
+                                    lane,
+                                    &mut self.runtime,
+                                    types,
+                                    self.frames,
+                                    slots,
+                                    &mut self.select_cursors,
+                                )
+                                .map_err(fail)?;
+                            } else if matches!(h.state, Some(Err(_))) {
+                                h.state = None;
+                                h.cancelled = true;
+                            } else if !h.cancelled && h.state.is_none() {
+                                return Err(fail(InvalidHandle));
+                            }
+                            let value = self
+                                .runtime
+                                .heap
+                                .pack(types, f.regs[target], 0, &[])
+                                .map_err(fail)?;
+                            store_value(&self.runtime.heap, types, slots, at(target), value)
+                                .map_err(fail)?;
+                            continue;
+                        }
+                        // A pending host task in a structured scope must finish
+                        // even if the script leaves without consuming its result.
+                        if cfg!(feature = "tasks") && matches!(n, crate::Native::Cancel) {
+                            let g = &mut used.group;
+                            slots[at(target)] = Slot::encode(Value::Bool(false));
+                            if let Some(i) = g
+                                .handles
+                                .iter()
+                                .position(|h| h.top == top && h.reg == regs[0])
+                            {
+                                let h = g.handles.remove(i);
+                                if let Some(Err((request, future))) = h.state
+                                    && g.scopes.iter().any(|s| {
+                                        s.lane == g.current || s.children & (1 << g.current) != 0
+                                    })
+                                {
+                                    charge(&mut fuel, types.width(h.ty))?;
+                                    self.frames[top] = Frame { id, pc, base, dest };
+                                    g.parked
+                                        .try_push(Parked {
+                                            id: request,
+                                            choice: None,
+                                            future,
+                                            lane: g.current,
+                                            top,
+                                            dest: None,
+                                            ty: h.ty,
+                                            span: h.span,
+                                        })
+                                        .map_err(|_| fail(TaskLimit))?;
+                                    return Ok(used.pending(request, top, fuel));
+                                }
+                            }
+                            continue;
+                        }
                         let invoke = |args: &mut [Value]| {
                             for (v, &s) in args.iter_mut().zip(regs) {
                                 *v = load_value(&mut self.runtime, types, slots, at(s), f.regs[s])?;
                             }
-                            if cfg!(feature = "tasks")
-                                && let crate::Native::Cancel = n
-                            {
-                                used.group
-                                    .handles
-                                    .retain(|h| h.top != top || h.reg != regs[0]);
-                                return Ok(Ok(Value::Bool(false)));
+                            if let crate::Native::Channel(ty) = n {
+                                if !cfg!(feature = "tasks") {
+                                    return Err(PermissionDenied);
+                                }
+                                let Value::I64(capacity) = args[0] else {
+                                    return Err(SignatureMismatch);
+                                };
+                                let capacity = usize::try_from(capacity).map_err(|_| Bounds)?;
+                                fuel = fuel.checked_sub(capacity as u64).ok_or(OutOfFuel)?;
+                                return self.runtime.heap.channel(*ty, capacity).map(Ok);
+                            }
+                            if matches!(n, crate::Native::ChannelClose) {
+                                if !cfg!(feature = "tasks") {
+                                    return Err(PermissionDenied);
+                                }
+                                let mut scheduler = local::Scheduler {
+                                    group: &mut used.group,
+                                    frames: self.frames,
+                                    slots,
+                                    heap: &mut self.runtime.heap,
+                                    types,
+                                    cursors: &mut self.select_cursors,
+                                };
+                                scheduler.close(args[0])?;
+                                return self
+                                    .runtime
+                                    .heap
+                                    .pack(types, f.regs[target], 0, &[])
+                                    .map(Ok);
                             }
                             if cfg!(feature = "tasks")
                                 && let crate::Native::Start(name, _, ty) = n
@@ -1604,10 +1773,12 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                 let state =
                                     Some(self.runtime.start_request(types, name, args, &mut fuel)?);
                                 g.handles.push(select::Bound {
+                                    cancelled: false,
                                     top,
                                     reg: target,
                                     ty: *ty,
                                     state,
+                                    child: None,
                                     lane: g.current,
                                     span: source_map.span(f, here),
                                 });
@@ -1653,7 +1824,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                         future,
                                         lane: g.current,
                                         top,
-                                        dest: d,
+                                        dest: Some(d),
                                         ty: f.regs[target],
                                         span: source_map.span(f, here),
                                     })
@@ -1806,8 +1977,10 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         pc = 0;
                     }
                     Spawn => {
-                        let Op::Spawn(child, ref args) = *source_map.payload(f, here) else {
-                            unreachable!()
+                        let (child, args, marker) = match *source_map.payload(f, here) {
+                            Op::Spawn(child, ref args) => (child, args, None),
+                            Op::Fork(r, child, ref args) => (child, args, Some(r)),
+                            _ => unreachable!(),
                         };
                         let group = &mut used.group;
                         if group.count == 0 {
@@ -1843,6 +2016,29 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                 start + layouts[child].offsets[i],
                             );
                         }
+                        if let Some(reg) = marker {
+                            if group.handles.len() >= MAX_TASKS {
+                                return Err(fail(TaskLimit));
+                            }
+                            if group.handles.iter().any(|h| h.top == top && h.reg == reg) {
+                                return Err(fail(InvalidHandle));
+                            }
+                            group
+                                .handles
+                                .try_reserve(1)
+                                .map_err(|_| fail(OutOfMemory))?;
+                            group.handles.push(select::Bound {
+                                cancelled: false,
+                                lane: group.current,
+                                top,
+                                reg,
+                                span: source_map.span(f, here),
+                                ty: functions[child].result,
+                                state: None,
+                                child: Some(lane),
+                            });
+                            slots[at(reg)] = Slot::encode(Value::Bool(true));
+                        }
                         self.frames[first] = Frame {
                             id: child,
                             pc: 0,
@@ -1851,6 +2047,7 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         };
                         used.frames = used.frames.max(first + 1);
                         used.slots = used.slots.max(start + layouts[child].size);
+                        group.spawned(lane);
                         group.ready.push((lane, first));
                         self.frames[top] = Frame { id, pc, base, dest };
                         continue 'frame;
@@ -1906,13 +2103,34 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                         }
                     }
                     Return => {
-                        if used.cleanups.has_frame(top)
+                        if used.group.scopes.iter().any(|s| s.top == top)
+                            || used.cleanups.has_frame(top)
                             || used.group.handles.iter().any(|h| h.top == top)
                         {
                             return Err(fail(Trap::InvalidHandle));
                         }
                         charge(&mut fuel, b as usize)?;
                         if top == bottom {
+                            if let Some(index) = used
+                                .group
+                                .handles
+                                .iter()
+                                .position(|h| h.child == Some(used.group.current))
+                            {
+                                let value =
+                                    load_value(&mut self.runtime, types, slots, d, f.result)
+                                        .map_err(fail)?;
+                                let mut scheduler = local::Scheduler {
+                                    group: &mut used.group,
+                                    frames: self.frames,
+                                    slots,
+                                    heap: &mut self.runtime.heap,
+                                    types,
+                                    cursors: &mut self.select_cursors,
+                                };
+                                scheduler.complete_child(index, value).map_err(fail)?;
+                            }
+                            used.group.finished(1 << used.group.current).map_err(fail)?;
                             if used.group.current == 0 && used.group.result.is_none() {
                                 let v = load_value(&mut self.runtime, types, slots, d, f.result)
                                     .map_err(fail)?;
@@ -1925,24 +2143,17 @@ impl<'a, 'mem> Vm<'a, 'mem> {
                                         v,
                                     );
                                 }
-                                if used.group.ready.is_empty() && used.group.parked.is_empty() {
+                                if used.group.ready.is_empty()
+                                    && used.group.parked.is_empty()
+                                    && used.group.local.is_empty()
+                                {
                                     return Ok(Step::Returned(v));
                                 }
                                 used.group.result = Some(v);
                             }
-                            if used.group.ready.is_empty() {
-                                if !used.group.parked.is_empty() {
-                                    used.group.waiting = true;
-                                    used.paused = Some((top, fuel));
-                                    return Ok(Step::Waiting);
-                                }
-                                return Ok(Step::Returned(
-                                    used.group
-                                        .result
-                                        .expect("entry completed before last worker"),
-                                ));
+                            if let Some(step) = used.schedule(&mut top, fuel).map_err(fail)? {
+                                return Ok(step);
                             }
-                            top = used.group.next();
                             continue 'frame;
                         }
                         top -= 1;
@@ -1993,12 +2204,15 @@ struct Parked {
     id: RequestId,
     lane: usize,
     top: usize,
-    dest: usize,
+    dest: Option<usize>,
     ty: Type,
     span: Span,
 }
 #[derive(Default)]
 struct Group {
+    scopes: Vec<scope::Scope>,
+    descendants: [u32; MAX_TASKS],
+    local: Vec<local::Wait>,
     handles: Vec<select::Bound>,
     parked: arrayvec::ArrayVec<Parked, MAX_TASKS>,
     waiting: bool,
@@ -2024,6 +2238,12 @@ impl Group {
         let mut live = 1u32 << self.current;
         for &(lane, _) in &self.ready {
             live |= 1u32 << lane;
+        }
+        for s in &self.scopes {
+            live |= 1 << s.lane;
+        }
+        for w in &self.local {
+            live |= 1u32 << w.lane;
         }
         for p in &self.parked {
             live |= 1u32 << p.lane;
@@ -2053,6 +2273,13 @@ impl StackRoots<'_> {
         let mut seen = 0u32;
         std::iter::once((g.current, self.top))
             .chain(g.ready.iter().copied())
+            .chain(
+                g.scopes
+                    .iter()
+                    .filter(|s| s.waiting)
+                    .map(|s| (s.lane, s.top)),
+            )
+            .chain(g.local.iter().map(|w| (w.lane, w.top)))
             .chain(g.parked.iter().map(|p| (p.lane, p.top)))
             .filter(move |&(lane, _)| {
                 let mask = 1u32 << lane;
@@ -2064,7 +2291,7 @@ impl StackRoots<'_> {
     }
     pub(crate) fn cost(&self) -> usize {
         self.active().fold(
-            self.group.parked.len() + self.group.handles.len(),
+            self.group.parked.len() + self.group.handles.len() + 2 * self.group.local.len(),
             |cost, frame| {
                 cost.saturating_add(1 + self.module.layouts[frame.id].roots.at(frame.pc).1)
             },
@@ -2112,6 +2339,7 @@ impl StackRoots<'_> {
             }
         })
         .chain(self.group.handles.iter().filter_map(|h| h.ready()))
+        .chain(self.group.local.iter().flat_map(local::Wait::roots))
     }
 }
 
@@ -2135,6 +2363,25 @@ struct Usage {
 }
 
 impl Usage {
+    fn schedule(&mut self, top: &mut usize, fuel: u64) -> Result<Option<Step>, Trap> {
+        if !self.group.ready.is_empty() {
+            *top = self.group.next();
+            return Ok(None);
+        }
+        if !self.group.parked.is_empty() {
+            self.group.waiting = true;
+            self.paused = Some((*top, fuel));
+            return Ok(Some(Step::Waiting));
+        }
+        if !self.group.local.is_empty() || self.group.scopes.iter().any(|s| s.waiting) {
+            return Err(Trap::Deadlock);
+        }
+        self.group
+            .result
+            .map(|v| Some(Step::Returned(v)))
+            .ok_or(Trap::Deadlock)
+    }
+
     // Both select and a suspended import leave the current lane parked.
     fn pending(&mut self, request: RequestId, top: usize, fuel: u64) -> Step {
         let resume = if self.group.ready.is_empty() {

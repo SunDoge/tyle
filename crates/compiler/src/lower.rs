@@ -40,6 +40,7 @@ struct Binding {
 enum Cleanup {
     Defer(Reg),
     Cancel(Reg),
+    Scope(Reg),
 }
 struct Builder<'a> {
     closures: &'a mut closures::State,
@@ -275,7 +276,7 @@ pub fn module(
     if skipped > 0 {
         for f in &mut out {
             for inst in &mut f.code {
-                if let Op::Call(_, id, _) = &mut inst.op
+                if let Op::Call(_, id, _) | Op::Fork(_, id, _) | Op::Spawn(id, _) = &mut inst.op
                     && *id >= decls.len()
                 {
                     *id -= skipped;
@@ -563,8 +564,9 @@ impl<'a> Builder<'a> {
             Op::Select(..)
             | Op::Yield(_)
             | Op::Exchange(..)
+            | Op::Fork(..)
             | Op::Spawn(..)
-            | Op::Native(_, Native::Suspend(..) | Native::Start(..), _) => {
+            | Op::Native(_, Native::Suspend(..) | Native::Start(..) | Native::ScopeBegin, _) => {
                 self.effects.direct = Some(span);
                 if self.inline_depth > 0 || self.initializer.is_some() {
                     self.effects.forbidden = Some(span);
@@ -760,6 +762,14 @@ impl<'a> Builder<'a> {
                 return self.pack(ty, *v, *shape, fields, None, s);
             }
             Construct(..) => return Err(diag("E215", "pattern outside match", s)),
+            Scope(body) => {
+                if let Some(r) = self.task_scope(body, expected, s)? {
+                    return Ok(r);
+                }
+                let hint =
+                    expected.ok_or_else(|| diag("E259", "scope has no value-producing path", s))?;
+                return self.reg(hint.ty, s);
+            }
             Select(arms) => {
                 if let Some(value) = self.select(arms, expected, s)? {
                     return Ok(value);
@@ -1073,6 +1083,7 @@ impl<'a> Builder<'a> {
         while end > base {
             end -= 1;
             let op = match self.defers[end] {
+                Cleanup::Scope(r) => Op::Native(r, Native::ScopeEnd, Box::new([])),
                 Cleanup::Cancel(r) => Op::Native(r, Native::Cancel, Box::new([r])),
                 Cleanup::Defer(r) => {
                     let last = end;
@@ -1137,6 +1148,14 @@ impl<'a> Builder<'a> {
                 }) => {
                     let void = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
                     self.select(arms, Some(Annotation::plain(void)), s)?
+                        .is_none()
+                }
+                VoidCall(Expr {
+                    kind: Expression::Scope(body),
+                    ..
+                }) => {
+                    let unit = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
+                    self.task_scope(body, Some(Annotation::plain(unit)), s)?
                         .is_none()
                 }
                 VoidCall(e) => {
@@ -1268,15 +1287,31 @@ impl<'a> Builder<'a> {
                     self.defers.push(Cleanup::Defer(r));
                     false
                 }
-                Start(name, expr) => {
+                Start(name, hint, expr) => {
                     if self.defers.len() >= MAX_DEFERRED {
                         return Err(limit(s));
                     }
-                    let (import, args, result) = self.request(expr)?;
-                    let Native::Suspend(n, p, t) = import else {
-                        unreachable!()
+                    if self.pure {
+                        return Err(pure::violation(s));
+                    }
+                    let (r, result) = if self.direct_import(expr).is_some() {
+                        let (import, args, result) = self.request(expr)?;
+                        let Native::Suspend(n, p, t) = import else {
+                            unreachable!()
+                        };
+                        (self.native(Native::Start(n, p, t), args, s)?, result)
+                    } else {
+                        let (id, f, inputs) = self.spawn_inputs(expr)?;
+                        if f.imported && !f.suspend {
+                            return Err(mismatch(s));
+                        }
+                        let r = self.reg(Type::Bool, s)?;
+                        self.emit(Op::Fork(r, id, inputs.into()), s);
+                        (r, f.result)
                     };
-                    let r = self.native(Native::Start(n, p, t), args, s)?;
+                    if hint.is_some_and(|ty| ty != result.ty) {
+                        return Err(mismatch(s));
+                    }
                     self.bind(*name, r, false)?;
                     self.scopes
                         .last_mut()
@@ -1288,28 +1323,14 @@ impl<'a> Builder<'a> {
                     false
                 }
                 Spawn(expr) => {
-                    let Expression::Call(name, args) = &expr.kind else {
+                    let (id, f, inputs) = self.spawn_inputs(expr)?;
+                    if self.types.name(f.result.ty) != "void" {
                         return Err(diag(
                             "E236",
-                            "task requires a direct function call",
-                            expr.span,
-                        ));
-                    };
-                    let &(id, f) = self
-                        .signatures
-                        .get(name)
-                        .ok_or_else(|| unknown(name, expr.span))?;
-                    if f.callback.is_some()
-                        || self.types.name(f.result.ty) != "void"
-                        || self.lookup(name).is_some()
-                    {
-                        return Err(diag(
-                            "E236",
-                            "task target must be a named function returning void",
+                            "spawn without a handle requires a void result",
                             expr.span,
                         ));
                     }
-                    let inputs = self.call_arguments(args, f, expr.span, false)?;
                     self.emit(Op::Spawn(id, inputs.into()), s);
                     false
                 }

@@ -17,7 +17,7 @@
 | 错误 | 缺失用 `Option<T>`，可恢复错误用 `Result<T,E>`。用 `?` 传播、`try` 建立局部 Result 边界、`match` 消费。Trap 交给宿主 |
 | 迭代 | `for x in source`、`while`、`loop`。标签和 `break value;` 用于明确退出路径 |
 | 回调 | 类型写 `fn(i64) -> i64`，保存闭包写 `[base] |x| base + x`。只有标记 `#[trailing]` 的调用可接尾随块 |
-| 并发和清理 | 普通调用可以挂起，`task` 启动任务，`select` 等待多个宿主操作，`yield` 让出执行权，宿主驱动。块内 `defer` 只登记同步 void 导入 |
+| 并发和清理 | 普通调用可以挂起，`spawn` 启动任务，`select` 等待任务、通道和宿主操作，`yield` 让出执行权，宿主驱动。块内 `defer` 只登记同步 void 导入 |
 | 模块与权限 | 项目使用 `tyle.toml`、`import` 和 `pub`。`import fn` 需宿主授权，公开可见性不授予能力 |
 
 ## 类型值和求值时机
@@ -360,7 +360,7 @@ fn main() -> i64 {
 }
 ```
 
-普通调用在同一协程的 VM 栈上执行。遇到 `yield;`、`yield expr;` 或等待宿主请求时，VM 保存整个调用链。恢复后从暂停点继续。独立的 yield 语句只向宿主发送可选值。只有显式的 `task` 语句才启动另一条协程。
+普通调用在同一协程的 VM 栈上执行。遇到 `yield;`、`yield expr;` 或等待宿主请求时，VM 保存整个调用链。恢复后从暂停点继续。独立的 yield 语句只向宿主发送可选值。只有显式的 `spawn` 语句才启动另一条协程。
 
 需要宿主回复时，用带显式类型的局部绑定。请求和回复的类型相互独立。省略请求值时写 `let event: Event = yield;`。支持 `let mut`。回复类型可以是泛型参数或接口。每个暂停点只接收一个值。
 
@@ -382,7 +382,7 @@ fn main() -> i64 {
 
 宿主原样回传两次请求时，结果为 42。泛型实例化决定每次回复的具体类型。接口接受对应的接口值，也接受当前模块已登记的具体实现。绑定需要运行时类型，不能用精确类型值标注 `Type<T>`。暂不支持在任意表达式中嵌入 `yield`。
 
-`task` 和 `yield` 是关键字。见 [Rust 驱动示例](embedding.md#协作式任务)。
+`spawn` 和 `yield` 是关键字。见 [Rust 驱动示例](embedding.md#协作式任务)。
 
 ### 挂起效果
 
@@ -396,7 +396,7 @@ fn draw_width(n: i64) -> i64 { return n * 2; }
 ```
 
 - 普通 import 必须同步返回。只有标注 `#[suspend]` 的导入可以请求宿主稍后提供结果，必须单独授权。宿主可以立即返回，也可让出当前协程，见[宿主协议](RUNTIME.md#可挂起的宿主调用)。
-- `#[no_suspend]` 禁止直接或间接 yield、调用可挂起导入和创建 task。编译器根据调用图传播效果，覆盖递归、已实例化泛型和接口分发。纯函数、使用 `#[noescape]` 参数的临时回调模板与其内联块自动遵守这项限制。调用前的普通实参在外层上下文求值。
+- `#[no_suspend]` 禁止直接或间接 yield、调用可挂起导入和使用 spawn、scope 或执行等待。编译器根据调用图传播效果，覆盖递归、已实例化泛型和接口分发。纯函数、使用 `#[noescape]` 参数的临时回调模板与其内联块自动遵守这项限制。调用前的普通实参在外层上下文求值。
 - 接口方法若要求不挂起，接口和脚本实现都写 `#[no_suspend]`。同步导入方法自动满足这一要求，也可以显式标注。未标注的接口方法按可能挂起处理。这个检查不保证宿主回调耗时有界，宿主仍需避免阻塞。
 - `#[no_suspend] fn bad() -> i64 { return load(); }` 会报 E234，即使 lookup 在一次具体执行中立即返回。
 
@@ -429,7 +429,7 @@ fn main() -> i64 {
 
 ## Sendable
 
-编译器为每个类型自动推导能否在同一模块的不同 Isolate 间按值传递。Rust 宿主通过 `Registry::is_sendable` 查询，通过 [消息路由](embedding.md#isolate-与消息传递) 连接公开函数。普通函数和同堆的 `task` 不需要标注。
+编译器为每个类型自动推导能否在同一模块的不同 Isolate 间按值传递。Rust 宿主通过 `Registry::is_sendable` 查询，通过 [消息路由](embedding.md#isolate-与消息传递) 连接公开函数。普通函数和同堆的 `spawn` 不需要标注。
 
 ```tyl
 struct Update { label: str, rows: Vec<i64> }
@@ -449,9 +449,9 @@ pub fn apply(update: Update) -> i64 {
 
 - 数字、bool 和本模块的 type 值直接复制。type 只传递类型身份。str、bytes 和 atom 复制内容，atom 在接收堆重新驻留。
 - 结构体、元组、枚举、Array、Vec 和 Map 按组成类型递归推导。所有字段、变体、键和值都必须可传递，即使实际值为空或只用到一个变体。Option 与 Result 遵守枚举规则。
-- Ref、opaque、接口值与闭包不可传递。Signal 和持有宿主句柄的组件也受此限制。共享 Rust 对象的 Arc 绑定不提供跨堆传递权限。
+- Channel、Ref、opaque、接口值与闭包不可传递。Signal 和持有宿主句柄的组件也受此限制。共享 Rust 对象的 Arc 绑定不提供跨堆传递权限。
 
-## task 并发语句
+## spawn 并发语句
 
 ```tyle
 fn worker(id: i64) {
@@ -460,28 +460,77 @@ fn worker(id: i64) {
 }
 
 fn main() -> i64 {
-    task worker(1);
-    task worker(2);
+    spawn worker(1);
+    spawn worker(2);
     yield 0;
     return 42;
 }
 ```
 
-- `task f(args);` 的目标必须是返回 void 的具名函数。实参从左到右求值一次，按值拷贝到子任务的独立帧。泛型目标需要显式类型实参。启动语句不产生句柄。需要传播 Result 时用 `f(args)?`。
-- 启动把子任务放到就绪队列末尾，父任务继续执行。`yield` 将当前任务排到队尾，选择队首运行。任务结束时也会选择队首。普通调用不会主动切换，等待宿主响应时会让其他协程继续运行。组内没有抢占、并行线程或 channel。宿主可以用[时间片](RUNTIME.md#宿主时间片)暂停整个任务组，恢复时沿用原来的调度顺序。
+- `spawn f(args);` 的目标必须是返回 void 的具名函数。实参从左到右求值一次，按值拷贝到子任务的独立帧。泛型目标需要显式类型实参。启动语句不产生句柄。
+- 启动把子任务放到就绪队列末尾，父任务继续执行。`yield` 将当前任务排到队尾，选择队首运行。任务结束时也会选择队首。普通调用不会主动切换，等待宿主响应时会让其他协程继续运行。组内任务共享堆，采用单线程协作式调度。宿主可以用[时间片](RUNTIME.md#宿主时间片)暂停整个任务组，恢复时沿用原来的调度顺序。
 - 单次宿主调用构成一个任务组。即使入口函数先返回，仍须等所有子孙任务结束才交付结果。任何任务的 Trap 都会中止整组。丢弃未完成的宿主迭代器取消整组。
 - 通过寄存器 VM 的 `Vm::task` 可按序观察示例中的 0、1、2、11、12 和最终结果 42。CLI 只输出 42。Wasm 后端拒绝含 Spawn 指令的模块。见[工作区规则](RUNTIME.md#并发任务组)。
 
+### Task<T> 与 Channel<T>
+
+`let job = spawn f(args);` 启动一个返回 T 的具名脚本函数，也可以显式标注 `let job: Task<T> = spawn f(args);`。调用 `job.join()` 等待并取出返回值。函数可返回普通值、void 或 Result。子任务的 Trap 会中止整组。退出作用域会释放句柄，已启动的脚本任务仍须完成。
+
+```tyle
+fn worker(progress: Channel<i64>) -> i64 {
+    progress.send(40);
+    2
+}
+
+fn main() -> i64 {
+    let progress = Channel<i64>(0);
+    let job: Task<i64> = spawn worker(progress);
+    let message = progress.recv();
+    message.unwrap_or(0) + job.join()
+}
+```
+
+- `Channel<T>(capacity)` 接受非负 i64。容量为零时发送和接收双方同时就绪才能交接。正容量使用有界 FIFO，满时发送方等待，空时接收方等待。传参和赋值共享同一通道。通道不能跨 Isolate 传递。
+- `send(value)` 接受 T，返回 void。`recv()` 返回 Option<T>。`close()` 关闭发送端，接收方读完缓冲后得到 None。重复关闭、关闭后发送或关闭时仍有等待中的发送都会触发 ChannelClosed。
+- `join()`、`send()` 和 `recv()` 只挂起当前任务。没有可运行任务或可唤醒任务的宿主请求时，仍有本地等待会触发 Deadlock。脚本可用 `select` 的 `else` 做非阻塞探测。
+- 当前限寄存器 VM。运行 `cargo run -q -p tyle-cli -- run examples/channels.tyl` 查看[混合等待示例](../examples/channels.tyl)，输出 42。
+
+### scope 与取消
+
+`spawn` 是启动任务的唯一关键字。原来的 `task` 可以作为变量名。`scope` 仅在后接块时表示结构化并发。
+
+```tyle
+fn worker(value: i64) -> i64 {
+    yield;
+    value
+}
+
+fn main() -> i64 {
+    scope {
+        let task = spawn worker(42);
+        let backup = spawn worker(0);
+        backup.cancel();
+        let fallback = backup.try_join().unwrap_or(0);
+        task.join() + fallback
+    }
+}
+```
+
+- `scope` 可作为语句或表达式。尾表达式先求值，离开块前再等待其中启动的脚本任务及后代。没有尾表达式时结果为 void。嵌套作用域不等待外层已有的任务。跨出作用域的 `return`、`?`、`break` 和 `continue` 同样经过清理和等待。句柄不能逃逸。
+- `h.cancel()` 返回 void。它取消未完成的任务及其仍在运行的后代，移除挂起的等待并执行已登记的 defer。重复取消未消费的句柄无害。任务已完成时保留原结果。
+- `h.try_join()` 返回 `Result<T, TaskError>`，取消对应 `.Err(TaskError::Cancelled)`。普通 `join()` 会将取消传播给调用任务，传播到入口时宿主收到 T022。两种等待都消费句柄，重复使用触发 InvalidHandle。Trap 始终中止整个任务组。若 T 本身为 Result，外层 Result 只表示任务是否取消。
+- `select` 可写 `r = h.try_join() => ...` 显式处理取消。落选的已绑定任务仍然存活，可以调用 `cancel()`。参见[可运行示例](../examples/scope.tyl)。
+
 ## select 多路等待
 
-`select { ... }` 同时等待多个宿主操作，只执行一个分支。这里的 `select` 是上下文关键字，已有的 `fn select(...)` 和普通调用仍然可用。操作必须是直接的 `#[suspend]` 导入调用或局部任务句柄。宿主负责提供计时器、网络和取消等能力。
+`select { ... }` 同时等待多个操作，只执行一个分支。这里的 `select` 是上下文关键字，已有的 `fn select(...)` 和普通调用仍然可用。候选可以混用直接的 `#[suspend]` 导入调用、局部任务句柄（`x = job` 或 `x = job.join()`）、`x = ch.recv()` 和 `_ = ch.send(value)`。未选中的通道操作不会收发消息。同一轮中的发送和接收不能相互配对。宿主负责提供计时器、网络和取消等能力。
 
 ```tyle
 #[suspend] import fn read() -> str;
 #[suspend] import fn tick() -> i64;
 
 fn main() -> str {
-    let message = task read();
+    let message = spawn read();
     loop {
         select {
             text = message => break text,
@@ -496,8 +545,8 @@ fn main() -> str {
 - 每个分支用 `名称 = 操作 => 结果`，用 `_` 忽略结果。名称只在该分支可见，绑定不可变。候选操作的结果类型可以不同，各分支最终产生的值必须同型。分支支持表达式、块、`break` 和 `continue`。块内可以提前返回。
 - 作为语句使用时，正常结束的分支应返回 void。作为表达式使用时可以写 `let n = select { x = tick() => x, else => 0 };`。至少要有一个操作，`else` 只能出现一次且放在最后。
 - 先按源码顺序求各调用的实参，每个实参只求值一次，再按源码顺序登记临时请求。参数里的普通调用仍可能挂起。多个操作同时就绪时，同一 VM 的同一处 `select` 从上次胜者的下一项开始轮询。若全部未就绪，有 `else` 就立即执行它，否则挂起当前协程。其他协程可继续运行。
-- `let h = task read();` 登记一次宿主请求。Rust Future 由宿主驱动，在参与等待时轮询。未选中的句柄可继续等待，选中后即消费，再次等待会触发 InvalidHandle。同一轮不能重复使用一个句柄。句柄只能用于当前作用域内的等待，不能复制、捕获、传参或返回。退出作用域时释放请求。
-- 未选中的临时 Future 会被丢弃，手动请求 ID 会失效。宿主已产生的副作用无法撤销。若需要保留请求，先用 `let h = task ...;` 绑定。普通 `task worker();` 的协作任务语义不变。
+- `let h = spawn read();` 登记一次宿主请求。Rust Future 由宿主驱动，在参与等待时轮询。未选中的句柄可继续等待，选中后即消费，再次等待会触发 InvalidHandle。同一轮不能重复使用一个句柄。句柄只能用于当前作用域内的等待，不能复制、捕获、传参或返回。在显式 scope 内退出绑定所在块时等待未取消的宿主请求，其他情况下退出绑定所在块时释放请求。
+- 未选中的临时 Future 会被丢弃，手动请求 ID 会失效。宿主已产生的副作用无法撤销。若需要保留请求，先用 `let h = spawn ...;` 绑定。普通 `spawn worker();` 的协作任务语义不变。
 - `#[pure]` 和 `#[no_suspend]` 中禁止多路等待和启动请求，即使带有 `else`。需要寄存器 VM，详见[宿主请求的调度规则](RUNTIME.md#多路等待)。
 
 ## Result、try 与错误传播
@@ -721,10 +770,13 @@ LoopStmt     = LoopExpr, [ ";" ] | [ Label, ":" ], ( "while", Expression |
                "for", ( Identifier | "(", Identifier, ",", Identifier, ")" ), "in", Expression ), Block ;
 LoopJump     = "break", [ Label ], [ Expression ], ";" | "continue", [ Label ], ";" ;
 DeferStmt    = "defer", ( FnName | Receiver, ".", Identifier ), Arguments, ";" ;
-TaskStmt     = "task", FnName, Arguments, ";" ;
-TaskBinding  = "let", Identifier, "=", "task", FnName, Arguments, ";" ;
+ScopeExpr    = "scope", Block ;
+TaskStmt     = "spawn", FnName, Arguments, ";" ;
+TaskBinding  = "let", Identifier, [ ":", "Task", "<", Type, ">" ], "=", "spawn", FnName, Arguments, ";" ;
 SelectExpr   = "select", "{", SelectArm, { ",", SelectArm }, [ ",", "else", "=>", SelectBody ], [ "," ], "}" ;
-SelectArm    = ( Identifier | "_" ), "=", ( FnName, Arguments | Identifier ), "=>", SelectBody ;
+SelectArm    = ( Identifier | "_" ), "=", SelectInput, "=>", SelectBody ;
+SelectInput  = FnName, Arguments | Identifier, [ ".", ( "join" | "try_join" ), "(", ")" ] |
+               Receiver, ".", ( "recv", "(", ")" | "send", "(", Expression, ")" ) ;
 SelectBody   = Expression | BlockValue | "break", [ Label ], [ Expression ] | "continue", [ Label ] ;
 YieldBinding = "let", [ "mut" ], Identifier, ":", Type, "=", YieldStmt ;
 YieldStmt    = "yield", [ Expression ], ";" ;
@@ -763,7 +815,7 @@ Postfix      = Arguments | "?" | ".", Identifier, [ Arguments ] | ".", TupleInde
 | E237 | 状态结构体或初始化签名不合法 |
 | E255 / T019 | defer 目标不合法或任务组登记数超限 |
 | E259 | select 分支、候选操作或任务句柄用法不合法 |
-| E236 | task 所在函数、调用形式或目标返回类型不符合要求 |
+| E236 | spawn 所在函数、调用形式或目标返回类型不符合要求 |
 | E234 | 禁止挂起的上下文调用了可能挂起的操作或启动任务 |
 | E235 | 接口组合、方法、约束或实现断言不成立 |
 | E232 | 检测到隐式丢弃，应写 `let _ = ...;` |
@@ -856,7 +908,7 @@ fn main() -> i64 {
 
 `argument = [identifier ":"] expression`。调用列表允许结尾逗号。位置实参必须在所有命名实参之前，每个形参最多提供一次，必填参数不能缺失。名字只在当前调用签名里解析。先按书写顺序求值，再按声明顺序传递寄存器。拒绝 `size(width = 7, ...)`，等号保留给赋值。现有位置调用无需修改。
 
-具名函数、导入、泛型函数、方法、task 和尾随块前的普通参数都适用。接口调用采用静态接口声明中的名字。参数改名会影响使用该名字的调用方。尾随块占据最后一个回调位置。闭包类型和内建操作没有公开参数名，按位置调用。见[正反例](../crates/compiler/tests/named_arguments.rs)。
+具名函数、导入、泛型函数、方法、spawn 和尾随块前的普通参数都适用。接口调用采用静态接口声明中的名字。参数改名会影响使用该名字的调用方。尾随块占据最后一个回调位置。闭包类型和内建操作没有公开参数名，按位置调用。见[正反例](../crates/compiler/tests/named_arguments.rs)。
 
 ## 默认值与派生比较
 

@@ -16,8 +16,8 @@ fn bump(total: &mut i64) {
 #[sendable]
 pub fn prepare(n: i64) -> Update {
     let total = Ref(n);
-    task bump(total);
-    task bump(total);
+    spawn bump(total);
+    spawn bump(total);
     yield;
     yield;
     Update {

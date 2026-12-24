@@ -1,0 +1,14 @@
+fn worker(value: i64) -> i64 {
+    yield;
+    value
+}
+
+fn main() -> i64 {
+    scope {
+        let task = spawn worker(42);
+        let backup = spawn worker(0);
+        backup.cancel();
+        let fallback = backup.try_join().unwrap_or(0);
+        task.join() + fallback
+    }
+}
