@@ -1,0 +1,23 @@
+// Ordinary Immediate control flow. The extension handles fixed row structure.
+#[component]
+fn list(rows: i64, revision: i64) {
+    column(2) {
+        for item in 0..rows {
+            row(4, 24) {
+                let value = if item == 0 { counter(item, revision) } else { 0 };
+                text("Item ${item}: ${value}").show();
+                if button("Open").show().clicked() {
+                    open(item);
+                }
+            }
+        }
+    }
+}
+
+pub fn counter(item: i64, revision: i64) -> i64 {
+    if item == 0 { revision } else { 0 }
+}
+
+pub fn open(item: i64) {
+    selected(item + 1);
+}

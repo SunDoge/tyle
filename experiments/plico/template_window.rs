@@ -115,7 +115,10 @@ enum Presentation {
     Visible,
 }
 
+use template::component::immediate::Immediate;
 enum Mode {
+    Immediate(Box<Immediate>, bool),
+    RustMemo,
     Template(Box<template::Template>, Presentation),
     Live(template::Signals, bool),
     Rust,
@@ -162,6 +165,19 @@ impl TreeView for Probe {
                     },
                     None,
                 );
+            }
+            Mode::Immediate(plan, memo) => {
+                plan.show(ui, self.rows as usize, revision, *memo);
+                ui.request_animation_frame();
+            }
+            Mode::RustMemo => {
+                if revision == 0 {
+                    self.retained.values.fill(0);
+                    self.retained.versions.fill(0);
+                }
+                self.retained.values[0] = revision;
+                self.retained.versions[0] = revision;
+                self.retained.show(ui, revision, &Presentation::Memo, None);
             }
             Mode::Rust => {
                 column().gap(2.0).key(0i64).show(ui, |ui| {
@@ -235,6 +251,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         "live" | "live-memo" => Mode::Live(template::Signals::compile(rows)?, name == "live-memo"),
         "rust" => Mode::Rust,
+        "rust-memo" => Mode::RustMemo,
+        "immediate" | "immediate-memo" | "dense" | "dense-memo" => {
+            if name.ends_with("-memo") && !cfg!(feature = "interactive-memo") {
+                return Err("interactive memo needs prepare-memo.sh and PLICO_MEMO=1".into());
+            }
+            let mut source = include_str!("immediate.tyl").to_string();
+            if name.starts_with("dense") {
+                source =
+                    source.replace("item == 0 { counter", &format!("item < {rows} {{ counter"));
+            }
+            Mode::Immediate(
+                Box::new(Immediate::compile(&source, rows as usize)?),
+                name.ends_with("-memo"),
+            )
+        }
         _ => panic!("unknown mode"),
     };
     eprintln!("prepare_us={}", prep.elapsed().as_micros());

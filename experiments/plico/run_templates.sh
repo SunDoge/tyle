@@ -27,7 +27,10 @@ measure_group() {
     done
 }
 
-if [[ ${3:-} == --component ]]; then
+if [[ ${3:-} == --immediate ]]; then
+    measure_group rust live template-full immediate dense
+    measure_group rust-memo live-memo template immediate-memo dense-memo
+elif [[ ${3:-} == --component ]]; then
     "$probe" compare-load 1000 > "$out/load.csv"
     for suffix in "-full" "" "-windowed"; do
         measure_group "template$suffix" "auto$suffix"

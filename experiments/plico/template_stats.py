@@ -30,7 +30,7 @@ def measure(path):
             if event["kind"] == "display":
                 display[frame] = event["displayed_ns"]
     stable = range(61, 401)
-    nodes = 3018 if mode in ("auto", "template", "live-memo") else 3002
+    nodes = 3018 if mode in ("auto", "template") or mode.endswith("-memo") else 3002
     if mode in ("template-windowed", "auto-windowed"):
         nodes = 123
     for i in [1, *stable]:
@@ -76,7 +76,13 @@ def measure(path):
 
 if __name__ == "__main__":
     rows = [measure(p) for p in sorted(Path(sys.argv[1]).glob("*-[012].csv"))]
-    if "--component" in sys.argv:
+    if "--immediate" in sys.argv:
+        modes = ("rust", "live", "template-full", "immediate", "dense",
+                 "rust-memo", "live-memo", "template", "immediate-memo", "dense-memo")
+        assert {(r["mode"], r["run"]) for r in rows} == {
+            (mode, str(i)) for mode in modes for i in range(3)
+        }
+    elif "--component" in sys.argv:
         assert {(r["mode"], r["run"]) for r in rows} == {
             (mode + suffix, str(i))
             for mode in ("auto", "template")
