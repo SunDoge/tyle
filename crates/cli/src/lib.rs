@@ -24,7 +24,7 @@ mod tests {
         check_entries(
             json!({"projectPrelude":{
                 "entry":"BUILD.tyl", "additionalEntries":["WORKSPACE.tyl"],
-                "modules":{"sdk/core":"pub struct Context { pub name: str }",
+                "hostTypes":"sdk/core", "modules":{"sdk/core":"pub struct Context { pub name: str }",
                     "sdk/rules":r#"import "sdk/core"; pub fn name(ctx: core::Context) -> str { ctx.name }"#}
             }}),
             r#"import "sdk/core"; import "sdk/rules"; pub fn build(ctx: core::Context) -> str { rules::name(ctx) }"#,

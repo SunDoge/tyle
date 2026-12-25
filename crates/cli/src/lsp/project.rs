@@ -12,6 +12,7 @@ pub(super) struct HostPrelude {
     entry: String,
     additional_entries: Vec<String>,
     prelude: Option<String>,
+    host_types: Option<String>,
     modules: BTreeMap<String, String>,
 }
 
@@ -62,7 +63,17 @@ impl HostPrelude {
         {
             return Err("invalid or oversized SDK modules".into());
         }
+        let host_types = value
+            .get("hostTypes")
+            .map(|name| {
+                name.as_str()
+                    .filter(|name| prelude.is_none() && modules.contains_key(*name))
+                    .map(str::to_owned)
+                    .ok_or("hostTypes must reference a registered module")
+            })
+            .transpose()?;
         Ok(Some(Self {
+            host_types,
             entry: entry.into(),
             additional_entries,
             prelude,
@@ -129,6 +140,13 @@ struct Overlay<'a> {
 }
 
 impl Loader for Overlay<'_> {
+    fn host_types(&self, id: &str) -> bool {
+        self.host
+            .as_ref()
+            .and_then(|(host, _)| host.host_types.as_deref())
+            .is_some_and(|name| id.strip_prefix(SDK) == Some(name))
+    }
+
     fn resolve(&mut self, from: &str, specifier: &str) -> Result<String, String> {
         if self
             .host
