@@ -218,8 +218,15 @@ impl Native {
             (Array(t), _) if matches!(container(types,*t),Some(Kind::Array(e)) if args.iter().all(|a|a==e)) => {
                 Some(*t)
             }
-            (Map(t), []) if matches!(container(types,*t),Some(Kind::Map(k,_)) if k.is_integer() || matches!(k,Bool|Str|Atom|Bytes)) => {
-                Some(*t)
+            (Map(t), _) => {
+                let Kind::Map(k, v) = container(types, *t)? else {
+                    return None;
+                };
+                let (pairs, tail) = args.as_chunks::<2>();
+                ((k.is_integer() || matches!(k, Bool | Str | Atom | Bytes))
+                    && tail.is_empty()
+                    && pairs.iter().all(|pair| *pair == [*k, *v]))
+                .then_some(*t)
             }
             (Push | CollectPush, [t, e]) if matches!(container(types,*t),Some(Kind::Array(a)) if e==a) => {
                 Some(*t)

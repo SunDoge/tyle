@@ -104,7 +104,7 @@ impl<'a> Builder<'a> {
                     Some(Kind::Channel(_)) => Native::Channel(ty),
                     Some(Kind::Array(_)) => Native::Array(ty),
                     Some(Kind::Ref(_) | Kind::MutRef(_)) => Native::RefNew(ty),
-                    Some(Kind::Map(..)) => Native::Map(ty),
+                    Some(Kind::Map(..)) if regs.is_empty() => Native::Map(ty),
                     _ => return Err(mismatch(s)),
                 }
             }

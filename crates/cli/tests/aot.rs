@@ -148,7 +148,8 @@ fn containers_copy_on_update_and_tasks_retain_suspended_roots() {
     fn main()->i64{
         let values=Vec<i64>(3,-2,5,1);
         let sorted=values.sort().slice(1,3);
-        let a=Map<str,i64>().put("zero",0).put("answer",7);
+        let key="answer";
+        let a=Map<str,i64>{"zero":0,key:1,"answer":7,};
         let b=a.put("answer",31);
         spawn churn();
         yield;

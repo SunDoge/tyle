@@ -208,12 +208,23 @@ VM 可以共享尚未修改的存储。当前下标写入会复制路径上的�
 
 ```tyl
 fn main() -> i64 {
-    let scores = Map<str, i64>().put("Ada", 40);
+    let scores = Map<str, i64>{"Ada": 40, "Lin": 2,};
     let names = scores.keys();
     let values = Vec<i64>().push(scores[names[0]]).push(2);
     values.iter().sum()
 }
 ```
+
+Map 字面量用 `Map<K, V>{key: value, ...}`，允许空表和尾随逗号。已知目标类型时可以简写成 `.{...}`。例如下面的 `key` 会读取变量，字符串键需要引号。
+
+```tyl
+fn scores(key: str) -> Map<str, i64> {
+    let extra: Map<str, i64> = .{"bonus": 2};
+    .{key: 40, "total": 40 + extra["bonus"]}
+}
+```
+
+每项先求键再求值，按书写顺序各执行一次。重复的整数、布尔、字符串或字节串字面量键会报 E271。计算出的键发生冲突时，后值覆盖前值，保留首次插入的位置。空表也可以写成 `Map<K, V>()`。
 
 `xs.len()` 返回元素数。`xs.push(value)` 和 `m.put(key, value)` 返回新容器，原值保持不变。`m.keys()` 按首次插入顺序返回键。覆盖同一键不会改变顺序。`Vec`、`Array`、`bytes` 和 `Map` 的 `get` 都返回 Option，负下标、越界及缺键得到 None。`m.entry(key)` 与 `m.get(key)` 等价。`m[key]` 缺键会触发 Bounds。
 

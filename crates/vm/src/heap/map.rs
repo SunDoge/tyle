@@ -33,6 +33,47 @@ impl<'a> Index<'a> {
 }
 
 impl Heap<'_> {
+    // Verified alternating inputs. Preserve first insertion order and replace
+    // the value at an existing key, just like a sequence of put operations.
+    pub(crate) fn map_literal(
+        &mut self,
+        ty: Type,
+        args: &[Value],
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        if args.len() > MAX_REGS || !args.len().is_multiple_of(2) {
+            return Err(Trap::SignatureMismatch);
+        }
+        let mut entries = arrayvec::ArrayVec::<Value, MAX_REGS>::new();
+        let mut slots = [0u16; MAX_REGS];
+        let size = args.len();
+        for &[key, value] in args.as_chunks::<2>().0 {
+            let mut pos = self.bucket(key, size)?;
+            let cost = if matches!(key.ty(), Type::Str | Type::Bytes) {
+                1 + self.as_bytes(key)?.len()
+            } else {
+                1
+            };
+            loop {
+                let index = usize::from(slots[pos]);
+                if index == 0 {
+                    charge(fuel, 1)?;
+                    slots[pos] = (entries.len() + 1) as u16;
+                    entries.push(key);
+                    entries.push(value);
+                    break;
+                }
+                charge(fuel, cost)?;
+                if self.equal(entries[index - 1], key)? {
+                    entries[index] = value;
+                    break;
+                }
+                pos = (pos + 1) % size;
+            }
+        }
+        self.insert_values(ty, &entries)
+    }
+
     /// Construct a map from alternating keys and values in iteration order.
     /// Sort a temporary key index, never the caller's entries.
     pub fn map(&mut self, types: &Registry, ty: Type, entries: &[Value]) -> Result<Value, Trap> {

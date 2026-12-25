@@ -128,6 +128,21 @@ pub struct Expr<'a> {
 }
 
 impl<'a> Expr<'a> {
+    // In .{key: value}, a bare identifier is a field label for structs
+    // and a lexical lookup for maps. Resolve that ambiguity during lowering.
+    pub(super) fn map_key(label: Option<Token<'a>>, value: &Self) -> Result<Self> {
+        let key = label.ok_or_else(|| syntax(value.span))?;
+        if key.span == value.span {
+            return Err(diag("E100", "expected key: value in map literal", key.span));
+        }
+        Ok(Self {
+            inferred: Default::default(),
+            span: key.span,
+            kind: Expression::Name(key.text),
+            height: 1,
+        })
+    }
+
     pub(super) fn receiver_path(&self) -> Option<(&'a str, ReceiverPath<'a>)> {
         let mut expr = self;
         let mut path = Vec::new();
@@ -209,6 +224,7 @@ pub enum Expression<'a> {
     Construct(Option<Type>, Token<'a>, Shape, Fields<'a>, bool),
     Update(Type, Token<'a>, Fields<'a>, Box<Expr<'a>>),
     Record(Fields<'a>, Option<Box<Expr<'a>>>),
+    MapLiteral(Option<Type>, Vec<(Expr<'a>, Expr<'a>)>),
     Match(Box<Expr<'a>>, Vec<Arm<'a>>),
     Call(&'a str, Vec<Expr<'a>>),
     Neg(Box<Expr<'a>>),
@@ -573,6 +589,10 @@ enum DefaultIdentity<'a> {
     Unit(Option<Type>, &'a str),
     Empty,
     Record(Vec<(&'a str, DefaultIdentity<'a>)>),
+    Map(
+        Option<Type>,
+        Vec<(DefaultIdentity<'a>, DefaultIdentity<'a>)>,
+    ),
 }
 fn default_identity<'a>(e: &Expr<'a>, ty: Option<Type>) -> Result<DefaultIdentity<'a>> {
     use DefaultIdentity as Key;
@@ -585,6 +605,13 @@ fn default_identity<'a>(e: &Expr<'a>, ty: Option<Type>) -> Result<DefaultIdentit
         Expression::Data(t, data) => Key::Data(*t, data.clone()),
         Expression::Construct(owner, v, Shape::Unit, _, false) => Key::Unit(owner.or(ty), v.text),
         Expression::Array(items, None) if items.is_empty() => Key::Empty,
+        Expression::MapLiteral(owner, entries) => Key::Map(
+            owner.or(ty),
+            entries
+                .iter()
+                .map(|(k, v)| Ok((default_identity(k, None)?, default_identity(v, None)?)))
+                .collect::<Result<_>>()?,
+        ),
         Expression::Record(fields, None) => {
             let mut parts = Vec::with_capacity(fields.len());
             for (name, value) in fields {
@@ -1124,6 +1151,10 @@ impl<'a> Parser<'a> {
                     Ok(())
                 }
                 Array(items, None) if items.is_empty() => Ok(()),
+                MapLiteral(_, entries) => entries.iter().try_for_each(|(k, v)| {
+                    validate(k)?;
+                    validate(v)
+                }),
                 Record(fields, None) => fields.iter().try_for_each(|(_, value)| validate(value)),
                 _ => Err(diag(
                     "E263",
@@ -1194,6 +1225,31 @@ impl<'a> Parser<'a> {
             fields,
         })
     }
+    fn map_entries(
+        &mut self,
+        ty: Option<Type>,
+        prefix: Fields<'a>,
+        depth: usize,
+        height: &mut usize,
+    ) -> Result<Expression<'a>> {
+        let mut entries = Vec::new();
+        for (label, value) in prefix {
+            entries.push((Expr::map_key(label, &value)?, value));
+        }
+        while !self.eat("}") {
+            let key = self.expr(0, depth + 1)?;
+            self.expect(":")?;
+            let value = self.expr(0, depth + 1)?;
+            *height = (*height).max(1 + key.height.max(value.height));
+            entries.push((key, value));
+            if self.eat("}") {
+                break;
+            }
+            self.expect(",")?;
+        }
+        Ok(Expression::MapLiteral(ty, entries))
+    }
+
     fn construct(
         &mut self,
         ty: Option<Type>,
@@ -1237,6 +1293,18 @@ impl<'a> Parser<'a> {
                     self.eat(",");
                     self.expect("}")?;
                     break;
+                }
+                if v.text == "." {
+                    let first = self.peek().text;
+                    let simple = first.as_bytes().first().is_some_and(|&c| ident(c))
+                        && !keyword(first)
+                        && self
+                            .tokens
+                            .get(self.pos + 1)
+                            .is_some_and(|t| matches!(t.text, ":" | "," | "}"));
+                    if !simple {
+                        return self.map_entries(None, fields, depth, height);
+                    }
                 }
                 let n = if shape == Shape::Named {
                     Some(self.name()?)
@@ -2014,6 +2082,15 @@ impl<'a> Parser<'a> {
                 Call(s, args)
             }
         } else if blocks && self.peek().text == "{" {
+            if let Some(ty) = self.types.lookup(s)
+                && matches!(
+                    self.types.descriptor(ty).map(|d| &d.kind),
+                    Some(Kind::Map(..))
+                )
+            {
+                self.take()?;
+                return self.map_entries(Some(ty), vec![], depth, height);
+            }
             let ty = self
                 .types
                 .lookup(s)

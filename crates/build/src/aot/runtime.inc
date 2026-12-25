@@ -320,6 +320,24 @@ TY_API size_t ty_find(TyObject *o, TyValue key) {
             return j;
     return SIZE_MAX;
 }
+TY_API TyValue ty_map_literal(TyIsolate *s, size_t n, const TyValue *values) {
+    TyObject *o = ty_alloc(s, &s->heap, TY_MAP, n);
+    o->size = 0; // Count only initialized fields, not reserved capacity.
+    for (size_t i = 0; i < n; i += 2) {
+        size_t at = ty_find(o, values[i]);
+        if (at != SIZE_MAX) {
+            o->fields.data[at + 1] = values[i + 1];
+            continue;
+        }
+        at = o->size;
+        ty_append(s, o, values[i]);
+        ty_append(s, o, values[i + 1]);
+        o->size += 2;
+        if (at < 2 * TY_INDEX_KEYS)
+            ty_check(s, TyMap_insert(&o->index, values[i], at).ref != NULL);
+    }
+    return (TyValue){0, o};
+}
 TY_API TyValue ty_update(TyIsolate *s, TyValue old, TyValue key, TyValue value) {
     TyObject *a = old.obj;
     bool map = a->kind == TY_MAP;

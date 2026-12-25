@@ -709,7 +709,7 @@ fn native(
         ),
         Concat => format!("ty_concat(s,{},{})", x(), y()),
         Array(_) => format!("ty_record(s,TY_VEC,0,{})", args(a)),
-        Map(_) => "ty_record(s,TY_MAP,0,0,NULL)".into(),
+        Map(_) => format!("ty_map_literal(s,{})", args(a)),
         Push | CollectPush => format!("ty_update(s,{},ty_num(0),{})", x(), y()),
         Put => format!("ty_update(s,{},{},{})", x(), y(), val(2)),
         Get | KeyAt | ValueAt => {

@@ -974,6 +974,7 @@ impl<'a> Runtime<'a> {
             {
                 return Err(Trap::PermissionDenied);
             }
+            Map(_) if !args.is_empty() => h.map_literal(out, args, fuel)?,
             RefNew(_) | Array(_) | Map(_) => h.insert_values(out, args)?,
             RefProject(_, field) => h.project(types, out, args, *field, fuel)?,
             RefLoadField(k) | RefStoreField(k) => {

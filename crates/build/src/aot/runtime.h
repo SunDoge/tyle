@@ -142,6 +142,7 @@ TY_API TyValue ty_utf8(TyIsolate *s, TyValue data);
 TY_API TyValue ty_scalar(TyIsolate *s, TyObject *o, uint64_t at, bool reverse);
 TY_API void ty_index(TyIsolate *s, TyObject *o);
 TY_API size_t ty_find(TyObject *o, TyValue key);
+TY_API TyValue ty_map_literal(TyIsolate *s, size_t n, const TyValue *values);
 TY_API TyValue ty_update(TyIsolate *s, TyValue old, TyValue key, TyValue value);
 TY_API TyValue ty_get(TyIsolate *s, TyValue a, TyValue k, int part);
 TY_API TyValue ty_project(TyIsolate *s, TyValue a, unsigned part);

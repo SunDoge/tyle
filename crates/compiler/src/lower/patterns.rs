@@ -209,6 +209,40 @@ impl<'a> Builder<'a> {
         self.emit(Op::Pack(r, tag, regs.into()), s);
         Ok(r)
     }
+    pub(super) fn map_literal<'e>(
+        &mut self,
+        ty: Type,
+        entries: impl Iterator<Item = (&'e Expr<'a>, &'e Expr<'a>)>,
+        s: Span,
+    ) -> Result<Reg>
+    where
+        'a: 'e,
+    {
+        let Some(Kind::Map(k, v)) = self.types.descriptor(ty).map(|d| &d.kind) else {
+            return Err(mismatch(s));
+        };
+        let mut numbers = std::collections::BTreeSet::new();
+        let mut data = std::collections::BTreeSet::new();
+        let mut regs = Vec::new();
+        for (key, value) in entries {
+            let r = self.check(key, *k)?;
+            let duplicate = match &key.kind {
+                Expression::Number(n) => {
+                    !numbers.insert(n.value(Some(*k), key.span)?.number_bits())
+                }
+                Expression::Literal(Value::Bool(b)) => !numbers.insert(Some(u64::from(*b))),
+                Expression::Data(_, bytes) => !data.insert(bytes.as_ref()),
+                _ => false,
+            };
+            if duplicate {
+                return Err(diag("E271", "duplicate map key", key.span));
+            }
+            regs.push(r);
+            regs.push(self.check(value, *v)?);
+        }
+        self.native(Native::Map(ty), regs, s)
+    }
+
     pub(super) fn array_literal(
         &mut self,
         items: &[Expr<'a>],

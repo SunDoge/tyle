@@ -711,15 +711,33 @@ impl<'a> Builder<'a> {
             Tuple(items) => return self.tuple(items, expected, s),
             TryBlock(body, tail) => return self.try_block(body, tail, expected, s),
             Try(x) => return self.propagate(x, s),
+            MapLiteral(ty, entries) => {
+                let ty = ty
+                    .or_else(|| expected.map(|a| a.ty))
+                    .ok_or_else(|| diag("E258", "map literal requires a Map<K,V> context", s))?;
+                return self.map_literal(ty, entries.iter().map(|(k, v)| (k, v)), s);
+            }
             Record(fields, base) => {
                 let invalid = || {
                     diag(
                         "E258",
-                        "cannot infer .{...}: expected a named struct type; add a type annotation or use Name {...}",
+                        "cannot infer .{...}: expected a named struct or Map type; add a type annotation or use Name {...}",
                         s,
                     )
                 };
                 let ty = expected.ok_or_else(invalid)?.ty;
+                if base.is_none()
+                    && matches!(
+                        self.types.descriptor(ty).map(|d| &d.kind),
+                        Some(Kind::Map(..))
+                    )
+                {
+                    let keys = fields
+                        .iter()
+                        .map(|(n, v)| Expr::map_key(*n, v))
+                        .collect::<Result<Vec<_>>>()?;
+                    return self.map_literal(ty, keys.iter().zip(fields.iter().map(|(_, v)| v)), s);
+                }
                 let Some(Kind::Struct(desc)) = self.types.descriptor(ty).map(|d| &d.kind) else {
                     return Err(invalid());
                 };
