@@ -5,14 +5,15 @@ use tyle_compiler::{Diagnostic, Loader, Project, Sources};
 use tyle_vm::Span;
 use url::Url;
 
-const SDK: &str = "editor-sdk";
+const SDK: &str = "editor-sdk/";
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct HostPrelude {
     entry: String,
     additional_entries: Vec<String>,
-    specifier: String,
-    source: String,
+    prelude: Option<String>,
+    host_types: Option<String>,
+    modules: BTreeMap<String, String>,
 }
 
 impl HostPrelude {
@@ -36,19 +37,47 @@ impl HostPrelude {
         {
             return Err("invalid additional project entry filenames".into());
         }
-        let specifier = value["specifier"]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 256)
-            .ok_or("expected a projectPrelude specifier")?;
-        let source = value["source"]
-            .as_str()
-            .filter(|s| s.len() <= MAX_BYTES)
-            .ok_or("expected bounded projectPrelude source")?;
+        // Explicit modules and the legacy implicit prelude are mutually exclusive.
+        let (prelude, modules) = if let Some(modules) = value.get("modules") {
+            if value.get("specifier").is_some() || value.get("source").is_some() {
+                return Err("cannot combine modules with an implicit prelude".into());
+            }
+            let modules: BTreeMap<String, String> = serde_json::from_value(modules.clone())
+                .map_err(|_| "expected module specifiers mapped to source text")?;
+            (None, modules)
+        } else {
+            let name = value["specifier"]
+                .as_str()
+                .ok_or("expected a projectPrelude specifier")?;
+            let source = value["source"]
+                .as_str()
+                .ok_or("expected projectPrelude source")?;
+            (
+                Some(name.to_owned()),
+                BTreeMap::from([(name.to_owned(), source.to_owned())]),
+            )
+        };
+        if modules.len() > 256
+            || modules.keys().any(|s| s.is_empty() || s.len() > 256)
+            || modules.values().map(String::len).sum::<usize>() > MAX_BYTES
+        {
+            return Err("invalid or oversized SDK modules".into());
+        }
+        let host_types = value
+            .get("hostTypes")
+            .map(|name| {
+                name.as_str()
+                    .filter(|name| prelude.is_none() && modules.contains_key(*name))
+                    .map(str::to_owned)
+                    .ok_or("hostTypes must reference a registered module")
+            })
+            .transpose()?;
         Ok(Some(Self {
+            host_types,
             entry: entry.into(),
             additional_entries,
-            specifier: specifier.into(),
-            source: source.into(),
+            prelude,
+            modules,
         }))
     }
 }
@@ -111,24 +140,30 @@ struct Overlay<'a> {
 }
 
 impl Loader for Overlay<'_> {
+    fn host_types(&self, id: &str) -> bool {
+        self.host
+            .as_ref()
+            .and_then(|(host, _)| host.host_types.as_deref())
+            .is_some_and(|name| id.strip_prefix(SDK) == Some(name))
+    }
+
     fn resolve(&mut self, from: &str, specifier: &str) -> Result<String, String> {
         if self
             .host
             .as_ref()
-            .is_some_and(|(host, _)| host.specifier == specifier)
+            .is_some_and(|(host, _)| host.modules.contains_key(specifier))
         {
-            return Ok(SDK.into());
+            return Ok(format!("{SDK}{specifier}"));
         }
         self.packages.resolve(from, specifier)
     }
 
     fn load(&mut self, id: &str) -> Result<Sources, String> {
         if let Some((host, entry)) = &self.host {
-            if id == SDK {
-                return Ok(vec![(
-                    format!("<{}>", host.specifier),
-                    host.source.as_bytes().to_vec(),
-                )]);
+            if let Some(name) = id.strip_prefix(SDK)
+                && let Some(source) = host.modules.get(name)
+            {
+                return Ok(vec![(format!("<{name}>"), source.as_bytes().to_vec())]);
             }
             if id == self.packages.entry {
                 let bytes = match self.buffers.get(entry) {
@@ -188,8 +223,8 @@ pub(super) fn analyze(
         buffers,
         host: host.map(|host| (host, entry_path.to_owned())),
     };
-    let checked = if host.is_some() {
-        project.compile_with_prelude(&entry, &mut overlay, false, SDK)
+    let checked = if let Some(name) = host.and_then(|h| h.prelude.as_ref()) {
+        project.compile_with_prelude(&entry, &mut overlay, false, &format!("{SDK}{name}"))
     } else {
         project.compile(&entry, &mut overlay, false)
     };

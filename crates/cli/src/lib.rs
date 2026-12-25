@@ -9,16 +9,36 @@ mod tests {
 
     #[test]
     fn host_options_apply_to_independent_entry_buffers() {
+        check_entries(
+            json!({"projectPrelude":{
+                "entry":"BUILD.tyl", "additionalEntries":["WORKSPACE.tyl"],
+                "specifier":"sdk", "source":"pub struct Context { pub name: str }"
+            }}),
+            "pub fn build(ctx: Context) -> str { ctx.name }",
+            "pub fn workspace(ctx: Context) -> bool { ctx.name }",
+        );
+    }
+
+    #[test]
+    fn host_modules_require_imports_and_can_import_each_other() {
+        check_entries(
+            json!({"projectPrelude":{
+                "entry":"BUILD.tyl", "additionalEntries":["WORKSPACE.tyl"],
+                "hostTypes":"sdk/core", "modules":{"sdk/core":"pub struct Context { pub name: str }",
+                    "sdk/rules":r#"import "sdk/core"; pub fn name(ctx: core::Context) -> str { ctx.name }"#}
+            }}),
+            r#"import "sdk/core"; import "sdk/rules"; pub fn build(ctx: core::Context) -> str { rules::name(ctx) }"#,
+            "pub fn workspace(ctx: Context) -> str { ctx.name }",
+        );
+    }
+
+    fn check_entries(options: serde_json::Value, build: &str, workspace: &str) {
         let dir = std::env::current_dir().unwrap().canonicalize().unwrap();
         let uri = |name: &str| {
             url::Url::from_file_path(dir.join(name))
                 .unwrap()
                 .to_string()
         };
-        let options = json!({"projectPrelude":{
-            "entry":"BUILD.tyl", "additionalEntries":["WORKSPACE.tyl"],
-            "specifier":"sdk", "source":"pub struct Context { pub name: str }"
-        }});
         let open = |name: &str, text: &str| {
             json!({
                 "method":"textDocument/didOpen",
@@ -28,14 +48,8 @@ mod tests {
         let mut input = vec![];
         for msg in [
             json!({"id":1,"method":"initialize","params":{}}),
-            open(
-                "BUILD.tyl",
-                "pub fn build(ctx: Context) -> str { ctx.name }",
-            ),
-            open(
-                "WORKSPACE.tyl",
-                "pub fn workspace(ctx: Context) -> bool { ctx.name }",
-            ),
+            open("BUILD.tyl", build),
+            open("WORKSPACE.tyl", workspace),
             json!({"id":2,"method":"shutdown"}),
             json!({"method":"exit"}),
         ] {
