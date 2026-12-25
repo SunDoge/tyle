@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/SunDoge/tyle/compare/v0.4.0...v0.4.1) - 2026-12-25
+
+### Added
+
+- *(compiler)* preserve host ABI types in explicitly imported packages
+- *(lsp)* resolve explicit host SDK modules without injecting globals
+- *(bindings)* derive model snapshots, typed actions and widget adapters
+- *(vm)* support typed replies at bidirectional yields
+
+### Fixed
+
+- *(compiler)* keep entry functions out of dependency local scopes
+
+### Other
+
+- centralize reference guides and experiment reports under docs
+- *(compiler)* eliminate local references across calls with escape analysis
+
 ## [0.4.0](https://github.com/SunDoge/tyle/compare/v0.3.1...v0.4.0) - 2026-12-23
 
 ### Added

@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-compiler"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bumpalo",
  "fixedbitset",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-ir"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arrayvec",
  "snafu",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "tyle-vm"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arrayvec",
  "snafu",
