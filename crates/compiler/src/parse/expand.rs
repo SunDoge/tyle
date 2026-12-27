@@ -679,7 +679,8 @@ pub(super) fn expand_prepared<'a>(
             matches!(
                 t.text,
                 "void" | "loop" | "scope" | "spawn" | "Channel" | "Ref" | "&" | "ensure"
-            ) || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
+            ) || t.text.starts_with("dbg#")
+                || OUTPUT_FUNCTIONS.iter().any(|f| f.name == t.text)
         }) || g
             .windows(2)
             .any(|w| matches!((w[0].text, w[1].text), ("]", "|") | ("select", "{")))

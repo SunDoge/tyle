@@ -898,6 +898,9 @@ impl<'a> Builder<'a> {
                 let (a, c) = self.operands(l, h, expected.filter(|_| !comparison))?;
                 return self.binary_op(op, a, c, s);
             }
+            Call(name, args) if name.starts_with("dbg#") => {
+                return self.debug_call(&name[4..], args, expected, s);
+            }
             Call(name, args) if builtin(name).is_some_and(Type::is_numeric) => {
                 let [arg] = args.as_slice() else {
                     return Err(arity(s));
@@ -1175,6 +1178,10 @@ impl<'a> Builder<'a> {
                     let unit = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
                     self.task_scope(body, Some(Annotation::plain(unit)), s)?
                         .is_none()
+                }
+                VoidCall(e) if matches!(e.kind,Expression::Call(n,_) if n.starts_with("dbg#")) => {
+                    self.infer(e)?;
+                    false
                 }
                 VoidCall(e) => {
                     let r = self.infer(e)?;

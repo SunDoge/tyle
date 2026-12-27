@@ -34,6 +34,7 @@ pub struct TestArgument {
 
 #[derive(Default)]
 pub struct Project {
+    source_name: Option<String>,
     target: Target,
     files: Vec<File>,
     tests: Vec<(String, Span)>,
@@ -282,6 +283,10 @@ fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &
     Ok((specifier, alias))
 }
 impl Project {
+    /// Set the label embedded by dbg in single-file compilations.
+    pub fn set_source_name(&mut self, name: impl Into<String>) {
+        self.source_name = Some(name.into());
+    }
     /// Cached tokens already contain the resolved pointer-width aliases.
     pub fn set_target(&mut self, target: Target) {
         if self.target != target {
@@ -469,10 +474,16 @@ impl Project {
     ) -> Result<Checked<'a>> {
         self.reset();
         let source = crate::source_text(bytes)?;
-        let tokens = match &mut self.syntax_cache {
+        let mut tokens = match &mut self.syntax_cache {
             Some(cache) => cache.prefix.lex(source, arena, self.target)?,
             None => source_tokens(source, arena, self.target)?,
         };
+        debug::annotate(
+            &mut tokens,
+            source,
+            self.source_name.as_deref().unwrap_or("<script>"),
+            arena,
+        )?;
         let result = expand::expand(
             tokens,
             registry,
@@ -803,6 +814,7 @@ impl<'a> Graph<'a> {
         };
         let mut tokens = source_tokens(self.arena.alloc_str(source), self.arena, self.target)
             .map_err(relocate)?;
+        debug::annotate(&mut tokens, source, &file.path, self.arena).map_err(relocate)?;
         let count = tokens.len();
         if count > MAX_TOKENS - self.tokens {
             return Err(limit(at));

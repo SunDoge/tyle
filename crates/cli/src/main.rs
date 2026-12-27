@@ -183,6 +183,7 @@ fn main() -> ExitCode {
             .to_vec();
         bundle.compile(&mut opt.project, opt.run)
     } else {
+        opt.project.set_source_name(opt.path.to_string_lossy());
         opt.project.compile_file(&bytes, opt.run)
     };
     let module = match built {

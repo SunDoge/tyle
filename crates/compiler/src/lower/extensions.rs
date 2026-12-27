@@ -40,6 +40,44 @@ impl<'a> Builder<'a> {
         self.emit(Op::Native(r, n, inputs.into()), s);
         Ok(r)
     }
+    pub(super) fn debug_call(
+        &mut self,
+        label: &str,
+        args: &[Expr<'a>],
+        expected: Option<Annotation>,
+        s: Span,
+    ) -> Result<Reg> {
+        if self.pure {
+            return Err(pure::violation(s));
+        }
+        let value = match args {
+            [] => None,
+            [arg] => Some(self.contextual(arg, expected)?),
+            _ => Some(self.tuple(args, expected, s)?),
+        };
+        *self.work = self
+            .work
+            .checked_sub(label.len() / 8)
+            .ok_or_else(|| limit(s))?;
+        let prefix = self.native(
+            Native::Literal(Type::Str, label.as_bytes().into()),
+            vec![],
+            s,
+        )?;
+        let message = if let Some(r) = value {
+            let text = self.native(Native::Library(Library::Format(Format::Debug)), vec![r], s)?;
+            self.native(Native::Concat, vec![prefix, text], s)?
+        } else {
+            prefix
+        };
+        let unit = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
+        let result = self.native(
+            Native::Host("io::eprintln".into(), Box::new([Type::Str]), unit),
+            vec![message],
+            s,
+        )?;
+        Ok(value.unwrap_or(result))
+    }
     pub(super) fn builtin(&mut self, name: &str, args: &[Expr<'a>], s: Span) -> Result<Reg> {
         if let Some(output) = OUTPUT_FUNCTIONS.iter().find(|f| f.name == name) {
             let [arg] = args else { return Err(arity(s)) };

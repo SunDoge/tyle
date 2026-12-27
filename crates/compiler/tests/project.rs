@@ -755,3 +755,33 @@ fn sdk_locals_keep_lexical_scope_when_entry_defines_a_function() {
         assert!(!e.message.contains('$'));
     }
 }
+
+#[test]
+fn dbg_preserves_package_file_and_original_expression() {
+    use std::sync::{Arc, Mutex};
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/lib"; fn main()->i64{lib::answer()}"#,
+    );
+    files.add(
+        "local/lib",
+        "math",
+        "fn n()->i64{41}\npub fn answer()->i64{dbg(n() + 1)}",
+    );
+    let module = Project::default()
+        .compile("local", &mut files, true)
+        .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    vm.runtime
+        .grant_output(module.registry(), OutputStream::Stderr, log.clone());
+    assert_eq!(vm.call("main", &[], 5000), Ok(Value::I64(42)));
+    assert_eq!(
+        *log.lock().unwrap(),
+        b"[local/lib/math.tyl:2:22] n() + 1 = 42\n"
+    );
+}

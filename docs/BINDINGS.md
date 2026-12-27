@@ -79,6 +79,8 @@ experiments/plico/model/check.sh /path/to/plico
 
 ## 标准输出
 
+`dbg(expr)` 复用 stderr 授权。用 `Host::new().stderr(std::io::stderr())` 开启，单独授权 stdout 无法使用。直接编译的内存脚本显示 `<script>`，通过 `Project::set_source_name` 可以为单文件编译指定显示名。见[调试表达式](LANGUAGE.md#调试表达式)。
+
 `Host::stdout` 和 `Host::stderr` 分别接受实现 `std::io::Write + Send + 'static` 的对象，例如 `Host::new().stdout(std::io::stdout()).stderr(std::io::stderr())`。只需捕获一条流时，可以共享一块缓冲区。
 
 ```rust

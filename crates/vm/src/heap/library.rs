@@ -64,6 +64,24 @@ fn width(t: Type) -> usize {
         _ => 8,
     }
 }
+pub(super) fn scalar_text(fmt: Format, v: Value) -> Result<arrayvec::ArrayString<384>, Trap> {
+    let mut buf = arrayvec::ArrayString::<384>::new();
+    match (fmt, v) {
+        (Format::Hex(n), _) => {
+            let bits = v.number_bits().ok_or(Trap::SignatureMismatch)?
+                & (u64::MAX >> (64 - 8 * width(v.ty())));
+            write!(buf, "{bits:0w$x}", w = n as usize)
+        }
+        (Format::Fixed(n), Value::F64(x)) => write!(buf, "{x:.p$}", p = n as usize),
+        (Format::Fixed(n), Value::F32(x)) => write!(buf, "{x:.p$}", p = n as usize),
+        (_, Value::F64(x)) => write!(buf, "{x}"),
+        (_, Value::F32(x)) => write!(buf, "{x}"),
+        (_, Value::Bool(x)) => write!(buf, "{x}"),
+        _ => write!(buf, "{}", v.as_integer().ok_or(Trap::SignatureMismatch)?),
+    }
+    .map_err(|_| Trap::HeapLimit)?;
+    Ok(buf)
+}
 impl Heap<'_> {
     fn formatted(
         &mut self,
@@ -85,21 +103,10 @@ impl Heap<'_> {
             charge(fuel, types.name(t).len())?;
             return self.text(types.name(t));
         }
-        let mut buf = arrayvec::ArrayString::<384>::new();
-        match (fmt, v) {
-            (Format::Hex(n), _) => {
-                let bits = v.number_bits().ok_or(Trap::SignatureMismatch)?
-                    & (u64::MAX >> (64 - 8 * width(v.ty())));
-                write!(buf, "{bits:0w$x}", w = n as usize)
-            }
-            (Format::Fixed(n), Value::F64(x)) => write!(buf, "{x:.p$}", p = n as usize),
-            (Format::Fixed(n), Value::F32(x)) => write!(buf, "{x:.p$}", p = n as usize),
-            (_, Value::F64(x)) => write!(buf, "{x}"),
-            (_, Value::F32(x)) => write!(buf, "{x}"),
-            (_, Value::Bool(x)) => write!(buf, "{x}"),
-            _ => write!(buf, "{}", v.as_integer().ok_or(Trap::SignatureMismatch)?),
+        if matches!(fmt, Format::Debug) && matches!(v, Value::Ref(_)) {
+            return self.debug_composite(types, v, fuel);
         }
-        .map_err(|_| Trap::HeapLimit)?;
+        let buf = scalar_text(fmt, v)?;
         charge(fuel, buf.len())?;
         self.text(&buf)
     }

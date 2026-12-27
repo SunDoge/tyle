@@ -229,3 +229,25 @@ fn check_output(args: &[&str]) {
     assert_eq!(out.stdout, "你好，Tyle!\n".as_bytes());
     assert_eq!(out.stderr, b"status: ok\n");
 }
+
+#[test]
+fn dbg_keeps_source_location_and_stdout_separate() {
+    let path = std::env::temp_dir().join(format!("tyle-{}-dbg.tyl", std::process::id()));
+    std::fs::write(
+        &path,
+        "fn main()->i64 {\n    let _ = \"汉\"; dbg(40 + 2)\n}",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tyle"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n");
+    assert_eq!(
+        out.stderr,
+        format!("[{}:2:18] 40 + 2 = 42\n", path.display()).as_bytes()
+    );
+}

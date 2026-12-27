@@ -1846,6 +1846,9 @@ fn main()->i64 {{ defer release(1); let n=nested(); read()+n }}"
 #[test]
 fn output_to_c_streams_and_rust_host() {
     let b = Build::new("output");
+    let out = b.run("fn main()->i64{dbg(40 + 2)}", &[], None);
+    assert_eq!(out.stdout, b"42\n");
+    assert!(out.stderr.ends_with(b":1:16] 40 + 2 = 42\n"), "{out:?}");
     let out = b.run(include_str!("../../../examples/output.tyl"), &[], None);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, "你好，Tyle!\n".as_bytes());

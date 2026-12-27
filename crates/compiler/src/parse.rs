@@ -1,5 +1,6 @@
 mod attribute;
 mod cases;
+mod debug;
 mod interpolation;
 mod number;
 pub(crate) mod project;
@@ -303,7 +304,16 @@ pub(super) fn builtin(s: &str) -> Option<Type> {
 pub(super) fn intrinsic(s: &str) -> bool {
     matches!(
         s,
-        "implements" | "type_info" | "type_of" | "Type" | "Tuple" | "Array" | "Vec" | "Ref" | "Map"
+        "dbg"
+            | "implements"
+            | "type_info"
+            | "type_of"
+            | "Type"
+            | "Tuple"
+            | "Array"
+            | "Vec"
+            | "Ref"
+            | "Map"
     )
 }
 fn keyword(s: &str) -> bool {
@@ -571,13 +581,9 @@ pub fn module<'a>(
     target: Target,
     extensions: Option<&extension::Compiler>,
 ) -> Result<Checked<'a>> {
-    expand::expand(
-        source_tokens(src, arena, target)?,
-        types,
-        arena,
-        extensions,
-        Default::default(),
-    )
+    let mut tokens = source_tokens(src, arena, target)?;
+    debug::annotate(&mut tokens, src, "<script>", arena)?;
+    expand::expand(tokens, types, arena, extensions, Default::default())
 }
 // Omit spans, whitespace and named-field order from interface identity.
 // Keep nested decimals exact until the enclosing record layout is known.

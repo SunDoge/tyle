@@ -3,6 +3,7 @@
 use super::*;
 mod buffer;
 mod channel;
+mod debug;
 mod incremental;
 use incremental::Incremental;
 mod json;

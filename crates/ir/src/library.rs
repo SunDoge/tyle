@@ -158,7 +158,8 @@ impl Format {
         match self {
             Self::Hex(n) => n <= 64 && t.is_integer(),
             Self::Fixed(n) => n <= 32 && matches!(t, Type::F32 | Type::F64),
-            Self::Display | Self::Debug => {
+            Self::Debug => true,
+            Self::Display => {
                 t.is_numeric() || matches!(t, Type::Str | Type::Bool | Type::Type | Type::Atom)
             }
         }
