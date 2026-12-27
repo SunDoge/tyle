@@ -66,9 +66,7 @@ fn health_page() {
     let mount = page.interface_method::<(), ()>("Mount", "mount").unwrap();
     let mut cx = Context::from_waker(Waker::noop());
     assert!(matches!(
-        Box::pin(mount.call_async(&mut session, (), 5000))
-            .as_mut()
-            .poll(&mut cx),
+        std::pin::pin!(mount.call_async(&mut session, (), 5000)).poll(&mut cx),
         Poll::Ready(Ok(()))
     ));
     session.collect();
@@ -170,7 +168,7 @@ fn async_opaque_through_interface() {
     let mut session = workspace.session().unwrap();
     let mut cx = Context::from_waker(Waker::noop());
     let mut call =
-        Box::pin(session.call_async::<i64>("load", (Arc::new(Vault(Arc::new(()))),), 5000));
+        std::pin::pin!(session.call_async::<i64>("load", (Arc::new(Vault(Arc::new(()))),), 5000));
     assert!(matches!(call.as_mut().poll(&mut cx), Poll::Ready(Ok(42))));
     let invalid = source.replace("fn counts", "#[no_suspend] fn counts");
     assert!(
