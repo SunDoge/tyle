@@ -674,6 +674,15 @@ pub(super) fn expand_prepared<'a>(
     mut generics: lower::generic::Generics<'a>,
     mut cache: Option<&mut lower::Session>,
 ) -> Result<Checked<'a>> {
+    if all
+        .iter()
+        .flatten()
+        .any(|t| matches!(t.text, "schema::validate_all" | "ValidationIssue"))
+    {
+        let mut issue = lex("struct ValidationIssue { path:str, message:str }")?;
+        issue.pop();
+        all.push(issue);
+    }
     if all.iter().any(|g| {
         g.iter().any(|t| {
             matches!(

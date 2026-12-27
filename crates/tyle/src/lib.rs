@@ -23,9 +23,15 @@ macro_rules! exports {
         [$($($name)::+::binding($cost)),+]
     };
 }
+#[cfg(feature = "compiler")]
+mod config;
 mod convert;
 #[cfg(feature = "compiler")]
 mod host;
+#[cfg(feature = "compiler")]
+pub use config::*;
+#[cfg(feature = "compiler")]
+extern crate self as tyle;
 #[cfg(feature = "compiler")]
 mod instance;
 #[cfg(feature = "compiler")]

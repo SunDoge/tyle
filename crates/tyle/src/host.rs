@@ -156,8 +156,10 @@ impl Host {
     }
     /// The host reads one bounded UTF-8 module. Scripts gain no file access.
     pub fn load_file(self, path: impl AsRef<std::path::Path>) -> Result<Workspace, BindError> {
+        self.load(&Self::read_source(path.as_ref())?)
+    }
+    pub(crate) fn read_source(path: &std::path::Path) -> Result<String, BindError> {
         use std::io::Read;
-        let path = path.as_ref();
         let error = |source| BindError::File {
             path: path.to_owned(),
             source,
@@ -169,9 +171,8 @@ impl Host {
             .read_to_end(&mut bytes)
             .map_err(error)?;
         check_source_size(bytes.len())?;
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|e| error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
-        self.load(text)
+        String::from_utf8(bytes)
+            .map_err(|e| error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
     }
     pub fn stack_depth(mut self, depth: usize) -> Self {
         self.depth = depth;

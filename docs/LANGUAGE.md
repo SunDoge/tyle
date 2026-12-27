@@ -226,6 +226,19 @@ fn scores(key: str) -> Map<str, i64> {
 
 每项先求键再求值，按书写顺序各执行一次。重复的整数、布尔、字符串或字节串字面量键会报 E271。计算出的键发生冲突时，后值覆盖前值，保留首次插入的位置。空表也可以写成 `Map<K, V>()`。
 
+在 VM 中可以通过 `..` 组合配置。每个表达式按从左到右的顺序求值一次。Vec 展开同型 Vec，定长 Array 和重复初始化不接受展开。Map 可在任意位置展开同型表，冲突时后值覆盖前值，保留首次插入顺序。显式写两次同一个字面量键仍报 E271。结构体的 `..base` 仍放在最后，只补全缺少的字段。
+
+```tyl
+let common = ["src", "tests"];
+let inputs = [..common, "build.rs"];
+let base: Map<str, str> = .{"RUST_LOG": "warn"};
+let env: Map<str, str> = .{..base, "RUST_LOG": "debug"};
+let pattern = r"^src/\d+\.tyl$";
+let template = r#"{"home": "${HOME}"}"#;
+```
+
+原始字符串允许换行，保留反斜杠和 `${...}` 文本。引号两侧的 `#` 数量须一致，最多 255 个。
+
 `xs.len()` 返回元素数。`xs.push(value)` 和 `m.put(key, value)` 返回新容器，原值保持不变。`m.keys()` 按首次插入顺序返回键。覆盖同一键不会改变顺序。`Vec`、`Array`、`bytes` 和 `Map` 的 `get` 都返回 Option，负下标、越界及缺键得到 None。`m.entry(key)` 与 `m.get(key)` 等价。`m[key]` 缺键会触发 Bounds。
 
 `xs.content_eq(other)` 按顺序比较两个同型 Vec。`m.content_eq(other)` 按键和值比较同型 Map，忽略插入顺序。元素或值须可比较。比较按实际执行的循环和查找扣 fuel，遇到首个差异即停止。
@@ -982,9 +995,10 @@ fn main() -> bool {
 }
 ```
 
+- VM 的 `schema::validate_all(value)` 返回 `Vec<ValidationIssue>`。每项有 `path: str` 和 `message: str`。路径使用 JSON 字段名、从零开始的下标和 Map 键，例如 `groups["dev"][0].port`。根对象使用 `$`。空列表表示通过。校验错误可以累积，Trap 仍会立即中止执行。
 - `json::decode(T, text)` 和 `schema::validate(value)` 返回 `Result<T,str>`。后者直接校验已有值。构造、赋值、编码不会隐式校验，需在数据进入应用的边界调用。
 - 具名结构体字段支持 `#[json(...)]`。rename 同时作用于编码和解码，字段缺失时才应用同型数值、bool 或 str 字面量默认值。显式 null 仍须符合字段类型。字段映射不能重名。
-- 字段校验函数接收字段值，结构体或枚举的 `#[validate(name)]` 函数接收整个值。编译器要求单参数、纯函数和 bool 返回值。按声明顺序检查，先校验嵌套值，再检查字段，最后检查整体。数组、Map 的值、Option 和枚举所选载荷会递归检查。带校验的递归模式或超过 32 层的校验展开会被拒绝。
+- 字段校验函数接收字段值，结构体或枚举的 `#[validate(name)]` 函数接收整个值。编译器要求单参数纯函数。返回 `bool` 时 false 表示失败，返回 `Option<str>` 时 `.None` 表示成功，`.Some(message)` 提供失败原因。按声明顺序检查，先校验嵌套值，再检查字段，最后检查整体。数组、Map 的值、Option 和枚举所选载荷会递归检查。带校验的递归模式或超过 32 层的校验展开会被拒绝。
 - 首个 false 返回 Err，消息标识类型及失败字段的 JSON 名或整体类型。暂不收集多条问题或完整数组下标路径。函数内 Trap 仍向宿主传播。校验规则属于编译器生成的代码，直接构造的 IR 不可作为已校验数据的证明。
 
 ## 标准库与插值

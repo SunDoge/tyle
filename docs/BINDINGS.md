@@ -1,5 +1,44 @@
 # Rust 与 Tyle 互调用
 
+## 加载类型化配置
+
+启用默认的 compiler 功能后，用 `Config<T>` 读取单个 UTF-8 文件。宿主注册返回类型、嵌套类型和可选上下文。脚本不需要重复声明这些结构体。
+
+```rust
+use tyle::{Config, ConfigError, Tyle, ValidationIssue};
+
+#[derive(Tyle)]
+struct Settings {
+    #[tyle(default = 80)]
+    port: i64,
+    names: Vec<String>,
+}
+
+fn settings() -> Result<Settings, ConfigError> {
+    Config::<Settings>::new()
+        .validate(|cfg, issues| {
+            if !(1..=65535).contains(&cfg.port) {
+                issues.push(ValidationIssue::new("port", "端口应在 1 到 65535 之间"));
+            }
+        })
+        .load("config.tyl")
+}
+```
+
+对应的 `config.tyl` 可以直接返回配置。
+
+```tyl
+pub fn config() -> Settings {
+    let common = ["src"];
+    .{names: [..common, "tests"]}
+}
+```
+
+- `.load_str(source)` 从内存读取。使用 `.context(ctx)` 时，入口改为 `pub fn config(ctx: Context) -> Settings`，Rust 的 Context 同样派生 Tyle。
+- 入口也可返回 `Result<Settings, Vec<ValidationIssue>>`，例如 `.Err([.{path: "port", message: "端口冲突"}])`。脚本只执行一次，成功后再依次运行 Rust 校验。脚本里的 `schema::validate_all` 需要显式调用。
+- `ConfigError::Load` 保留绑定、编译、读取或执行错误。`ConfigError::Validation` 提供文件名和多条问题。直接返回的字面量可以按字段路径定位，行列从 1 开始，字节区间左闭右开。条件分支、函数计算和展开后下标等无法确定来源时，位置可能为空。
+- 需要限制预算或提供能力时使用 `Config::<Settings>::from_host(Host::new().fuel(100_000))`。读取配置文件由 Rust 完成，默认不授予脚本文件访问权限。
+
 ## 用 `#[tyle::model]` 声明页面模型
 
 宿主拥有可变状态。脚本拿到一个按值传递的快照，返回动作或原生组件描述。调用脚本时无需把 Rust 实例注册进 VM。

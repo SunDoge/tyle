@@ -33,6 +33,100 @@ impl<'a> Index<'a> {
 }
 
 impl Heap<'_> {
+    // Reserve once. The index refers only to the unpublished destination.
+    pub(super) fn merge(
+        &mut self,
+        ty: Type,
+        args: &[Value],
+        map: bool,
+        fuel: &mut u64,
+    ) -> Result<Value, Trap> {
+        let mut size = 0usize;
+        for &arg in args {
+            let Stored::Values(r) = self.stored(arg)? else {
+                return Err(Trap::InvalidHandle);
+            };
+            if map && !r.len().is_multiple_of(2) {
+                return Err(Trap::InvalidHandle);
+            }
+            size = size.checked_add(r.len()).ok_or(Trap::HeapLimit)?;
+        }
+        charge(fuel, size)?;
+        self.prepare_cell()?;
+        if size == 0 {
+            return self.empty_values(ty);
+        }
+        let mut inline = [0usize; 64];
+        let mut large = Vec::new_in(self.allocator());
+        let mut room = self.remaining()?;
+        let slots = if map && size > inline.len() {
+            room = room
+                .checked_sub(
+                    size.checked_mul(size_of::<usize>())
+                        .ok_or(Trap::HeapLimit)?,
+                )
+                .ok_or(Trap::HeapLimit)?;
+            large
+                .try_reserve_exact(size)
+                .map_err(|_| Trap::OutOfMemory)?;
+            large.resize(size, 0usize);
+            large.as_mut_slice()
+        } else {
+            &mut inline[..]
+        };
+        let start = reserve_tail(
+            &mut self.values,
+            size,
+            self.limits.storage,
+            room,
+            &mut self.profile,
+        )?
+        .start;
+        let result = (|| {
+            for &arg in args {
+                let Stored::Values(r) = self.stored(arg)? else {
+                    return Err(Trap::InvalidHandle);
+                };
+                let range = r.clone();
+                if !map {
+                    self.values.extend_from_within(range);
+                    continue;
+                }
+                for i in range.step_by(2) {
+                    let key = self.values[i];
+                    let value = self.values[i + 1];
+                    let mut pos = self.bucket(key, size)?;
+                    let cost = if matches!(key.ty(), Type::Str | Type::Bytes) {
+                        1 + self.as_bytes(key)?.len()
+                    } else {
+                        1
+                    };
+                    loop {
+                        let index = slots[pos];
+                        if index == 0 {
+                            slots[pos] = self.values.len() + 1;
+                            self.values.push(key);
+                            self.values.push(value);
+                            break;
+                        }
+                        charge(fuel, cost)?;
+                        if self.equal(self.values[index - 1], key)? {
+                            self.values[index] = value;
+                            break;
+                        }
+                        pos = (pos + 1) % size;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.values.truncate(start);
+            return Err(e);
+        }
+        Ok(self.publish(ty, Stored::Values(start..self.values.len())))
+    }
+
     // Verified alternating inputs. Preserve first insertion order and replace
     // the value at an existing key, just like a sequence of put operations.
     pub(crate) fn map_literal(

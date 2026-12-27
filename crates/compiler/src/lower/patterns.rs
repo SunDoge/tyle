@@ -212,7 +212,7 @@ impl<'a> Builder<'a> {
     pub(super) fn map_literal<'e>(
         &mut self,
         ty: Type,
-        entries: impl Iterator<Item = (&'e Expr<'a>, &'e Expr<'a>)>,
+        entries: impl Iterator<Item = (Option<&'e Expr<'a>>, &'e Expr<'a>)>,
         s: Span,
     ) -> Result<Reg>
     where
@@ -224,7 +224,15 @@ impl<'a> Builder<'a> {
         let mut numbers = std::collections::BTreeSet::new();
         let mut data = std::collections::BTreeSet::new();
         let mut regs = Vec::new();
+        let mut chunks = Vec::new();
         for (key, value) in entries {
+            let Some(key) = key else {
+                if !regs.is_empty() {
+                    chunks.push(self.native(Native::Map(ty), std::mem::take(&mut regs), s)?);
+                }
+                chunks.push(self.check(value, ty)?);
+                continue;
+            };
             let r = self.check(key, *k)?;
             let duplicate = match &key.kind {
                 Expression::Number(n) => {
@@ -240,7 +248,25 @@ impl<'a> Builder<'a> {
             regs.push(r);
             regs.push(self.check(value, *v)?);
         }
-        self.native(Native::Map(ty), regs, s)
+        self.finish_spread(Native::Map(ty), chunks, regs, s)
+    }
+    fn finish_spread(
+        &mut self,
+        ctor: Native,
+        mut chunks: Vec<Reg>,
+        regs: Vec<Reg>,
+        s: Span,
+    ) -> Result<Reg> {
+        if chunks.is_empty() {
+            return self.native(ctor, regs, s);
+        }
+        if !regs.is_empty() {
+            chunks.push(self.native(ctor, regs, s)?);
+        }
+        if chunks.len() == 1 {
+            return Ok(chunks[0]);
+        }
+        self.native(Native::Library(Library::Merge), chunks, s)
     }
 
     pub(super) fn array_literal(
@@ -268,7 +294,29 @@ impl<'a> Builder<'a> {
         }
         let mut elem = vector.map(|(_, t)| t).or_else(|| fixed.map(|(t, _)| t));
         let mut regs = Vec::with_capacity(n);
+        let mut chunks = Vec::new();
         for item in items {
+            if let Expression::Spread(value) = &item.kind {
+                if repeat.is_some() || fixed.is_some() {
+                    return Err(diag("E261", "spread requires a Vec literal", item.span));
+                }
+                let r = if let Some(element) = elem {
+                    let t = self.specialization("Vec", &[element], s)?;
+                    if !regs.is_empty() {
+                        chunks.push(self.native(Native::Array(t), std::mem::take(&mut regs), s)?);
+                    }
+                    self.check(value, t)?
+                } else {
+                    self.infer(value)?
+                };
+                let Some(Kind::Array(t)) = self.types.descriptor(self.regs[r]).map(|d| &d.kind)
+                else {
+                    return Err(mismatch(item.span));
+                };
+                elem = Some(*t);
+                chunks.push(r);
+                continue;
+            }
             let r = self.contextual(item, elem.map(Annotation::plain))?;
             elem = Some(self.regs[r]);
             regs.push(r);
@@ -277,13 +325,13 @@ impl<'a> Builder<'a> {
             regs.resize(n, regs[0]);
         }
         if let Some((ty, _)) = vector {
-            return self.native(Native::Array(ty), regs, s);
+            return self.finish_spread(Native::Array(ty), chunks, regs, s);
         }
         let element =
             elem.ok_or_else(|| diag("E261", "empty list requires a Vec<T> context", s))?;
         if fixed.is_none() && repeat.is_none() {
             let ty = self.specialization("Vec", &[element], s)?;
-            return self.native(Native::Array(ty), regs, s);
+            return self.finish_spread(Native::Array(ty), chunks, regs, s);
         }
         let ty =
             self.specialize_names("Array", vec![self.types.name(element), &n.to_string()], s)?;

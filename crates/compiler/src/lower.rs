@@ -707,6 +707,7 @@ impl<'a> Builder<'a> {
             }
             Field(x, n) => return self.field(x, *n, s),
             Conditional(cond, yes, no) => return self.conditional(cond, yes, no, expected, s),
+            Spread(_) => return Err(mismatch(s)),
             Array(items, count) => return self.array_literal(items, *count, expected, s),
             Tuple(items) => return self.tuple(items, expected, s),
             TryBlock(body, tail) => return self.try_block(body, tail, expected, s),
@@ -715,7 +716,7 @@ impl<'a> Builder<'a> {
                 let ty = ty
                     .or_else(|| expected.map(|a| a.ty))
                     .ok_or_else(|| diag("E258", "map literal requires a Map<K,V> context", s))?;
-                return self.map_literal(ty, entries.iter().map(|(k, v)| (k, v)), s);
+                return self.map_literal(ty, entries.iter().map(|(k, v)| (k.as_ref(), v)), s);
             }
             Record(fields, base) => {
                 let invalid = || {
@@ -726,17 +727,22 @@ impl<'a> Builder<'a> {
                     )
                 };
                 let ty = expected.ok_or_else(invalid)?.ty;
-                if base.is_none()
-                    && matches!(
-                        self.types.descriptor(ty).map(|d| &d.kind),
-                        Some(Kind::Map(..))
-                    )
-                {
+                if matches!(
+                    self.types.descriptor(ty).map(|d| &d.kind),
+                    Some(Kind::Map(..))
+                ) {
                     let keys = fields
                         .iter()
                         .map(|(n, v)| Expr::map_key(*n, v))
                         .collect::<Result<Vec<_>>>()?;
-                    return self.map_literal(ty, keys.iter().zip(fields.iter().map(|(_, v)| v)), s);
+                    return self.map_literal(
+                        ty,
+                        keys.iter()
+                            .map(Some)
+                            .zip(fields.iter().map(|(_, v)| v))
+                            .chain(base.as_deref().map(|v| (None, v))),
+                        s,
+                    );
                 }
                 let Some(Kind::Struct(desc)) = self.types.descriptor(ty).map(|d| &d.kind) else {
                     return Err(invalid());

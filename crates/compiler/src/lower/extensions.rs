@@ -107,6 +107,12 @@ impl<'a> Builder<'a> {
             .collect::<Result<Vec<_>>>()?;
         let n = match name {
             "build::action" => Native::Action,
+            "schema::validate_all" => {
+                let [value] = regs.as_slice() else {
+                    return Err(arity(s));
+                };
+                return self.validate_all(*value, s);
+            }
             "schema::validate" => {
                 let [value] = regs.as_slice() else {
                     return Err(arity(s));

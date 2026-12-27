@@ -20,6 +20,7 @@ pub(crate) fn missing_native(
     match n {
         Encode(_) | Decode(..) if !cfg!(feature = "json") => Some("json"),
         Fields | Methods | Variants | Name if !cfg!(feature = "reflection") => Some("reflection"),
+        Library(crate::Library::Merge) if !cfg!(feature = "collections") => Some("collections"),
         Library(_) if !cfg!(feature = "stdlib") => Some("stdlib"),
         Channel(_) | ChannelClose | CancelTask | ScopeBegin | ScopeEnd | TryWait(_)
         | ChannelSend | Recv(_) | Suspend(..) | Start(..) | Wait(_) | Cancel

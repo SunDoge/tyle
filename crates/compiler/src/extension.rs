@@ -54,6 +54,7 @@ type Extractor = dyn Fn(Item<'_>) -> Result<Box<dyn Any>>;
 /// Registrations belong to one compiler. Ordinary compile calls never see them.
 #[derive(Default)]
 pub struct Compiler {
+    functions: BTreeMap<String, u16>,
     ids: BTreeMap<&'static str, u16>,
     extensions: Vec<Box<Extractor>>,
 }
@@ -79,6 +80,25 @@ impl Artifacts {
 }
 
 impl Compiler {
+    /// Inspect a concrete entry point without requiring an attribute in user code.
+    pub fn register_function<E: Extension>(&mut self, name: &str, extension: E) -> Result<()> {
+        if !is_identifier(name) || self.functions.contains_key(name) {
+            return Err(diag(
+                "E270",
+                "invalid or duplicate extension target",
+                Span::default(),
+            ));
+        }
+        let id = u16::try_from(self.extensions.len()).map_err(|_| limit(Span::default()))?;
+        self.functions.insert(name.to_owned(), id);
+        self.extensions.push(Box::new(move |view| {
+            let Item::Function(f) = view else {
+                unreachable!()
+            };
+            Ok(Box::new(Output::<E>(extension.extract(f)?)))
+        }));
+        Ok(())
+    }
     pub fn register<E: Extension>(&mut self, extension: E) -> Result<()> {
         let name = E::ATTRIBUTE;
         if name.is_empty()
@@ -160,7 +180,10 @@ impl Compiler {
         let (module, _) = finish_with(checked, false, |functions, module| {
             let mut methods = BTreeMap::<_, Vec<_>>::new();
             for f in functions {
-                if f.extension.is_none() && structs.is_empty() {
+                let key = f
+                    .extension
+                    .or_else(|| self.functions.get(f.name.text).copied());
+                if key.is_none() && structs.is_empty() {
                     continue;
                 }
                 let mut view = FunctionView {
@@ -173,7 +196,7 @@ impl Compiler {
                     body: &f.body,
                     module,
                 };
-                if let Some(key) = f.extension {
+                if let Some(key) = key {
                     if f.callback.is_some() || f.imported {
                         return Err(diag(
                             "E109",

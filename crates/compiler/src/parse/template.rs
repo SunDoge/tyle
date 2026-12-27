@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 fn literal(text: &str) -> Option<Type> {
     match text {
         "true" | "false" => Some(Type::Bool),
-        s if s.starts_with('"') => Some(Type::Str),
+        s if s.starts_with('"') || s.starts_with("r\"") || s.starts_with("r#") => Some(Type::Str),
         s if s.starts_with("b\"") => Some(Type::Bytes),
         _ => None,
     }

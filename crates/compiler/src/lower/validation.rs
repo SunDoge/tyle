@@ -18,7 +18,7 @@ pub(super) fn check(types: &Registry, signatures: &Signatures) -> Result<BTreeSe
         let invalid = || {
             diag(
                 "E243",
-                "validator must be a #[pure] function from the annotated type to bool",
+                "validator must be a #[pure] function from the annotated type to bool or Option<str>",
                 span,
             )
         };
@@ -26,7 +26,7 @@ pub(super) fn check(types: &Registry, signatures: &Signatures) -> Result<BTreeSe
 
         if !f.pure
             || f.callback.is_some()
-            || f.result.ty != Type::Bool
+            || (f.result.ty != Type::Bool && types.option_element(f.result.ty) != Some(Type::Str))
             || !matches!(f.params.as_slice(),[(_,a)] if a.ty==ty && a.exact.is_none())
         {
             return Err(invalid());
@@ -63,35 +63,62 @@ pub(super) fn check(types: &Registry, signatures: &Signatures) -> Result<BTreeSe
     Ok(needed)
 }
 
+enum Segment {
+    Field(String),
+    Index(Reg),
+}
+struct Validation {
+    out: Reg,
+    exits: Vec<usize>,
+    issue: Option<Type>,
+    path: Vec<Segment>,
+}
 impl Builder<'_> {
+    pub(super) fn validate_all(&mut self, value: Reg, s: Span) -> Result<Reg> {
+        let issue = self
+            .types
+            .lookup("ValidationIssue")
+            .ok_or_else(|| mismatch(s))?;
+        let ty = self.specialization("Vec", &[issue], s)?;
+        let out = self.native(Native::Array(ty), vec![], s)?;
+        self.validate_tree(
+            value,
+            &mut Validation {
+                out,
+                exits: vec![],
+                issue: Some(issue),
+                path: vec![],
+            },
+            s,
+        )?;
+        self.native(Native::CollectFinish, vec![out], s)
+    }
     pub(super) fn validate_decoded(&mut self, out: Reg, t: Type, s: Span) -> Result<()> {
         if !self.validated.contains(&t) {
             return Ok(());
         }
         let test = self.reg(Type::Bool, s)?;
         self.emit(Op::Is(test, out, 0), s);
-        let mut exits = vec![self.emit(Op::JumpIfFalse(test, 0), s)];
+        let mut state = Validation {
+            out,
+            exits: vec![self.emit(Op::JumpIfFalse(test, 0), s)],
+            issue: None,
+            path: vec![],
+        };
         let value = self.reg(t, s)?;
         self.emit(Op::Read(value, out, 0, 0), s);
-        self.validate_tree(value, out, &mut exits, s, 0)?;
-        for pc in exits {
+        self.validate_tree(value, &mut state, s)?;
+        for pc in state.exits {
             self.patch(pc);
         }
         Ok(())
     }
-    fn validate_tree(
-        &mut self,
-        value: Reg,
-        out: Reg,
-        exits: &mut Vec<usize>,
-        s: Span,
-        depth: usize,
-    ) -> Result<()> {
+    fn validate_tree(&mut self, value: Reg, state: &mut Validation, s: Span) -> Result<()> {
         let t = self.regs[value];
         if !self.validated.contains(&t) {
             return Ok(());
         }
-        if depth >= 32 {
+        if state.path.len() >= 32 {
             return Err(diag(
                 "E244",
                 "recursive or too deeply nested validation schema",
@@ -112,7 +139,14 @@ impl Builder<'_> {
             let start = self.emit(Op::Binary(test, Bin::Lt, index, len), s);
             let end = self.emit(Op::JumpIfFalse(test, 0), s);
             let item = self.native(get, vec![value, index], s)?;
-            self.validate_tree(item, out, exits, s, depth + 1)?;
+            let key = if state.issue.is_some() && matches!(desc.kind, Kind::Map(..)) {
+                self.native(Native::KeyAt, vec![value, index], s)?
+            } else {
+                index
+            };
+            state.path.push(Segment::Index(key));
+            self.validate_tree(item, state, s)?;
+            state.path.pop();
             self.update(index, Bin::Add, one, s)?;
             self.emit(Op::Jump(start), s);
             self.patch(end);
@@ -136,41 +170,103 @@ impl Builder<'_> {
                 }
                 let field = self.reg(*ty, s)?;
                 self.emit(Op::Read(field, value, tag, i), s);
-                self.validate_tree(field, out, exits, s, depth + 1)?;
+                let wire = self.types.wire_name(t, i, name);
+                state.path.push(Segment::Field(wire.to_owned()));
+                self.validate_tree(field, state, s)?;
                 if let Some(f) = validate {
                     let path = format!("{}.{}", desc.name, self.types.wire_name(t, i, name));
-                    self.run_validator(f, field, out, exits, s, &path)?;
+                    self.run_validator(f, field, state, s, &path)?;
                 }
+                state.path.pop();
             }
             self.patch(skip);
         }
         if let Some(f) = self.types.validator(t) {
-            self.run_validator(f, value, out, exits, s, &desc.name)?;
+            self.run_validator(f, value, state, s, &desc.name)?;
         }
         Ok(())
+    }
+    fn text_reg(&mut self, text: &str, s: Span) -> Result<Reg> {
+        self.native(
+            Native::Literal(Type::Str, text.as_bytes().into()),
+            vec![],
+            s,
+        )
+    }
+    // Materialize the path only on failure. Loop counters are still live here.
+    fn issue_path(&mut self, path: &[Segment], s: Span) -> Result<Reg> {
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        for segment in path {
+            match segment {
+                Segment::Field(name) => {
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if !text.is_empty() || !parts.is_empty() {
+                        text.push('.');
+                    }
+                    text.push_str(name);
+                }
+                Segment::Index(key) => {
+                    text.push('[');
+                    parts.push(self.text_reg(&text, s)?);
+                    text.clear();
+                    parts.push(self.native(
+                        Native::Library(Library::Format(Format::Debug)),
+                        vec![*key],
+                        s,
+                    )?);
+                    text.push(']');
+                }
+            }
+        }
+        if parts.is_empty() {
+            return self.text_reg(if text.is_empty() { "$" } else { &text }, s);
+        }
+        parts.push(self.text_reg(&text, s)?);
+        self.native(Native::Library(Library::Pieces), parts, s)
     }
     fn run_validator(
         &mut self,
         f: &str,
         value: Reg,
-        out: Reg,
-        exits: &mut Vec<usize>,
+        state: &mut Validation,
         s: Span,
         path: &str,
     ) -> Result<()> {
-        let ok = self.reg(Type::Bool, s)?;
-        self.emit(Op::Call(ok, self.signatures[f].0, Box::new([value])), s);
+        let (id, sig) = &self.signatures[f];
+        let result = self.reg(sig.result.ty, s)?;
+        self.emit(Op::Call(result, *id, Box::new([value])), s);
+        let custom = sig.result.ty != Type::Bool;
+        let ok = if custom {
+            let none = self.reg(Type::Bool, s)?;
+            self.emit(Op::Is(none, result, 1), s);
+            none
+        } else {
+            result
+        };
         let fail = self.emit(Op::JumpIfFalse(ok, 0), s);
         let pass = self.emit(Op::Jump(0), s);
         self.patch(fail);
-        let message = format!("validation failed at {path}");
-        let err = self.native(
-            Native::Literal(Type::Str, message.into_bytes().into()),
-            vec![],
-            s,
-        )?;
-        self.emit(Op::Pack(out, 1, Box::new([err])), s);
-        exits.push(self.emit(Op::Jump(0), s));
+        let message = if custom {
+            let msg = self.reg(Type::Str, s)?;
+            self.emit(Op::Read(msg, result, 0, 0), s);
+            msg
+        } else {
+            self.text_reg(&format!("validation failed at {path}"), s)?
+        };
+        let out = state.out;
+        if let Some(ty) = state.issue {
+            let key = self.issue_path(&state.path, s)?;
+            let issue = self.reg(ty, s)?;
+            self.emit(Op::Pack(issue, 0, Box::new([key, message])), s);
+            let next = self.native(Native::CollectPush, vec![out, issue], s)?;
+            self.emit(Op::Move(out, next), s);
+        } else {
+            self.emit(Op::Pack(out, 1, Box::new([message])), s);
+            state.exits.push(self.emit(Op::Jump(0), s));
+        }
         self.patch(pass);
         Ok(())
     }

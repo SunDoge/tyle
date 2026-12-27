@@ -225,6 +225,12 @@ impl Heap<'_> {
                     Ok(result)
                 }
             }
+            Merge => self.merge(
+                out,
+                args,
+                matches!(kind(types, out), Some(Kind::Map(..))),
+                fuel,
+            ),
             _ => self.collection_op(types, op, args, out, fuel),
         }
     }
