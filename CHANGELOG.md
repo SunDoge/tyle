@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/SunDoge/tyle/compare/v0.4.1...v0.5.0) - 2026-12-29
+
+### Added
+
+- *(compiler)* [**breaking**] require turbofish for explicit generics in expressions and patterns
+- *(vm)* add source-aware dbg expressions with host-controlled output
+- *(compiler)* support explicit and contextually typed map literals
+- *(runtime)* [**breaking**] support scoped tasks, channels and independently polled session tasks
+- *(compiler)* load packages and typed configurations from read-only virtual filesystems
+- *(config)* load typed settings with collection spreads, raw strings and validation diagnostics
+
+### Other
+
+- merge main and retain host ABI, dbg and generic package tests
+- *(tyle)* pin async instance calls on the stack
+
 ## [0.4.1](https://github.com/SunDoge/tyle/compare/v0.4.0...v0.4.1) - 2026-12-25
 
 ### Added
