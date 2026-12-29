@@ -31,7 +31,17 @@ pub(crate) fn local_name(name: &str) -> &str {
     name.strip_prefix(LOCAL_PREFIX).unwrap_or(name)
 }
 
+fn type_turbofish(span: Span) -> Diagnostic {
+    diag("E272", "use <T> instead of ::<T> in a type", span)
+}
+
 impl<'a> Token<'a> {
+    fn in_type(self) -> Result<Self> {
+        if self.attribute == Some(Attribute::GenericType { explicit: true }) {
+            return Err(type_turbofish(self.span));
+        }
+        Ok(self)
+    }
     pub(super) fn new(text: &'a str, span: Span) -> Self {
         Self {
             text,
@@ -1110,7 +1120,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn name(&mut self) -> Result<Token<'a>> {
-        let t = self.take()?;
+        let t = self.take()?.in_type()?;
         if !ident(t.text.as_bytes()[0]) || t.text.contains('"') || keyword(t.text) {
             return Err(syntax(t.span));
         }
@@ -1120,7 +1130,7 @@ impl<'a> Parser<'a> {
         Ok(t)
     }
     fn annotation(&mut self) -> Result<Annotation> {
-        let token = self.take()?;
+        let token = self.take()?.in_type()?;
         let resolve = |name: &str| {
             builtin(name).or_else(||self.types.lookup(name)).ok_or_else(||diag("E103","expected a declared type, runtime types cannot be used in static annotations",token.span))
         };
@@ -1605,7 +1615,7 @@ impl<'a> Parser<'a> {
                         .strip_prefix("Task<")
                         .and_then(|v| v.strip_suffix('>'))
                     {
-                        let tok = self.take()?;
+                        let tok = self.take()?.in_type()?;
                         handle = Some(
                             builtin(inner)
                                 .or_else(|| self.types.lookup(inner))
@@ -2098,6 +2108,13 @@ impl<'a> Parser<'a> {
     ) -> Result<Expression<'a>> {
         use Expression::*;
         let s = t.text;
+        if t.attribute == Some(Attribute::GenericType { explicit: false }) {
+            return Err(diag(
+                "E272",
+                "use ::<T> for explicit generic arguments in expressions and patterns",
+                t.span,
+            ));
+        }
         Ok(if self.eat("::") {
             let variant = self.name()?;
             let ty = self

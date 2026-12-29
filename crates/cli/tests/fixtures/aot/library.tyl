@@ -16,8 +16,8 @@ pub fn change(s: str, sep: str, value: str) -> str { s.replace(sep, value) }
 pub fn drop_at(xs: Vec<i64>, i: i64) -> Vec<i64> { xs.remove(i) }
 
 pub fn main() -> str {
-    let xs = Vec<i64>(1, 4).insert(2, 9).remove(0);
-    let m = Map<str,i64>().put("x",3).put("y",5).remove("x").remove("absent");
+    let xs = Vec::<i64>(1, 4).insert(2, 9).remove(0);
+    let m = Map::<str,i64>().put("x",3).put("y",5).remove("x").remove("absent");
     let a = m.entry("x").unwrap_or(7);
     let b = m.entry("y").unwrap_or(8);
     let c = xs.first().unwrap_or(0) + xs.last().unwrap_or(0);
@@ -30,7 +30,7 @@ pub fn main() -> str {
     if old.ends_with(b"cd") == false { return "end"; }
     if "αβ".find("β") != 2 { return "utf8"; }
     if "αβ".contains("β") == false { return "contains"; }
-    if Vec<f64>(0.0).contains(-0.0) == false { return "zero"; }
+    if Vec::<f64>(0.0).contains(-0.0) == false { return "zero"; }
     let name = normalize("  一,A,ß  ");
     let word = lower("İΣ");
     "${name} ${word} ${a} ${b} ${c} ${xs.contains(9)} ${describe(12.345)}"
@@ -52,13 +52,13 @@ pub fn describe(x: f64) -> str {
 }
 
 pub fn literal(key: str) -> i64 {
-    Map<str,i64>().put("left",-1).put("right",9)[key]
+    Map::<str,i64>().put("left",-1).put("right",9)[key]
 }
 pub fn predicate(key: str) -> bool { "pre" + key + "end" == "pre分end" }
 pub fn tracked() -> Vec<i64> {
-    let c = Ref(Vec<i64>(3, 5, 3));
+    let c = Ref(Vec::<i64>(3, 5, 3));
     let old = c.get();
-    if c.insert_unique(3) || !c.remove_value(3) || c.remove_value(4) { return Vec<i64>(); }
-    if !c.insert_unique(7) || old.len() != 3 || old[0] != 3 { return Vec<i64>(); }
+    if c.insert_unique(3) || !c.remove_value(3) || c.remove_value(4) { return Vec::<i64>(); }
+    if !c.insert_unique(7) || old.len() != 3 || old[0] != 3 { return Vec::<i64>(); }
     c.get()
 }

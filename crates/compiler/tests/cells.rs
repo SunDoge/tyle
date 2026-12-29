@@ -96,7 +96,7 @@ fn trace_edits_across_gc_and_collect_unrooted_cycles() {
 fn array_edits_preserve_snapshots_and_rollback_across_collections() {
     let m=compile(br#"
         fn make()->&mut Vec<i64>{
-            let original=Vec<i64>(1,2);
+            let original=Vec::<i64>(1,2);
             let c=Ref(original);
             let _=c.push(3);
             let before=c.get();
@@ -159,7 +159,7 @@ fn reused_struct_and_array_payloads_trace_references_and_bound_allocations() {
         fn write(c:&mut Row,s:str)->bool{c.set(Row{title:s});true}
         fn title(c:&mut Row)->str{c.get().title}
         fn rows()->&mut Vec<Row>{
-            let c=Ref(Vec<Row>());
+            let c=Ref(Vec::<Row>());
             for i in 0..128 {let _=c.push(Row{title:"row ${i}"});}
             c
         }
@@ -200,7 +200,7 @@ fn reused_struct_and_array_payloads_trace_references_and_bound_allocations() {
 
 #[test]
 fn integer_index_preserves_order_duplicates_and_transaction_boundaries() {
-    let m = compile(b"fn make()->&mut Vec<i64>{Ref(Vec<i64>())}").unwrap();
+    let m = compile(b"fn make()->&mut Vec<i64>{Ref(Vec::<i64>())}").unwrap();
     let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
@@ -260,7 +260,7 @@ fn integer_index_preserves_order_duplicates_and_transaction_boundaries() {
 
 #[test]
 fn collision_chains_charge_fuel_before_editing() {
-    let m = compile(b"fn make()->&mut Vec<i64>{Ref(Vec<i64>())}").unwrap();
+    let m = compile(b"fn make()->&mut Vec<i64>{Ref(Vec::<i64>())}").unwrap();
     let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);

@@ -432,27 +432,32 @@ impl<'a> Expand<'a> {
         }
         let explicit = g.get(*i).is_some_and(|x| x.text == "::")
             && g.get(*i + 1).is_some_and(|x| x.text == "<");
-        let function = self
-            .templates
-            .get(t.text)
-            .is_some_and(|(_, item)| item[0].text == "fn");
+        let template = self.templates.get(t.text);
+        let function = template.is_some_and(|(_, item)| item[0].text == "fn");
         let tuple = t.text == "(" && (depth > 0 || t.attribute == Some(Attribute::TypePosition));
         let callable = t.text == "fn" && g.get(*i).is_some_and(|x| x.text == "(");
+        let generic = matches!(
+            t.text,
+            "Map" | "Array" | "Vec" | "Task" | "Channel" | "Type" | "Tuple"
+        ) || template.is_some();
         if explicit {
-            if !function {
+            if depth > 0 {
+                return Err(type_turbofish(t.span));
+            }
+            if !generic {
                 return Err(bad(t.span));
             }
             *i += 1;
         } else if !callable
             && !tuple
-            && (function
-                || g.get(*i).is_none_or(|v| v.text != "<")
-                || (!matches!(
-                    t.text,
-                    "Map" | "Array" | "Vec" | "Task" | "Channel" | "Type" | "Tuple"
-                ) && !self.templates.contains_key(t.text)))
+            && (function || !generic || g.get(*i).is_none_or(|v| v.text != "<"))
         {
             return Ok(t);
+        }
+        // Keep the source spelling on each use, even when the canonical
+        // specialization already exists. Aliases and substitutions have no brackets.
+        if !function && !callable && !tuple && depth == 0 {
+            t.attribute = Some(Attribute::GenericType { explicit });
         }
         let name = if tuple {
             "Tuple"
@@ -890,7 +895,7 @@ pub(super) fn expand_prepared<'a>(
         for name in ready {
             let g = pending.remove(name).unwrap();
             let mut i = 3;
-            let target = state.specialize(&g, &mut i, 0)?;
+            let target = state.specialize(&g, &mut i, 0)?.in_type()?;
             if target.text.len() > 256
                 || (!ident(target.text.as_bytes()[0]) && !target.text.starts_with('&'))
                 || i + 1 != g.len()
@@ -904,7 +909,7 @@ pub(super) fn expand_prepared<'a>(
 
     for (actual, target, span) in assertions {
         let mut i = 0;
-        let bound = state.specialize(target, &mut i, 0)?;
+        let bound = state.specialize(target, &mut i, 0)?.in_type()?;
         if i != target.len() {
             return Err(bad(span));
         }
@@ -1051,6 +1056,9 @@ fn signature(
         let mut depth = 0usize;
         loop {
             let t = item.get(*i).ok_or_else(error)?;
+            if t.text == "::" && item.get(*i + 1).is_some_and(|next| next.text == "<") {
+                return Err(type_turbofish(t.span));
+            }
             match t.text {
                 "<" | "(" => {
                     depth += 1;

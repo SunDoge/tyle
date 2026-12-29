@@ -22,8 +22,8 @@ pub fn prepare(n: i64) -> Update {
     yield;
     Update {
         name: "rows",
-        rows: Vec<i64>(total.get(), 20),
-        weights: Map<str, i64>().put("rows", 2),
+        rows: Vec::<i64>(total.get(), 20),
+        weights: Map::<str, i64>().put("rows", 2),
     }
 }
 

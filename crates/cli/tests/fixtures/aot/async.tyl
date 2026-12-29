@@ -101,7 +101,7 @@ pub fn group() -> i64 {
 pub fn plan() -> Result<i64, str> {
     let n = dep::get(i64)?;
     let ok = build::action("fetch", "manifest");
-    Result<i64, str>::Ok(tick(n))
+    Result::<i64, str>::Ok(tick(n))
 }
 
 pub fn delayed(delta:i64) -> fn(i64)->i64 {

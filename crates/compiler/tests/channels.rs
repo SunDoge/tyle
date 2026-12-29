@@ -24,27 +24,27 @@ fn joins() {
 fn rendezvous_and_fifo() {
     for cap in [0, 1, 2] {
         check(&format!(
-            "fn producer(c:Channel<i64>){{c.send(4);c.send(2);c.close();}}fn main()->i64{{let c=Channel<i64>({cap});spawn producer(c);let a=c.recv().unwrap_or(0);let b=c.recv().unwrap_or(0);if c.recv().is_none(){{a*10+b}}else{{0}}}}"
+            "fn producer(c:Channel<i64>){{c.send(4);c.send(2);c.close();}}fn main()->i64{{let c=Channel::<i64>({cap});spawn producer(c);let a=c.recv().unwrap_or(0);let b=c.recv().unwrap_or(0);if c.recv().is_none(){{a*10+b}}else{{0}}}}"
         ));
     }
 }
 #[test]
 fn select_rendezvous() {
     check(
-        "fn f(c:Channel<i64>)->i64{select{_=c.send(40)=>2}}fn main()->i64{let c=Channel<i64>(0);let h=spawn f(c);let n=select{x=h=>0,y=c.recv()=>y.unwrap_or(0)};n+h.join()}",
+        "fn f(c:Channel<i64>)->i64{select{_=c.send(40)=>2}}fn main()->i64{let c=Channel::<i64>(0);let h=spawn f(c);let n=select{x=h=>0,y=c.recv()=>y.unwrap_or(0)};n+h.join()}",
     );
     check(
-        "fn main()->i64{let c=Channel<i64>(1);c.send(42);let n=select{_=c.send(1)=>0,else=>1};c.recv().unwrap_or(0)*n}",
+        "fn main()->i64{let c=Channel::<i64>(1);c.send(42);let n=select{_=c.send(1)=>0,else=>1};c.recv().unwrap_or(0)*n}",
     );
 }
 #[test]
 fn errors() {
     assert_eq!(
-        run("fn main()->i64{let c=Channel<i64>(0);c.recv().unwrap_or(0)}"),
+        run("fn main()->i64{let c=Channel::<i64>(0);c.recv().unwrap_or(0)}"),
         Err(Trap::Deadlock)
     );
     assert_eq!(
-        run("fn main(){let c=Channel<i64>(1);c.close();c.send(0);}"),
+        run("fn main(){let c=Channel::<i64>(1);c.close();c.send(0);}"),
         Err(Trap::ChannelClosed)
     );
     assert_eq!(
@@ -52,7 +52,7 @@ fn errors() {
         Err(Trap::InvalidHandle)
     );
     for s in [
-        "fn main(){let c=Channel<bool>(1);c.send(1);}",
+        "fn main(){let c=Channel::<bool>(1);c.send(1);}",
         "fn f()->bool{true} fn main(){let h:Task<i64> =spawn f();}",
         "#[no_suspend] fn f(c:Channel<bool>){let _=c.recv();}",
     ] {
@@ -67,19 +67,19 @@ fn host_and_local_races_cancel_only_the_losers() {
     #[suspend] import fn fetch()->i64;
     fn worker(c:Channel<i64>)->i64{c.send(40);2}
     fn main()->i64{
-        let c=Channel<i64>(0);
+        let c=Channel::<i64>(0);
         let h=spawn worker(c);
         let x=select {a=fetch()=>a, b=c.recv()=>b.unwrap_or(0), z=h=>0};
         x+h.join()
     }
     fn host_wins()->i64{
-        let c=Channel<i64>(0);
+        let c=Channel::<i64>(0);
         let h=spawn worker(c);
         let x=select {a=fetch()=>a, b=c.recv()=>0, z=h=>0};
         x+c.recv().unwrap_or(0)+h.join()
     }
     fn saved_case()->i64{
-        let c=Channel<i64>(0);
+        let c=Channel::<i64>(0);
         let saved=spawn fetch();
         let h=spawn worker(c);
         let x=select {a=saved=>0, b=c.recv()=>b.unwrap_or(0)};
@@ -126,7 +126,7 @@ fn blocked_frames_payloads_and_results_survive_collection() {
     }
     fn churn(){for i in 0..1000 {let _="temp ${i}";}}
     fn main(cap:i64)->bool {
-        let c=Channel<Packet>(cap);
+        let c=Channel::<Packet>(cap);
         let h=spawn produce(c);
         yield;
         churn();
@@ -163,28 +163,28 @@ fn blocked_frames_payloads_and_results_survive_collection() {
 #[test]
 fn close_wakes_receivers_and_keeps_buffered_order() {
     check(
-        "fn wait(c:Channel<i64>)->i64{c.recv().unwrap_or(21)}fn main()->i64{let c=Channel<i64>(0);let a=spawn wait(c);let b=spawn wait(c);yield;c.close();a.join()+b.join()}",
+        "fn wait(c:Channel<i64>)->i64{c.recv().unwrap_or(21)}fn main()->i64{let c=Channel::<i64>(0);let a=spawn wait(c);let b=spawn wait(c);yield;c.close();a.join()+b.join()}",
     );
     check(
-        "fn main()->i64{let c=Channel<i64>(2);c.send(4);c.send(2);c.close();let a=c.recv().unwrap_or(0);let b=c.recv().unwrap_or(0);a*10+b+c.recv().unwrap_or(0)}",
+        "fn main()->i64{let c=Channel::<i64>(2);c.send(4);c.send(2);c.close();let a=c.recv().unwrap_or(0);let b=c.recv().unwrap_or(0);a*10+b+c.recv().unwrap_or(0)}",
     );
     assert_eq!(
         run(
-            "fn write(c:Channel<i64>){c.send(1);}fn main(){let c=Channel<i64>(0);spawn write(c);yield;c.close();}"
+            "fn write(c:Channel<i64>){c.send(1);}fn main(){let c=Channel::<i64>(0);spawn write(c);yield;c.close();}"
         ),
         Err(Trap::ChannelClosed)
     );
 }
 #[test]
 fn fair_ready_cases_and_no_self_rendezvous() {
-    check("fn main()->i64{let c=Channel<i64>(0);select{_=c.send(1)=>0, x=c.recv()=>1,else=>42}}");
+    check("fn main()->i64{let c=Channel::<i64>(0);select{_=c.send(1)=>0, x=c.recv()=>1,else=>42}}");
     check(
-        "fn main()->i64{let a=Channel<i64>(2);let b=Channel<i64>(2);a.send(4);a.send(5);b.send(2);b.send(3);let mut n=0;for i in 0..2 {let x=select{x=a.recv()=>x.unwrap_or(0), y=b.recv()=>y.unwrap_or(0)};n=n*10+x;}n}",
+        "fn main()->i64{let a=Channel::<i64>(2);let b=Channel::<i64>(2);a.send(4);a.send(5);b.send(2);b.send(3);let mut n=0;for i in 0..2 {let x=select{x=a.recv()=>x.unwrap_or(0), y=b.recv()=>y.unwrap_or(0)};n=n*10+x;}n}",
     );
 }
 #[test]
 fn cancel_reuse_and_limits() {
-    let m=compile(b"fn worker(c:Channel<i64>){yield; c.send(42);}fn main()->i64{let c=Channel<i64>(0);let h=spawn worker(c);let x=c.recv().unwrap_or(0);h.join();x}").unwrap();
+    let m=compile(b"fn worker(c:Channel<i64>){yield; c.send(42);}fn main()->i64{let c=Channel::<i64>(0);let h=spawn worker(c);let x=c.recv().unwrap_or(0);h.join();x}").unwrap();
     let mut slots = [Slot::default(); 256];
     let mut frames = [Frame::default(); 16];
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
@@ -193,9 +193,12 @@ fn cancel_reuse_and_limits() {
         Some(Ok(Step::Yielded(None)))
     );
     assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));
-    assert_eq!(run("fn main(){let c=Channel<i64>(-1);}"), Err(Trap::Bounds));
     assert_eq!(
-        run("fn main(){let c=Channel<i64>(9223372036854775807);}"),
+        run("fn main(){let c=Channel::<i64>(-1);}"),
+        Err(Trap::Bounds)
+    );
+    assert_eq!(
+        run("fn main(){let c=Channel::<i64>(9223372036854775807);}"),
         Err(Trap::OutOfFuel)
     );
 }
@@ -205,7 +208,7 @@ fn example_and_nested_payloads() {
     check(include_str!("../../../examples/channels.tyl"));
     check("fn id<T>(n:T)->T{n} fn main()->i64{let h:Task<i64> =spawn id::<i64>(42);h.join()}");
     check(
-        "fn main()->i64{let c=Channel<Option<i64>>(1);c.send(Option<i64>::Some(42));c.recv().unwrap_or(Option<i64>::None).unwrap_or(0)}",
+        "fn main()->i64{let c=Channel::<Option<i64>>(1);c.send(Option::<i64>::Some(42));c.recv().unwrap_or(Option::<i64>::None).unwrap_or(0)}",
     );
 }
 
@@ -259,7 +262,7 @@ fn scope_joins_descendants_on_all_exits() {
         fn err()->Result<i64,str>{{.Err("error")}}
         fn fail(c:Channel<i64>)->Result<i64,str>{{scope {{spawn parent(c);let n=err()?; .Ok(n)}}}}
         fn main()->i64{{
-            let c=Channel<i64>(1);
+            let c=Channel::<i64>(1);
             {block}
             select {{x=c.recv()=>x.unwrap_or(0),else=>0}}
         }}
@@ -297,7 +300,7 @@ fn recursive_cancel_and_propagation() {
     fn leaf(c:Channel<i64>){c.send(0);}
     fn parent(c:Channel<i64>)->i64{scope{spawn leaf(c);1}}
     fn main()->i64{
-        let c=Channel<i64>(0);
+        let c=Channel::<i64>(0);
         let task=spawn parent(c);
         yield;yield;
         task.cancel();
@@ -377,7 +380,7 @@ fn nested_scope_does_not_wait_for_outside_work() {
         r#"
     fn work(c:Channel<i64>){c.send(42);}
     fn main()->i64{
-        let c=Channel<i64>(0);
+        let c=Channel::<i64>(0);
         scope {
             spawn work(c);
             let n=scope {yield;0};
@@ -411,7 +414,7 @@ fn checked_join_pattern_and_select_cancel() {
         fn wait(c:Channel<i64>)->i64{c.recv().unwrap_or(0)}
         fn main()->i64{
             scope {
-                let slow=spawn wait(Channel<i64>(0));
+                let slow=spawn wait(Channel::<i64>(0));
                 let fast=spawn winner();
                 select{
                     n=fast=>{slow.cancel();n},

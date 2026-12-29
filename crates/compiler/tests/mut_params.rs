@@ -124,7 +124,7 @@ fn config_reference_survives_return() {
 #[test]
 fn each_loop_binding_has_distinct_storage() {
     check(
-        "fn main()->i64{let mut xs=Vec<&mut i64>();for i in 0..3 {let mut n=i;xs=xs.push(&mut n);}xs[0].*=40;xs[0].*+xs[2].*}",
+        "fn main()->i64{let mut xs=Vec::<&mut i64>();for i in 0..3 {let mut n=i;xs=xs.push(&mut n);}xs[0].*=40;xs[0].*+xs[2].*}",
     );
     check(
         "struct C{n:i64} impl C{fn next(&mut self)->Option<i64>{if self.n<2{self.n+=1;return .Some(21);}.None}} fn main()->i64{let c=C{n:0};let mut total=0;for n in c {total+=n;}total+c.n}",

@@ -47,7 +47,7 @@ fn containers_and_chains() {
     let mut vm = Vm::new(&m, &mut slots, &mut frames);
     assert_eq!(vm.call("main", &[], 10000), Ok(Value::I64(18)));
     assert_eq!(
-        run("let mut xs=Vec<i64>(1,2,3);let mut s=0;for x in xs{xs=xs.push(4);s=s+x;}return s;"),
+        run("let mut xs=Vec::<i64>(1,2,3);let mut s=0;for x in xs{xs=xs.push(4);s=s+x;}return s;"),
         6
     );
     assert_eq!(
@@ -56,7 +56,7 @@ fn containers_and_chains() {
     );
     assert_eq!(
         run(
-            "let m=Map<i64,i64>().put(3,4).put(1,2);let mut s=0;for (k,v) in m.iter(){s=s*100+k*10+v;}return s;"
+            "let m=Map::<i64,i64>().put(3,4).put(1,2);let mut s=0;for (k,v) in m.iter(){s=s*100+k*10+v;}return s;"
         ),
         3412
     );
@@ -64,7 +64,7 @@ fn containers_and_chains() {
         run("let mut s=0;for i in 0..3{for j in 0..i{s=s+1;}}return s;"),
         3
     );
-    assert_eq!(run("return i64(Vec<f64>(1.5,2.5).iter().sum());"), 4);
+    assert_eq!(run("return i64(Vec::<f64>(1.5,2.5).iter().sum());"), 4);
 }
 #[test]
 fn reject_bad_iterators() {

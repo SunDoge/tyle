@@ -27,20 +27,20 @@ fn local_errors_never_catch_traps() {
         r#"fn main()->i64{
         let mut n=0;
         let value=try { n=n+1; let x=json::decode(i64,"bad")?; n=n+2; x/0 };
-        return match value {Result<i64,str>::Ok(_)=>0, Result<i64,str>::Err(_)=>n};
+        return match value {Result::<i64,str>::Ok(_)=>0, Result::<i64,str>::Err(_)=>n};
     }"#,
         Ok(Value::I64(1)),
     );
     check(
-        "fn main()->i64{let _=try{let x=Result<i64,i32>::Ok(1)?;x/0};return 0;}",
+        "fn main()->i64{let _=try{let x=Result::<i64,i32>::Ok(1)?;x/0};return 0;}",
         Err(Trap::DivisionByZero),
     );
     check(
-        "fn main()->i64{let _=try{let x=Result<i64,i32>::Ok(1)?;x+9223372036854775807};return 0;}",
+        "fn main()->i64{let _=try{let x=Result::<i64,i32>::Ok(1)?;x+9223372036854775807};return 0;}",
         Err(Trap::Overflow),
     );
     check(
-        "fn main()->i64{let r:Result<u8,str>=try{255};return match r{Result<u8,str>::Ok(x)=>i64(x),Result<u8,str>::Err(_)=>0};}",
+        "fn main()->i64{let r:Result<u8,str>=try{255};return match r{Result::<u8,str>::Ok(x)=>i64(x),Result::<u8,str>::Err(_)=>0};}",
         Ok(Value::I64(255)),
     );
     check(
@@ -54,17 +54,17 @@ fn nested_blocks_rewrap_errors() {
     check(
         r#"fn read()->Result<i64,i32>{
        return try{
-          let n=Result<u8,i32>::Ok(5)?;
-          let v=try{let x=Result<bool,i32>::Err(42)?;1};
+          let n=Result::<u8,i32>::Ok(5)?;
+          let v=try{let x=Result::<bool,i32>::Err(42)?;1};
           i64(n)+v?
        };
     }
-    fn main()->i64{return match read(){Result<i64,i32>::Ok(x)=>x,Result<i64,i32>::Err(e)=>i64(e)};}"#,
+    fn main()->i64{return match read(){Result::<i64,i32>::Ok(x)=>x,Result::<i64,i32>::Err(e)=>i64(e)};}"#,
         Ok(Value::I64(42)),
     );
     check(
         r#"fn main()->i64{
-        let a=try{let x=Result<u8,str>::Ok(1)?;i64(x)+1};
+        let a=try{let x=Result::<u8,str>::Ok(1)?;i64(x)+1};
         return 2;
     }"#,
         Ok(Value::I64(2)),
@@ -76,9 +76,9 @@ fn reject_ambiguous_or_mixed_error_types() {
     for s in [
         "let v=try{1};",
         "let v=try{1?};",
-        "let v=try{Option<u8>::None?};",
-        "let v=try{let a=Result<u8,str>::Ok(1)?;Result<i32,i64>::Err(1)?};",
-        "let v:Result<u8,str>=try{Result<u8,i64>::Ok(1)?};",
+        "let v=try{Option::<u8>::None?};",
+        "let v=try{let a=Result::<u8,str>::Ok(1)?;Result::<i32,i64>::Err(1)?};",
+        "let v:Result<u8,str>=try{Result::<u8,i64>::Ok(1)?};",
         "let v:Result<u8,str>=try{1i64};",
         "let v:Result<i64,str>=try{};",
         "let v:Result<i64,str>=try{1;};",
@@ -96,13 +96,13 @@ fn nullable_fields_maps_and_variants() {
         r#"struct U {name:str,n:Option<u8>}
     fn main()->i64{
       let result=try{
-        let users=json::decode(Map<str,Vec<U>>,"{\"a\":[{\"name\":\"Ada\"},{\"n\":null,\"name\":\"Tom\"},{\"n\":42,\"name\":\"Li\"}]}")?;
+        let users=json::decode(Map::<str,Vec<U>>,"{\"a\":[{\"name\":\"Ada\"},{\"n\":null,\"name\":\"Tom\"},{\"n\":42,\"name\":\"Li\"}]}")?;
         let a=users["a"];
         let mut sum=0;
-        for u in a {sum=sum+match u.n{ Option<u8>::Some(n)=>i64(n),Option<u8>::None=>1 };}
+        for u in a {sum=sum+match u.n{ Option::<u8>::Some(n)=>i64(n),Option::<u8>::None=>1 };}
         sum
       };
-      return match result {Result<i64,str>::Ok(x)=>x,Result<i64,str>::Err(_)=>-1};
+      return match result {Result::<i64,str>::Ok(x)=>x,Result::<i64,str>::Err(_)=>-1};
     }"#,
         Ok(Value::I64(44)),
     );
@@ -110,7 +110,7 @@ fn nullable_fields_maps_and_variants() {
         r#"enum Event{Idle,Count(i64),Pair(i64,i64),Point{x:i64,y:Option<i64>}}
     fn main()->i64{
       let r=try{
-        let events=json::decode(Vec<Event>,"[\"Idle\",{\"Count\":3},{\"Pair\":[4,5]},{\"Point\":{\"x\":7}}]")?;
+        let events=json::decode(Vec::<Event>,"[\"Idle\",{\"Count\":3},{\"Pair\":[4,5]},{\"Point\":{\"x\":7}}]")?;
         let mut n=0;
         for event in events{
           n=n+match event{
@@ -122,14 +122,14 @@ fn nullable_fields_maps_and_variants() {
         }
         n
       };
-      return match r{Result<i64,str>::Ok(x)=>x,Result<i64,str>::Err(_)=>-1};
+      return match r{Result::<i64,str>::Ok(x)=>x,Result::<i64,str>::Err(_)=>-1};
     }"#,
         Ok(Value::I64(20)),
     );
     check(
         r#"fn main()->bool{
-        let r=try{let n=json::decode(Option<i32>,"null")?;match n{Option<i32>::None=>true,_=>false}};
-        return match r{Result<bool,str>::Ok(ok)=>ok,_=>false};
+        let r=try{let n=json::decode(Option::<i32>,"null")?;match n{Option::<i32>::None=>true,_=>false}};
+        return match r{Result::<bool,str>::Ok(ok)=>ok,_=>false};
     }"#,
         Ok(Value::Bool(true)),
     );
@@ -138,13 +138,13 @@ fn nullable_fields_maps_and_variants() {
 #[test]
 fn malformed_payloads_are_errors() {
     for (t, input) in [
-        ("Option<u8>", "256"),
+        ("Option::<u8>", "256"),
         ("i64", "null"),
         ("User", r#"{"age":null}"#),
         ("User", r#"{"age":1,"name":null}"#),
         ("User", r#"{"name":"a","extra":1}"#),
         ("User", r#"{"name":"a",}"#),
-        ("Map<str,u8>", r#"{"a":1,"\u0061":2}"#),
+        ("Map::<str,u8>", r#"{"a":1,"\u0061":2}"#),
         ("Event", r#"{"Pair":[1]}"#),
         ("Event", r#"{"Pair":[1,2],"X":0}"#),
         ("Event", r#""Other""#),
@@ -153,7 +153,7 @@ fn malformed_payloads_are_errors() {
         let src = format!(
             r#"struct User{{name:str,age:Option<u8>}} enum Event{{Idle,Pair(u8,u8)}}
           fn main()->bool{{let r=try{{let _=json::decode({t},{input:?})?;false}};
-          return match r{{Result<bool,str>::Ok(x)=>x,Result<bool,str>::Err(_)=>true}};}}"#
+          return match r{{Result::<bool,str>::Ok(x)=>x,Result::<bool,str>::Err(_)=>true}};}}"#
         );
         check(&src, Ok(Value::Bool(true)));
     }
@@ -167,12 +167,12 @@ fn propagation_boundaries_and_scopes() {
         fn run_block(#[noescape] body:fn()->Result<i64,u8>)->Result<i64,u8>{return body();}
         fn main()->i64{
             let r=try{
-                let failed=run_block(){let _=Result<bool,u8>::Err(3)?;Result<i64,u8>::Ok(0)};
-                let k=match failed{Result<i64,u8>::Err(e)=>i64(e),_=>0};
-                let delta=Result<i64,str>::Ok(4)?;
+                let failed=run_block(){let _=Result::<bool,u8>::Err(3)?;Result::<i64,u8>::Ok(0)};
+                let k=match failed{Result::<i64,u8>::Err(e)=>i64(e),_=>0};
+                let delta=Result::<i64,str>::Ok(4)?;
                 k+delta
             };
-            return match r{Result<i64,str>::Ok(v)=>v,_=>0};
+            return match r{Result::<i64,str>::Ok(v)=>v,_=>0};
         }
     "#,
         Ok(Value::I64(7)),
@@ -183,11 +183,11 @@ fn propagation_boundaries_and_scopes() {
             let mut sum=0;
             for i in 0..4{
                 let r=try{
-                    if i==1{let _=Result<i64,str>::Err("skip")?;}
+                    if i==1{let _=Result::<i64,str>::Err("skip")?;}
                     if i==2{continue;}
                     i
                 };
-                sum=sum+match r{Result<i64,str>::Ok(n)=>n,_=>0};
+                sum=sum+match r{Result::<i64,str>::Ok(n)=>n,_=>0};
             }
             return sum;
         }
@@ -196,14 +196,14 @@ fn propagation_boundaries_and_scopes() {
     );
     check(
         r#"fn main()->i64{
-        let result:Result<Result<i64,str>,u8>=try{Result<i64,str>::Err("data")};
-        return match result{Result<Result<i64,str>,u8>::Ok(Result<i64,str>::Err(_))=>1,_=>0};
+        let result:Result<Result<i64,str>,u8>=try{Result::<i64,str>::Err("data")};
+        return match result{Result::<Result<i64,str>,u8>::Ok(Result::<i64,str>::Err(_))=>1,_=>0};
     }"#,
         Ok(Value::I64(1)),
     );
     check(
         r#"fn main()->i64{
-        let _=try{let _=Result<bool,i64>::Ok(true)?; Vec<i64>()[0]};
+        let _=try{let _=Result::<bool,i64>::Ok(true)?; Vec::<i64>()[0]};
         return 1;
     }"#,
         Err(Trap::Bounds),
@@ -215,7 +215,7 @@ fn nested_variant_patterns() {
     check(
         "fn extract_value(x:Result<Option<i64>,str>)->i64{
         return match x{.Ok(.Some(n))=>n,.Ok(.None)=>0,.Err(_)=>-1};}
-        fn main()->i64{return extract_value(Result<Option<i64>,str>::Ok(Option<i64>::Some(42)));}",
+        fn main()->i64{return extract_value(Result::<Option<i64>,str>::Ok(Option::<i64>::Some(42)));}",
         Ok(Value::I64(42)),
     );
 }
@@ -266,7 +266,7 @@ fn suspend_import_needs_register_vm() {
 fn optional_results_preserve_payloads_and_fuel() {
     check(
         r#"fn main()->i64 {
-            let value:Result<i64,u8> = Option<i64>::Some(42).ok_or_else(|| 1);
+            let value:Result<i64,u8> = Option::<i64>::Some(42).ok_or_else(|| 1);
             let next:Result<i64,str> = value.or_else(|_| .Err("bad"));
             let nested:Option<Result<i64,str>> = .Some(next);
             let recovered = nested.transpose().transpose().ok_or("missing").flatten();
@@ -276,7 +276,7 @@ fn optional_results_preserve_payloads_and_fuel() {
     );
     check(
         r#"fn main()->i64 {
-            let a:Result<i64,u8> = Option<i64>::None.ok_or(7);
+            let a:Result<i64,u8> = Option::<i64>::None.ok_or(7);
             a.err().or_else(|| .Some(0)).map(|e| i64(e)).unwrap_or(0)
         }"#,
         Ok(Value::I64(7)),

@@ -59,7 +59,7 @@ pub fn save_settings(settings: Settings) -> Result<str, str> {
 pub fn apply_edit(current: &mut Settings, edit: Edit) -> Result<Settings, str> {
     let saved = update(edit)?;
     current.set(saved);
-    Result<Settings, str>::Ok(saved)
+    Result::<Settings, str>::Ok(saved)
 }
 
 // The editor keeps this handler between UI events.

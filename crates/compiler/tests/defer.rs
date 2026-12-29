@@ -64,8 +64,8 @@ fn propagate_to_function_and_try() {
     import fn release(id:i64);
     fn fail()->Result<i64,str>{
         defer release(3);
-        let _=Result<i64,str>::Err("bad")?;
-        Result<i64,str>::Ok(0)
+        let _=Result::<i64,str>::Err("bad")?;
+        Result::<i64,str>::Ok(0)
     }
     fn main()->bool{
         defer release(1);
@@ -357,7 +357,7 @@ fn cancel_only_drains_target_lanes() {
         r#"
         import fn release(id:i64);
         fn worker(c:Channel<i64>){defer release(1);defer release(2);let _=c.recv();}
-        fn main()->i64{defer release(3);let h=spawn worker(Channel<i64>(0));yield;h.cancel();release(4);42}
+        fn main()->i64{defer release(3);let h=spawn worker(Channel::<i64>(0));yield;h.cancel();release(4);42}
     "#,
         |vm, events| {
             assert_eq!(vm.call("main", &[], 500), Ok(Value::I64(42)));

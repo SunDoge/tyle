@@ -27,8 +27,8 @@ struct Editor {
 const CODEC: &str = r#"
 pub fn decode(data:str)->Option<Prefs> {
     match json::decode(Prefs,data) {
-        .Ok(p) => Option<Prefs>::Some(p),
-        .Err(_) => Option<Prefs>::None,
+        .Ok(p) => Option::<Prefs>::Some(p),
+        .Err(_) => Option::<Prefs>::None,
     }
 }
 pub fn encode(p:Prefs)->str { json::encode(p).unwrap_or("") }

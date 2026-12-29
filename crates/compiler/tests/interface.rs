@@ -69,7 +69,7 @@ fn multiple_bounds_and_method_results() {
         interface Ready{fn ready()->bool;}
         struct S{}
         impl S{
-            fn values(self)->Vec<i64>{return Vec<i64>(1,2,3);}
+            fn values(self)->Vec<i64>{return Vec::<i64>(1,2,3);}
             fn ready(self)->bool{return true;}
         }
         fn total<T: Values + Ready>(x:T)->i64{

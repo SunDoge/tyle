@@ -6,7 +6,7 @@ fn parity() {
     for src in [
         include_str!("../../../examples/sum.tyl"),
         "struct S{} impl S{fn a(self){}}fn main()->bool{type_info(S).methods.len()>2}",
-        "fn main()->bool{let a=Vec<i64>(1,2);a.content_eq(Vec<i64>(1,2)) && a.get(2).is_none()}",
+        "fn main()->bool{let a=Vec::<i64>(1,2);a.content_eq(Vec::<i64>(1,2)) && a.get(2).is_none()}",
         include_str!("../../../examples/refs.tyl"),
         "struct S{a:i64,b:i64}fn bump(p:&mut S){p.a+=1;}fn main()->i64{let mut s=S{a:40,b:0};bump(&mut s);let mut v=s;v.b=1;v.a+v.b}",
         "struct P{x:i64}struct S{p:P}fn main()->i64{let mut s=S{p:P{x:0}};s.p=P{x:42};s.p.x}",
@@ -14,8 +14,8 @@ fn parity() {
         include_str!("../../../examples/branches.tyl"),
         "fn main()->i64{let x=if true {42}else{1/0};x}",
         "fn f(a:i64,b:i64)->i64{a*10+b} fn main()->i64{f(b:2,a:4)}",
-        r#"#[pure] fn valid(x:i64)->bool{0<x} struct S{#[json(default=1,validate=valid)] x:i64} fn main()->bool{json::decode(Vec<S>,"[{},{}]").is_ok()}"#,
-        r#"fn main()->bool{let x=Vec<i64>(3,1).sort();"${x[0]:02x}"=="01"}"#,
+        r#"#[pure] fn valid(x:i64)->bool{0<x} struct S{#[json(default=1,validate=valid)] x:i64} fn main()->bool{json::decode(Vec::<S>,"[{},{}]").is_ok()}"#,
+        r#"fn main()->bool{let x=Vec::<i64>(3,1).sort();"${x[0]:02x}"=="01"}"#,
         include_str!("../../../examples/numbers.tyl"),
         include_str!("../../../examples/pure.tyl"),
         include_str!("../../../examples/iterators.tyl"),
@@ -30,7 +30,7 @@ fn parity() {
         "fn main()->i64{let mut n=0;for i in 1..=10{if i==2{continue;}if i==6{break;}n=n+i;}return n;}",
         "fn main()->i64{return (1..=10).rev().sum();}",
         "fn main()->i64{let mut s=0; for i in 0..12 {s=s+i;}return s;}",
-        "fn main()->i64{let mut s=0;for (k,v) in Map<i64,i64>().put(2,3){s=s+k*v;}return s;}",
+        "fn main()->i64{let mut s=0;for (k,v) in Map::<i64,i64>().put(2,3){s=s+k*v;}return s;}",
         include_str!("../../../examples/types.tyl"),
         include_str!("../../../examples/build.tyl"),
         include_str!("../../../examples/json.tyl"),
@@ -359,11 +359,11 @@ fn fused_arithmetic_and_map_reads_match_wasm_at_every_fuel_boundary() {
             [I(7), I(i64::MAX - 4), I(1)],
         ),
         (
-            "fn run(n:i64,x:i64,y:i64)->i64{let d=Map<i64,i64>().put(x,y);let mut a=0;let mut i=0;while i<n{a=a+d[i&x];i=i+1;}a}",
+            "fn run(n:i64,x:i64,y:i64)->i64{let d=Map::<i64,i64>().put(x,y);let mut a=0;let mut i=0;while i<n{a=a+d[i&x];i=i+1;}a}",
             [I(4), I(0), I(42)],
         ),
         (
-            "fn run(n:i64,x:i64,y:i64)->i64{Map<i64,i64>().put(x,y)[n]}",
+            "fn run(n:i64,x:i64,y:i64)->i64{Map::<i64,i64>().put(x,y)[n]}",
             [I(1), I(0), I(42)],
         ),
     ] {

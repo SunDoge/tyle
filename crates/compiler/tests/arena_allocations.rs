@@ -26,7 +26,7 @@ fn warm_arena_and_batched_collection() {
         fn view(s:str)->bytes { return s.bytes(); }
         fn main()->i64{
             let a="a"+"b";
-            let m=Map<str,i64>().put(a,40);
+            let m=Map::<str,i64>().put(a,40);
             let n=m.put("ab",2);
             let xs=n.keys().push("c");
             return m[xs[0]]+n[a];

@@ -9,6 +9,7 @@ pub(crate) enum Attribute {
     Test { ignored: bool, case: bool },
     TestTemplate { ignored: bool },
     TypePosition,
+    GenericType { explicit: bool },
     NoEscape,
     NoSuspend,
     Sendable,

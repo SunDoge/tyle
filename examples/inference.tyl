@@ -10,7 +10,7 @@ fn identity<T>(x: T) -> T {
 }
 
 fn empty<T>() -> Vec<T> {
-    return Vec<T>();
+    return Vec::<T>();
 }
 
 fn main() -> Width {

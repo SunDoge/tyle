@@ -16,9 +16,9 @@ fn explicit_and_contextual() {
         fn score(m:Map<str,Row>)->i64{m["Jane"].n}
         fn empty()->Map<bool,i64>{.{}}
         fn main()->i64{
-            let a=Map<str,i64>{"Ada":40,};
+            let a=Map::<str,i64>{"Ada":40,};
             let b:Map<u8,i64>=.{255:1,};
-            let c=Map<bool,i64>{true:1,false:3};
+            let c=Map::<bool,i64>{true:1,false:3};
             score(.{"Jane":.{n:a["Ada"]}})+b[255]+c[true]+empty().len()
         }"#,
         42,
@@ -46,7 +46,7 @@ fn computed_keys_preserve_order_and_replace_in_place() {
     check(
         r#"fn next(p:&mut i64)->i64{p.set(p.get()+1);p.get()}
         fn main()->i64{let mut n=0;let p=&mut n;
-        let m=Map<i64,i64>{next(p):next(p),next(p):next(p)};
+        let m=Map::<i64,i64>{next(p):next(p),next(p):next(p)};
         m[1]*10+m[3]}"#,
         24,
     );
@@ -55,18 +55,18 @@ fn computed_keys_preserve_order_and_replace_in_place() {
 #[test]
 fn reject_invalid_maps() {
     for entries in [
-        r#"Map<str,i64>{"x":1,"x":2}"#,
-        "Map<i64,i64>{0:1,-0:2}",
-        "Map<bool,i64>{true:1,true:2}",
+        r#"Map::<str,i64>{"x":1,"x":2}"#,
+        "Map::<i64,i64>{0:1,-0:2}",
+        "Map::<bool,i64>{true:1,true:2}",
     ] {
         let src = format!("fn main(){{let m={entries};}}");
         assert_eq!(compile(src.as_bytes()).unwrap_err().code, "E271", "{src}");
     }
     for src in [
-        r#"fn f(){let m=Map<str,i64>{2:3};}"#,
+        r#"fn f(){let m=Map::<str,i64>{2:3};}"#,
         r#"fn f(){let m:Map<str,i64>=.{"x":true};}"#,
         "fn f(){let m=.{1:2};}",
-        "fn f(){let m=Map<i64,i64>(1,2);}",
+        "fn f(){let m=Map::<i64,i64>(1,2);}",
         "fn f(x:i64){let m:Map<i64,i64>=.{x};}",
     ] {
         assert!(compile(src.as_bytes()).is_err(), "{src}");
@@ -76,7 +76,7 @@ fn reject_invalid_maps() {
 #[test]
 fn defaults_and_constants() {
     check(
-        r#"const A=Map<str,i64>{"n":40};
+        r#"const A=Map::<str,i64>{"n":40};
         fn get(m:Map<str,i64>=.{"x":2})->i64{m["x"]}
         fn main()->i64{A["n"]+get()}"#,
         42,
@@ -102,7 +102,7 @@ fn native_map_signature_requires_complete_typed_pairs() {
 fn large_literal_and_dynamic_text_collision() {
     let entries = (0..100).map(|n| format!("{n}:{n},")).collect::<String>();
     check(
-        &format!("fn main()->i64{{let m=Map<i64,i64>{{{entries}}};m.len()+m[99]}}"),
+        &format!("fn main()->i64{{let m=Map::<i64,i64>{{{entries}}};m.len()+m[99]}}"),
         199,
     );
     check(

@@ -5,7 +5,7 @@ struct Packet { name: str, items: Vec<i64>, weights: Map<str,i64> }
 enum Event { Data(Packet), Empty }
 #[sendable]
 pub fn build(n: i64) -> Event {
-    Event::Data(Packet {name: "row", items: Vec<i64>(n, 2), weights: Map<str,i64>().put("row", 2)})
+    Event::Data(Packet {name: "row", items: Vec::<i64>(n, 2), weights: Map::<str,i64>().put("row", 2)})
 }
 #[sendable]
 pub fn handle(event: Event) -> i64 {
@@ -136,7 +136,7 @@ fn data_types_round_trip_and_atom_identity_is_local() {
     let s = Host::new().compile(r#"
         struct Data { a: Array<i64,2>, t:type, key:atom, b:bytes, v:Option<str> }
         pub fn make()->Data {
-            Data {a:[9223372036854775807,-1], t:Data, key:"x".intern(), b:"雪".bytes(), v:Option<str>::Some("雪")}
+            Data {a:[9223372036854775807,-1], t:Data, key:"x".intern(), b:"雪".bytes(), v:Option::<str>::Some("雪")}
         }
         pub fn check(d:Data)->bool {
             d.a[0] == 9223372036854775807 && d.a[1] == -1 && d.key == "x".intern() &&
@@ -209,7 +209,7 @@ fn repeated_receives_reclaim_previous_message_under_pressure() {
         })
         .compile(
             r#"
-        pub fn build()->Vec<str> { Vec<str>("a","b","c") }
+        pub fn build()->Vec<str> { Vec::<str>("a","b","c") }
         pub fn handle(xs:Vec<str>)->i64 {xs.len()}
       "#,
         )

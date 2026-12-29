@@ -267,7 +267,7 @@ pub(crate) fn check() {
     for invalid in [
         r#"fn view()->Element{confirm(42,.Accept)}"#,
         r#"fn view()->Element{confirm("ok",.Missing)}"#,
-        r#"fn view()->Element{.Row(4.0,Vec<i64>(1))}"#,
+        r#"fn view()->Element{.Row(4.0,Vec::<i64>(1))}"#,
     ] {
         assert!(surface.compile(invalid).is_err())
     }
@@ -277,8 +277,8 @@ pub(crate) fn check() {
         fn child(k:str)->Element{.Text(k,"before")}
         pub fn view(duplicate:bool)->Element {
             let key=if duplicate {"first"}else{"second"};
-            let row:Element=.Row(2.0,Vec<Element>(child("first"),child(key)));
-            .Column(1.0,Vec<Element>(confirm("OK",.Accept),row))
+            let row:Element=.Row(2.0,Vec::<Element>(child("first"),child(key)));
+            .Column(1.0,Vec::<Element>(confirm("OK",.Accept),row))
         }
         pub fn edits(key:str){
             patch("second","updated");

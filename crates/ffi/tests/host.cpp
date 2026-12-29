@@ -16,8 +16,8 @@ static int32_t offset(uint64_t user, const TyleValue *args, size_t n,
 int main() {
     constexpr std::string_view src = R"(
         pub fn checked(x:i64)->Result<Option<i64>,str> {
-            if x<0 {return Result<Option<i64>,str>::Err("negative");}
-            Result<Option<i64>,str>::Ok(Option<i64>::Some(x))
+            if x<0 {return Result::<Option<i64>,str>::Err("negative");}
+            Result::<Option<i64>,str>::Ok(Option::<i64>::Some(x))
         }
         import fn offset(x: i64) -> i64;
         pub fn compute(x: i64) -> i64 { offset(x) }

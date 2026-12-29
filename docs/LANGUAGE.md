@@ -20,6 +20,24 @@
 | 并发和清理 | 普通调用可以挂起，`spawn` 启动任务，`select` 等待任务、通道和宿主操作，`yield` 让出执行权，宿主驱动。块内 `defer` 只登记同步 void 导入 |
 | 模块与权限 | 项目使用 `tyle.toml`、`import` 和 `pub`。`import fn` 需宿主授权，公开可见性不授予能力 |
 
+## 显式泛型实参
+
+声明和类型位置使用 `<T>`。表达式和模式里显式指定泛型实参时使用 `::<T>`（turbofish），包括构造容器、构造或匹配枚举、传递类型值。尖括号内是类型位置，因此嵌套类型只在最外层写一次 `::`。推导和上下文简写保持不变。
+
+```tyl
+fn main() -> bool {
+    let rows: Vec<Vec<i64>> = Vec::<Vec<i64>>([42]);
+    let data = Map::<str, i64>{"answer": rows[0][0]};
+    let x: Option<i64> = .Some(data["answer"]);
+    match x {
+        Option::<i64>::Some(n) => n == 42 && type_of(rows) == Vec::<Vec<i64>>,
+        .None => false,
+    }
+}
+```
+
+迁移旧脚本时，将构造表达式 `Vec<i64>()` 改为 `Vec::<i64>()`，将 `Option<i64>::Some(x)` 改为 `Option::<i64>::Some(x)`。类型标注、类型别名右侧和泛型约束仍写 `Vec<i64>` 等类型名。直接作为值传入时写 `json::decode(Vec::<i64>, text)`。错误码 E272 指示类型与表达式位置的拼写混用。
+
 ## 类型值和求值时机
 
 | 表达式 | 布局与求值约束 |
@@ -91,11 +109,11 @@ fn find_pair(target: i64) -> Option<i64> {
         for x in 1..10 {
             for y in 1..10 {
                 if x * y == target {
-                    break 'search Option<i64>::Some(x * 10 + y);
+                    break 'search Option::<i64>::Some(x * 10 + y);
                 }
             }
         }
-        break Option<i64>::None;
+        break Option::<i64>::None;
     }
 }
 ```
@@ -181,7 +199,7 @@ fn main() -> i64 {
 
 | 类型 | 长度和存储 | 初始化示例 |
 | --- | --- | --- |
-| `Vec<T>` | 动态长度，堆上保存，`push` 返回新值 | `let xs: Vec<i64> = [1, 2];` 或 `Vec<i64>()` |
+| `Vec<T>` | 动态长度，堆上保存，`push` 返回新值 | `let xs: Vec<i64> = [1, 2];` 或 `Vec::<i64>()` |
 | `Array<T, N>` | 长度属于类型，按值内联存储 | `let rgb: Array<u8, 3> = [1, 2, 3];` |
 
 没有目标类型时，`[1, 2]` 推导为 `Vec<i64>`，重复形式 `[0; 2]` 推导为 `Array<i64, 2>`。显式的参数、返回值或局部类型可以为字面量指定容器。已有的 Vec 和 Array 之间没有隐式转换。空字面量 `[]` 需要 `Vec<T>` 上下文。列表按源码顺序求值，`[expr; N]` 只求值一次，再复制所得的值。紧接参数列表的 `[x] |i| x[i]` 仍表示显式捕获闭包。
@@ -208,14 +226,14 @@ VM 可以共享尚未修改的存储。当前下标写入会复制路径上的�
 
 ```tyl
 fn main() -> i64 {
-    let scores = Map<str, i64>{"Ada": 40, "Lin": 2,};
+    let scores = Map::<str, i64>{"Ada": 40, "Lin": 2,};
     let names = scores.keys();
-    let values = Vec<i64>().push(scores[names[0]]).push(2);
+    let values = Vec::<i64>().push(scores[names[0]]).push(2);
     values.iter().sum()
 }
 ```
 
-Map 字面量用 `Map<K, V>{key: value, ...}`，允许空表和尾随逗号。已知目标类型时可以简写成 `.{...}`。例如下面的 `key` 会读取变量，字符串键需要引号。
+Map 字面量用 `Map::<K, V>{key: value, ...}`，允许空表和尾随逗号。已知目标类型时可以简写成 `.{...}`。例如下面的 `key` 会读取变量，字符串键需要引号。
 
 ```tyl
 fn scores(key: str) -> Map<str, i64> {
@@ -224,7 +242,7 @@ fn scores(key: str) -> Map<str, i64> {
 }
 ```
 
-每项先求键再求值，按书写顺序各执行一次。重复的整数、布尔、字符串或字节串字面量键会报 E271。计算出的键发生冲突时，后值覆盖前值，保留首次插入的位置。空表也可以写成 `Map<K, V>()`。
+每项先求键再求值，按书写顺序各执行一次。重复的整数、布尔、字符串或字节串字面量键会报 E271。计算出的键发生冲突时，后值覆盖前值，保留首次插入的位置。空表也可以写成 `Map::<K, V>()`。
 
 在 VM 中可以通过 `..` 组合配置。每个表达式按从左到右的顺序求值一次。Vec 展开同型 Vec，定长 Array 和重复初始化不接受展开。Map 可在任意位置展开同型表，冲突时后值覆盖前值，保留首次插入顺序。显式写两次同一个字面量键仍报 E271。结构体的 `..base` 仍放在最后，只补全缺少的字段。
 
@@ -356,7 +374,7 @@ fn extract_value(x: Result<Option<i64>, str>) -> i64 {
 }
 ```
 
-- 每层的 `.变体` 只在当前被匹配的枚举类型中查找。上例的 `.Ok` 来自 Result，`.Some` 来自 Ok 的载荷 Option。也可保留完整的 `Option<i64>::Some(n)`。构造规则见[枚举构造](#枚举构造)。
+- 每层的 `.变体` 只在当前被匹配的枚举类型中查找。上例的 `.Ok` 来自 Result，`.Some` 来自 Ok 的载荷 Option。也可保留完整的 `Option::<i64>::Some(n)`。构造规则见[枚举构造](#枚举构造)。
 - 枚举具名载荷和结构体模式都允许同名绑定。`.Done { code, .. }` 在 [Build 示例](../examples/build.tyl) 中等价于 `Build::Done { code: code, rebuilt: _ }`。重命名写 `.Done { code: n, .. }`。绑定只在该分支的守卫和结果中可见。
 - `..` 只能出现在具名模式末尾，忽略的字段按通配符参与穷尽检查。未写 `..` 时必须列出全部字段。重复字段、未知字段、`.Done { .., code }` 和 `.Some(..)` 均报错。
 
@@ -463,7 +481,7 @@ struct Update { label: str, rows: Vec<i64> }
 
 #[sendable]
 pub fn prepare(n: i64) -> Update {
-    Update { label: "rows", rows: Vec<i64>(n, n + 2) }
+    Update { label: "rows", rows: Vec::<i64>(n, n + 2) }
 }
 
 #[sendable]
@@ -510,14 +528,14 @@ fn worker(progress: Channel<i64>) -> i64 {
 }
 
 fn main() -> i64 {
-    let progress = Channel<i64>(0);
+    let progress = Channel::<i64>(0);
     let job: Task<i64> = spawn worker(progress);
     let message = progress.recv();
     message.unwrap_or(0) + job.join()
 }
 ```
 
-- `Channel<T>(capacity)` 接受非负 i64。容量为零时发送和接收双方同时就绪才能交接。正容量使用有界 FIFO，满时发送方等待，空时接收方等待。传参和赋值共享同一通道。通道不能跨 Isolate 传递。
+- `Channel::<T>(capacity)` 接受非负 i64。容量为零时发送和接收双方同时就绪才能交接。正容量使用有界 FIFO，满时发送方等待，空时接收方等待。传参和赋值共享同一通道。通道不能跨 Isolate 传递。
 - `send(value)` 接受 T，返回 void。`recv()` 返回 Option<T>。`close()` 关闭发送端，接收方读完缓冲后得到 None。重复关闭、关闭后发送或关闭时仍有等待中的发送都会触发 ChannelClosed。
 - `join()`、`send()` 和 `recv()` 只挂起当前任务。没有可运行任务或可唤醒任务的宿主请求时，仍有本地等待会触发 Deadlock。脚本可用 `select` 的 `else` 做非阻塞探测。
 - 当前限寄存器 VM。运行 `cargo run -q -p tyle-cli -- run examples/channels.tyl` 查看[混合等待示例](../examples/channels.tyl)，输出 42。
@@ -646,7 +664,7 @@ fn port(config: Map<str, i64>) -> Result<i64, str> {
 }
 
 fn main() -> i64 {
-    port(Map<str, i64>()).unwrap_or_else(|_| 8080)
+    port(Map::<str, i64>()).unwrap_or_else(|_| 8080)
 }
 ```
 
@@ -697,7 +715,7 @@ opaque 的 impl 内可同时声明宿主导入和普通脚本方法。导入方�
 fn count(data: bytes) -> Result<i64, str> {
     let s = str.from_utf8(data)?;
     let n = s.chars().fold(0, |acc, _| acc + 1);
-    return Result<i64, str>::Ok(n);
+    return Result::<i64, str>::Ok(n);
 }
 ```
 
@@ -974,7 +992,7 @@ fn main() -> bool {
 #[pure]
 fn validate<T>(kind: Type<T>, data: T) -> Result<type, str> {
     let _ = schema::validate(data)?;
-    Result<type, str>::Ok(kind)
+    Result::<type, str>::Ok(kind)
 }
 ```
 

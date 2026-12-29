@@ -123,7 +123,7 @@ fn declarations_and_labels_have_different_namespaces() {
     }
     assert_eq!(
         run(
-            "type value=i64;enum E{value}struct S<T>{T:T,value:value}fn main()->i64{let s=S<i64>{T:40,value:2};return match E::value{E::value=>s.T+s.value};}"
+            "type value=i64;enum E{value}struct S<T>{T:T,value:value}fn main()->i64{let s=S::<i64>{T:40,value:2};return match E::value{E::value=>s.T+s.value};}"
         ),
         Value::I64(42)
     );
@@ -149,7 +149,7 @@ fn numeric_constraints_are_exact_in_both_directions() {
             "E229",
         );
     }
-    for pair in ["Vec<f64>(0.25),1", "1,Vec<f64>(0.25)"] {
+    for pair in ["Vec::<f64>(0.25),1", "1,Vec::<f64>(0.25)"] {
         let params = if pair.starts_with("1,") {
             "x:T,xs:Vec<T>"
         } else {
@@ -202,12 +202,12 @@ fn propagation_statements_must_yield_void() {
     let src = r#"
         fn done() {}
         fn step(ok: bool) -> Result<void, i64> {
-            if ok { return Result<void, i64>::Ok(done()); }
-            Result<void, i64>::Err(19)
+            if ok { return Result::<void, i64>::Ok(done()); }
+            Result::<void, i64>::Err(19)
         }
         fn compute(ok: bool) -> Result<i64, i64> {
             step(ok)?;
-            Result<i64, i64>::Ok(23)
+            Result::<i64, i64>::Ok(23)
         }
         fn number(ok: bool) -> i64 {
             match compute(ok) { .Ok(v) => v, .Err(code) => code }
@@ -216,7 +216,57 @@ fn propagation_statements_must_yield_void() {
     "#;
     assert_eq!(run(src), Value::I64(42));
     reject(
-        "fn bad()->Result<i64,i64>{Result<i64,i64>::Ok(1)?; Result<i64,i64>::Ok(2)}",
+        "fn bad()->Result<i64,i64>{Result::<i64,i64>::Ok(1)?; Result::<i64,i64>::Ok(2)}",
         "E232",
+    );
+}
+
+#[test]
+fn explicit_generic_types_follow_expression_context() {
+    assert_eq!(
+        run(r#"
+        struct Pair<T>{left:T,right:T}
+        enum Item<T>{Value(T),Empty}
+        fn wrap<T>(x:T)->Vec<T>{Vec::<T>(x)}
+        fn main()->bool{
+            let v:Vec<Vec<i64>>=Vec::<Vec<i64>>(wrap::<i64>(21));
+            let p=Pair::<i64>{left:v[0][0],right:21};
+            let m=Map::<str,Item<i64>>{"x":Item::<i64>::Value(p.left+p.right)};
+            let ok=match m["x"] {Item::<i64>::Value(n)=>n==42,Item::<i64>::Empty=>false};
+            ok && type_of(v)==Vec::<Vec<i64>>
+        }"#),
+        Value::Bool(true)
+    );
+    for source in [
+        "fn f()->Vec<i64>{Vec<i64>()}",
+        "fn f()->Map<str,i64>{Map<str,i64>{}}",
+        "fn f()->Option<i64>{Option<i64>::None}",
+        "fn f()->type{Vec<i64>}",
+        "fn f(x:Vec::<i64>)->i64{0}",
+        "fn f()->Vec::<i64>{[]}",
+        "fn f()->Vec<Vec::<i64>>{[]}",
+        "type V=Vec::<i64>;",
+        "fn unused<T>(x:Vec::<T>)->T{x[0]}",
+        "fn unused<T>(x:T)->Option::<T>{.Some(x)}",
+        "fn f()->Vec<Vec<i64>>{Vec::<Vec::<i64>>()}",
+        "fn f(x:Option<i64>)->i64{match x {Option<i64>::Some(n)=>n,_=>0}}",
+    ] {
+        reject(source, "E272");
+    }
+}
+
+#[test]
+fn generic_aliases_and_type_values() {
+    assert_eq!(
+        run(r#"
+        const SIZE=1+2;
+        type Items=Vec<i64>;
+        fn main()->bool{
+            let v:Items=Items(1);
+            let r=json::decode(Vec::<i64>,"[42]");
+            type_of(v)==Vec::<i64> && r.is_ok() && Array::<i64,SIZE>==type_of([1;3])
+        }
+    "#),
+        Value::Bool(true)
     );
 }

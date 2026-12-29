@@ -48,14 +48,14 @@ fn all_fuel_boundaries_match_unsliced_execution() {
         "fn inc(n:i64)->i64{n+1} fn main()->i64{inc(9223372036854775807)}",
         "fn main()->i64{let mut x=13;let mut i=0;while i<10{if x<127{x=x*3+7;}else{x=x-97;}i=i+1;}x}",
         "fn inc(x:i64,y:i64)->i64{x+y}fn main()->i64{let mut x=0;while x<10{x=inc(x,1);}x}",
-        "fn main()->i64{let d=Map<i64,i64>().put(0,1);let mut x=0;let mut i=0;while i<6{x=x+d[i&0];i=i+1;}x}",
+        "fn main()->i64{let d=Map::<i64,i64>().put(0,1);let mut x=0;let mut i=0;while i<6{x=x+d[i&0];i=i+1;}x}",
         "fn main()->i64{let mut x=13;let mut i=0;while i<10{x=(x+i)^(x&127);i=i+1;}x}",
         include_str!("../../../examples/tasks.tyl"),
         "fn main()->i64{let mut a=3;for i in 0..14{a=(a+i)*3-a*2;}a}",
         include_str!("../../../examples/sum.tyl"),
         "fn fib(n:i64)->i64{if n<2{return n;}fib(n-1)+fib(n-2)} fn main()->i64{fib(6)}",
         "fn main()->i64{(0..30).filter(|i|i<15).map(|n|n*n).sum()}",
-        "fn main()->i64{let a=Vec<i64>(1,2,3,4,5);a[3]}",
+        "fn main()->i64{let a=Vec::<i64>(1,2,3,4,5);a[3]}",
         "fn main()->i64{let mut i=0;while i<5{i=i+1;} i/0}",
     ] {
         let m = compile(source.as_bytes()).unwrap();

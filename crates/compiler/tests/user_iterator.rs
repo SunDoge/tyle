@@ -72,7 +72,7 @@ fn mutation_and_iteration_must_be_well_typed() {
     }
     for src in [
         "struct S{} impl S{fn next(self)->i64{1}} fn f(s:S){for n in s{}}",
-        "struct S{} impl S{fn next(self,x:i64)->Option<i64>{Option<i64>::None}} fn f(s:S){for n in s{}}",
+        "struct S{} impl S{fn next(self,x:i64)->Option<i64>{Option::<i64>::None}} fn f(s:S){for n in s{}}",
     ] {
         assert!(compile(src.as_bytes()).is_err());
     }
@@ -87,7 +87,7 @@ fn prelude_iterator_and_generic_assertions() {
     );
     assert_eq!(run(&src, 5000), Ok(Value::I64(12)));
     let query = src.replace("fn main() -> i64 {", "fn run() -> i64 {")
-        + "fn main()->bool{implements(&mut Counter,Iterator<i64>) && !implements(Counter,Iterator<i64>)}";
+        + "fn main()->bool{implements(&mut Counter,Iterator::<i64>) && !implements(Counter,Iterator::<i64>)}";
     assert_eq!(run(&query, 5000), Ok(Value::Bool(true)));
 }
 

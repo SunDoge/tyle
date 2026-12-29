@@ -379,6 +379,17 @@ pub fn command(check: bool, mut paths: Vec<PathBuf>) -> ExitCode {
 mod tests {
     use super::*;
     #[test]
+    fn turbofish_preserves_nested_type_arguments() {
+        let src = "fn main()->bool{let v:Vec<Option<i64>>=Vec :: < Option<i64> > (Option :: < i64 > :: Some(1));v.len()<2}";
+        let out = format(src).unwrap();
+        assert!(
+            out.contains("Vec::<Option<i64>>(Option::<i64>::Some(1))"),
+            "{out}"
+        );
+        assert_eq!(format(&out).unwrap(), out);
+        tyle_compiler::compile(out.as_bytes()).unwrap();
+    }
+    #[test]
     fn operators_remain_adjacent() {
         let src = "fn main()->i64{let mut n=1;n<<=2;n|=3;if !false&&n>=2||n<=1{n+=1;}n>>1}";
         let out = format(src).unwrap();

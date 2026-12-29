@@ -106,7 +106,7 @@ fn opaque_aliases_and_gc_roots() {
         type Handle = Window;
         fn same(x:Handle,y:Window)->bool {return x == y;}
         fn kind(x:Handle)->bool {return type_of(x) == Window;}
-        fn wrap(x:Handle)->Option<Handle> {return Option<Handle>::Some(x);}
+        fn wrap(x:Handle)->Option<Handle> {return Option::<Handle>::Some(x);}
         fn image(x:Image)->Image{return x;}
     "#,
     )
@@ -166,7 +166,7 @@ fn opaque_identity_and_contracts() {
         opaque Image;
         fn same(a:Window,b:Window)->bool { a == b }
         fn kind(a:Window)->bool { type_of(a) == Window }
-        fn wrap(a:Window)->Option<Window> { Option<Window>::Some(a) }
+        fn wrap(a:Window)->Option<Window> { Option::<Window>::Some(a) }
     "#,
     )
     .unwrap();

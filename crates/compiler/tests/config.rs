@@ -9,13 +9,18 @@ fn spreads() {
         let b=[..a,3,..a];
         let x:Map<str,i64> = .{"k":1,"l":2};
         let y:Map<str,i64> = .{..x,"k":9};
-        let z=Map<str,i64>{"l":5,..y};
+        let z=Map::<str,i64>{"l":5,..y};
         let s=S{a:1,b:2};
         let t:S=.{a:7,..s};
         b[4]+z["l"]+z["k"]+x["k"]+t.b
     }"#;
     assert_eq!(support::run_main::<32>(src, 100000), Ok(Value::I64(16)));
-    for e in ["[..1]", "[..[1],true]", "[..[1];2]", "Map<str,i64>{..[1]}"] {
+    for e in [
+        "[..1]",
+        "[..[1],true]",
+        "[..[1];2]",
+        "Map::<str,i64>{..[1]}",
+    ] {
         assert!(tyle_compiler::compile(format!("fn main(){{let x={e};}}").as_bytes()).is_err());
     }
 }
@@ -68,7 +73,7 @@ fn empty_spreads_and_validation() {
     let src = r#"
 fn main()->bool{
     let a:Vec<i64>=[..[],..[]];
-    let m:Map<str,i64> = .{..Map<str,i64>{},..Map<str,i64>{}};
+    let m:Map<str,i64> = .{..Map::<str,i64>{},..Map::<str,i64>{}};
     m.len()==0 && a.len()==0 && schema::validate_all(a).len()==0
 }"#;
     assert_eq!(support::run_main::<32>(src, 100000), Ok(Value::Bool(true)));
@@ -82,7 +87,7 @@ fn main()->i64{
     let mut n=0;
     let p=&mut n;
     let xs=[next(p),..[next(p)],next(p)];
-    let m=Map<i64,i64>{next(p):next(p),..Map<i64,i64>{next(p):next(p)},next(p):next(p)};
+    let m=Map::<i64,i64>{next(p):next(p),..Map::<i64,i64>{next(p):next(p)},next(p):next(p)};
     xs[0]*100+xs[1]*10+xs[2]+m[4]+m[6]+m[8]+p.get()
 }"#;
     assert_eq!(support::run_main::<32>(src, 100000), Ok(Value::I64(153)));

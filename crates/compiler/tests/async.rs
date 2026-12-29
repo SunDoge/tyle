@@ -121,8 +121,8 @@ fn generic_call_and_propagation() {
     let m = compile(
         br#"fn ready<T>(x:T)->T { yield; return x; }
         fn compute()->Result<i64,str>{
-            let n=ready(Result<i64,str>::Ok(9))?;
-            return Result<i64,str>::Ok(n+1);
+            let n=ready(Result::<i64,str>::Ok(9))?;
+            return Result::<i64,str>::Ok(n+1);
         }
         fn main()->i64{return match compute(){.Ok(n)=>n,.Err(_)=>0};}"#,
     )

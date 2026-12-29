@@ -207,7 +207,7 @@ fn derived_cycle_and_interleaved_tasks_fail_closed() {
         fn read(c:Computed<i64>)->i64 { c.get() }
         fn cycle()->i64{
             let c=computed([] || 1);
-            let looped=Computed<i64>{key:c.key,calculate:[c] || read(c)};
+            let looped=Computed::<i64>{key:c.key,calculate:[c] || read(c)};
             looped.get()
         }
         fn good()->i64{computed([] || 42).get()}

@@ -319,7 +319,7 @@ fn borrowed_export_and_runtime_binding() {
 #[test]
 fn shared_payload_cannot_expand_without_limit() {
     let m = Module::compile(
-        "pub fn repeat(s:str)->Vec<str>{return Vec<str>(s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s);}",
+        "pub fn repeat(s:str)->Vec<str>{return Vec::<str>(s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s);}",
     )
     .unwrap();
     machine!(m, vm);
@@ -407,7 +407,7 @@ fn mapped_array_borrows_strings_from_the_vm() {
         text: &'a str,
     }
     let module = Module::compile(format!(
-        "{}\npub fn rows() -> Vec<Row> {{ let text = \"é 中文\"; Vec<Row>(Row {{text: text}}, Row {{text: text}}) }}",
+        "{}\npub fn rows() -> Vec<Row> {{ let text = \"é 中文\"; Vec::<Row>(Row {{text: text}}, Row {{text: text}}) }}",
         Row::declaration()
     ))
     .unwrap();

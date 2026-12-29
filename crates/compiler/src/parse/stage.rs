@@ -106,7 +106,10 @@ pub(super) fn array_lengths<'a>(
         let mut angles = Vec::new();
         for (i, t) in g.iter().enumerate().skip(1) {
             match t.text {
-                "<" => angles.push(g[i - 1].text == "Array"),
+                "<" => angles.push(
+                    g[i - 1].text == "Array"
+                        || (i >= 2 && g[i - 1].text == "::" && g[i - 2].text == "Array"),
+                ),
                 ">" if g[i - 1].text != "-" => {
                     angles.pop();
                 }
