@@ -30,20 +30,21 @@ jobs:
           git fetch origin --tags
       # Prepare the PR locally so all independent lockfiles land in the same commit.
       - name: Prepare the next release
+        id: prepare
         run: |
           ./scripts/prepare-release.sh
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          echo "title=chore(release): v$version" >> "$GITHUB_OUTPUT"
+          python3 scripts/release-pr-body.py "$version" > "$RUNNER_TEMP/release-body.md"
           if ! git diff --quiet -- Cargo.toml; then
             cargo test --workspace --all-features --locked
           fi
       - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           branch: release-plz-tyle
-          title: "chore: release Tyle"
-          commit-message: "chore: release Tyle"
-          body: |
-            Review CHANGELOG.md and the workspace versions before merging.
-            Merging creates a shared Git tag and a GitHub Release with notes from CHANGELOG.md.
-            No registry packages or binary assets are uploaded.
+          title: ${{ steps.prepare.outputs.title }}
+          commit-message: ${{ steps.prepare.outputs.title }}
+          body-path: ${{ runner.temp }}/release-body.md
           add-paths: |
             Cargo.toml
             Cargo.lock
