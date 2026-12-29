@@ -213,6 +213,7 @@ struct Unit<'a> {
     groups: Vec<Vec<Token<'a>>>,
 }
 struct Graph<'a> {
+    extensions: Option<&'a extension::Compiler>,
     target: Target,
     arena: &'a Bump,
     units: Vec<Unit<'a>>,
@@ -517,7 +518,7 @@ impl Project {
         require_main: bool,
     ) -> Result<VerifiedIr> {
         let arena = Bump::new();
-        let checked = self.check_project(entry, loader, None, &arena)?;
+        let checked = self.check_project(entry, loader, None, &arena, None)?;
         self.finish_ir(checked, require_main, Some(entry), &[])
     }
 
@@ -547,19 +548,21 @@ impl Project {
         prelude: Option<&str>,
     ) -> Result<VerifiedModule> {
         let arena = Bump::new();
-        let checked = self.check_project(entry, loader, prelude, &arena)?;
+        let checked = self.check_project(entry, loader, prelude, &arena, None)?;
         self.finish(checked, require_main, Some(entry), &[])
     }
 
-    fn check_project<'a>(
+    pub(crate) fn check_project<'a>(
         &mut self,
         entry: &'a str,
         loader: &mut dyn Loader,
         prelude: Option<&str>,
         arena: &'a Bump,
+        extensions: Option<&'a extension::Compiler>,
     ) -> Result<Checked<'a>> {
         self.reset();
         let mut graph = Graph {
+            extensions,
             target: self.target,
             arena,
             units: vec![],
@@ -752,7 +755,9 @@ impl<'a> Graph<'a> {
                 package: id.into(),
             });
             let file = project.files.last().unwrap();
-            let cache = if id == self.entry && project.index.is_none() && project.cache.is_none() {
+            let cache = if self.extensions.is_some()
+                || (id == self.entry && project.index.is_none() && project.cache.is_none())
+            {
                 None
             } else {
                 project.syntax_cache.as_mut()
@@ -822,7 +827,7 @@ impl<'a> Graph<'a> {
         self.tokens += count;
         tokens.pop();
         let mut groups = expand::explicit_results(tokens)
-            .and_then(|tokens| project_groups(tokens, self.arena))
+            .and_then(|tokens| project_groups(tokens, self.arena, self.extensions))
             .map_err(relocate)?;
         if let Some(cache) = cache
             && count <= syntax::MAX_FILE_TOKENS
@@ -838,7 +843,11 @@ impl<'a> Graph<'a> {
 
 // Project-only visibility markers on types, fields and methods. The ordinary
 // single-file parser retains its pub fn and pub const grammar.
-fn project_groups<'a>(mut tokens: Vec<Token<'a>>, arena: &'a Bump) -> Result<Vec<Vec<Token<'a>>>> {
+fn project_groups<'a>(
+    mut tokens: Vec<Token<'a>>,
+    arena: &'a Bump,
+    extensions: Option<&extension::Compiler>,
+) -> Result<Vec<Vec<Token<'a>>>> {
     let mut depth = 0usize;
     let mut write = 0;
     for i in 0..tokens.len() {
@@ -877,7 +886,7 @@ fn project_groups<'a>(mut tokens: Vec<Token<'a>>, arena: &'a Bump) -> Result<Vec
         write += 1;
     }
     tokens.truncate(write);
-    expand::group(&tokens, arena)
+    expand::group_with(&tokens, arena, extensions)
 }
 
 #[derive(Clone, Copy)]
@@ -1343,7 +1352,7 @@ impl Project {
         tokens.pop();
         let expanded = expand::explicit_results(tokens.clone())?;
         let groups = if project {
-            project_groups(expanded, arena)?
+            project_groups(expanded, arena, None)?
         } else {
             expand::group(&expanded, arena)?
         };

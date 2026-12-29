@@ -3,11 +3,11 @@ use std::{marker::PhantomData, sync::Arc};
 #[cfg(feature = "incremental")]
 pub use tyle_compiler::IncrementalStats;
 #[cfg(feature = "compiler")]
-pub use tyle_compiler::extension;
-#[cfg(feature = "compiler")]
 pub use tyle_compiler::{
     Diagnostic, Loader, MAX_BYTES, Project, Sources, Target, Width, bundle::Bundle,
 };
+#[cfg(feature = "compiler")]
+pub use tyle_compiler::{extension, vfs};
 mod imports;
 pub use imports::{ImportError, Imported, Imports};
 pub use tyle_macros::{Tyle, export, import, model};
@@ -59,6 +59,8 @@ pub struct Declarations {
     seen: std::collections::BTreeMap<String, &'static str>,
     checks: Vec<CheckType>,
     text: String,
+    #[cfg(feature = "compiler")]
+    public: Vec<fn() -> String>,
     conflict: Option<String>,
 }
 impl Declarations {
@@ -76,6 +78,8 @@ impl Declarations {
             // Stop cycles before visiting children. T::ty checks the resolved
             // layout even for a type used only on the entry point.
             self.checks.push(T::ty);
+            #[cfg(feature = "compiler")]
+            self.public.push(T::public_declaration);
             self.text.push_str(&declaration);
             self.text.push('\n');
         }

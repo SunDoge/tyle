@@ -147,6 +147,31 @@ impl Compiler {
             .map(|(ir, artifacts)| (VerifiedModule::from_ir(ir), artifacts))
     }
 
+    /// Run extensions on a package graph, retaining file offsets in the project.
+    pub fn compile_project(
+        &self,
+        project: &mut Project,
+        entry: &str,
+        loader: &mut dyn Loader,
+    ) -> Result<(VerifiedModule, Artifacts)> {
+        let arena = bumpalo::Bump::new();
+        let extensions = (!self.ids.is_empty()).then_some(self);
+        let checked = project.check_project(entry, loader, None, &arena, extensions)?;
+        let (ir, artifacts) = self.extract(checked)?;
+        Ok((project.lower_verified(ir), artifacts))
+    }
+    pub fn compile_vfs(
+        &self,
+        fs: &dyn vfs::Vfs,
+        entry: &str,
+    ) -> Result<(VerifiedModule, Artifacts)> {
+        self.compile_project(
+            &mut Project::default(),
+            "local",
+            &mut vfs::VfsLoader::new(fs, entry),
+        )
+    }
+
     /// Run registered extensions against verified IR without building VM dispatch.
     pub fn compile_ir(&self, source: impl AsRef<[u8]>) -> Result<(VerifiedIr, Artifacts)> {
         let arena = bumpalo::Bump::new();

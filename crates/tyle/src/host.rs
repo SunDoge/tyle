@@ -85,6 +85,7 @@ impl Binding {
 /// Build a typed module without manually concatenating imports or allocating slots.
 #[must_use]
 pub struct Host {
+    pub(crate) fs: Option<Arc<dyn vfs::Vfs>>,
     #[cfg(feature = "jit")]
     pub(crate) jit: Option<host_jit::Plan>,
     types: Declarations,
@@ -96,6 +97,12 @@ pub struct Host {
     fuel: u64,
     compact: bool,
     invalid: Option<String>,
+}
+pub(crate) fn virtual_path(path: &std::path::Path) -> Result<&str, BindError> {
+    path.to_str().ok_or_else(|| BindError::File {
+        path: path.into(),
+        source: std::io::ErrorKind::InvalidInput.into(),
+    })
 }
 fn check_source_size(size: usize) -> Result<(), BindError> {
     if size > MAX_BYTES {
@@ -114,6 +121,7 @@ impl Default for Host {
         Self {
             #[cfg(feature = "jit")]
             jit: None,
+            fs: None,
             types: Declarations::default(),
             imports: vec![],
             depth: 64,
@@ -154,9 +162,43 @@ impl Host {
         self.compact = true;
         Ok(self.compile(source)?.workspace()?)
     }
+    /// Replace the source provider only. Loading a script grants no runtime I/O.
+    pub fn vfs(mut self, fs: impl vfs::Vfs + 'static) -> Self {
+        self.fs = Some(Arc::new(fs));
+        self
+    }
+
+    pub(crate) fn build_vfs(
+        mut self,
+        project: &mut Project,
+        compiler: &extension::Compiler,
+        path: &str,
+    ) -> Result<(Script, extension::Artifacts), BindError> {
+        let fs = self.fs.take().ok_or(Trap::InvalidHandle)?;
+        self.types.text.clear();
+        for declaration in &self.types.public {
+            self.types.text.push_str(&declaration());
+            self.types.text.push('\n');
+        }
+        let sdk = self.input("")?;
+        let mut loader = vfs::VfsLoader::new(fs.as_ref(), path).with_sdk(&sdk);
+        let (verified, artifacts) = compiler.compile_project(project, "local", &mut loader)?;
+        Ok((self.link(verified)?, artifacts))
+    }
     /// The host reads one bounded UTF-8 module. Scripts gain no file access.
     pub fn load_file(self, path: impl AsRef<std::path::Path>) -> Result<Workspace, BindError> {
-        self.load(&Self::read_source(path.as_ref())?)
+        let path = path.as_ref();
+        if self.fs.is_some() {
+            let mut host = self;
+            host.compact = true;
+            let (script, _) = host.build_vfs(
+                &mut Project::default(),
+                &extension::Compiler::default(),
+                virtual_path(path)?,
+            )?;
+            return Ok(script.workspace()?);
+        }
+        self.load(&Self::read_source(path)?)
     }
     pub(crate) fn read_source(path: &std::path::Path) -> Result<String, BindError> {
         use std::io::Read;

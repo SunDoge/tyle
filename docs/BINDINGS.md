@@ -34,6 +34,7 @@ pub fn config() -> Settings {
 }
 ```
 
+- `Config::<Settings>::new().vfs(fs).load("config.tyl")?` 通过[宿主提供的只读源码树](MODULES.md#宿主提供只读源码树)加载配置及其导入。也可通过 `Config::from_host` 复用设置过 VFS 的宿主。不指定 VFS 时，`.load(path)` 仍按原方式读取单个磁盘文件。
 - `.load_str(source)` 从内存读取。使用 `.context(ctx)` 时，入口改为 `pub fn config(ctx: Context) -> Settings`，Rust 的 Context 同样派生 Tyle。
 - 入口也可返回 `Result<Settings, Vec<ValidationIssue>>`，例如 `.Err([.{path: "port", message: "端口冲突"}])`。脚本只执行一次，成功后再依次运行 Rust 校验。脚本里的 `schema::validate_all` 需要显式调用。
 - `ConfigError::Load` 保留绑定、编译、读取或执行错误。`ConfigError::Validation` 提供文件名和多条问题。直接返回的字面量可以按字段路径定位，行列从 1 开始，字节区间左闭右开。条件分支、函数计算和展开后下标等无法确定来源时，位置可能为空。

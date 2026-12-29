@@ -44,7 +44,7 @@ pub(super) fn body_start(tokens: &[Token]) -> Option<usize> {
 pub(super) fn group<'a>(src: &[Token<'a>], arena: &'a Bump) -> Result<Vec<Tokens<'a>>> {
     group_with(src, arena, None)
 }
-fn group_with<'a>(
+pub(super) fn group_with<'a>(
     src: &[Token<'a>],
     arena: &'a Bump,
     extensions: Option<&extension::Compiler>,

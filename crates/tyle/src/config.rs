@@ -99,6 +99,10 @@ impl<T: Tyle> Config<T> {
 }
 
 impl<T: for<'h> Read<'h>, A: Arguments> Config<T, A> {
+    pub fn vfs(mut self, fs: impl vfs::Vfs + 'static) -> Self {
+        self.host = self.host.vfs(fs);
+        self
+    }
     pub fn validate(mut self, check: impl FnOnce(&T, &mut Vec<ValidationIssue>) + 'static) -> Self {
         self.checks.push(Box::new(check));
         self
@@ -106,24 +110,52 @@ impl<T: for<'h> Read<'h>, A: Arguments> Config<T, A> {
     pub fn load(self, path: impl AsRef<Path>) -> Result<T, ConfigError> {
         let path = path.as_ref();
         let file = path.display().to_string();
+        if self.host.fs.is_some() {
+            let path = host::virtual_path(path).map_err(|source| ConfigError::Load {
+                file,
+                location: None,
+                source,
+            })?;
+            return self.evaluate(path.into(), None);
+        }
         let src = Host::read_source(path).map_err(|source| ConfigError::Load {
             location: None,
             file: file.clone(),
             source,
         })?;
-        self.evaluate(file, &src)
+        self.evaluate(file, Some(&src))
     }
     pub fn load_str(self, src: &str) -> Result<T, ConfigError> {
-        self.evaluate("<config>".into(), src)
+        self.evaluate("<config>".into(), Some(src))
     }
-    fn evaluate(self, file: String, src: &str) -> Result<T, ConfigError> {
+    fn evaluate(self, file: String, input: Option<&str>) -> Result<T, ConfigError> {
+        let mut compiler = extension::Compiler::default();
+        compiler
+            .register_function("config", SourceMap)
+            .map_err(|e| ConfigError::Load {
+                file: file.clone(),
+                location: None,
+                source: e.into(),
+            })?;
+        let mut project = Project::default();
+        let build = match input {
+            Some(src) => self.host.compile_with(&compiler, src),
+            None => self.host.build_vfs(&mut project, &compiler, &file),
+        };
         let err = |source| {
             let span = match &source {
                 BindError::Compile { source } => Some(source.span),
                 BindError::Link { source } if source.span != Span::default() => Some(source.span),
                 _ => None,
             };
+            let mut name = file.clone();
             let location = span.and_then(|span| {
+                let (src, span) = if let Some((path, bytes, local)) = project.locate(span) {
+                    name = path.into();
+                    (std::str::from_utf8(bytes).ok()?, local)
+                } else {
+                    (input?, span)
+                };
                 src.get(span.start..span.end)?;
                 let prefix = &src[..span.start];
                 let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
@@ -131,17 +163,13 @@ impl<T: for<'h> Read<'h>, A: Arguments> Config<T, A> {
                 Some(Box::new(ConfigLocation { span, line, column }))
             });
             ConfigError::Load {
-                file: file.clone(),
+                file: name,
                 location,
                 source,
             }
         };
-        let mut compiler = extension::Compiler::default();
-        compiler
-            .register_function("config", SourceMap)
-            .map_err(|e| err(e.into()))?;
-        let (script, mut artifacts) = self.host.compile_with(&compiler, src).map_err(err)?;
-        let locations = artifacts.take::<SourceMap>("config").unwrap_or_default();
+        let (script, mut artifacts) = build.map_err(err)?;
+        let (origin, mut locations) = artifacts.take::<SourceMap>("config").unwrap_or_default();
         // Resolve the signature before execution. A failing script must never run twice.
         let result = if script
             .module()
@@ -165,6 +193,19 @@ impl<T: for<'h> Read<'h>, A: Arguments> Config<T, A> {
                 errors
             }
             Err(errors) => errors,
+        };
+        let (file, src) = if let Some((path, bytes, _)) = project.locate(origin) {
+            for span in locations.values_mut() {
+                if let Some((_, _, local)) = project.locate(*span) {
+                    *span = local;
+                }
+            }
+            (
+                path.to_owned(),
+                std::str::from_utf8(bytes).unwrap_or_default(),
+            )
+        } else {
+            (file, input.unwrap_or_default())
         };
         // Walk source once, including when many invalid values share one long line.
         let mut sites: Vec<_> = locations.into_iter().collect();
@@ -207,8 +248,8 @@ struct SourceMap;
 type Locations = BTreeMap<String, Span>;
 impl extension::Extension for SourceMap {
     const ATTRIBUTE: &'static str = "config_source";
-    type Artifact = Locations;
-    fn extract(&self, f: extension::FunctionView<'_>) -> Result<Locations, Diagnostic> {
+    type Artifact = (Span, Locations);
+    fn extract(&self, f: extension::FunctionView<'_>) -> Result<Self::Artifact, Diagnostic> {
         let mut map = Locations::new();
         if let Some((last, prefix)) = f.body.split_last()
             && prefix
@@ -218,7 +259,7 @@ impl extension::Extension for SourceMap {
         {
             collect(e, "", &mut map);
         }
-        Ok(map)
+        Ok((f.span, map))
     }
 }
 fn collect(e: &Expr<'_>, path: &str, map: &mut Locations) {

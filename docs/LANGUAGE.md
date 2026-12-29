@@ -229,12 +229,15 @@ fn scores(key: str) -> Map<str, i64> {
 在 VM 中可以通过 `..` 组合配置。每个表达式按从左到右的顺序求值一次。Vec 展开同型 Vec，定长 Array 和重复初始化不接受展开。Map 可在任意位置展开同型表，冲突时后值覆盖前值，保留首次插入顺序。显式写两次同一个字面量键仍报 E271。结构体的 `..base` 仍放在最后，只补全缺少的字段。
 
 ```tyl
-let common = ["src", "tests"];
-let inputs = [..common, "build.rs"];
-let base: Map<str, str> = .{"RUST_LOG": "warn"};
-let env: Map<str, str> = .{..base, "RUST_LOG": "debug"};
-let pattern = r"^src/\d+\.tyl$";
-let template = r#"{"home": "${HOME}"}"#;
+fn main() -> bool {
+    let common = ["src", "tests"];
+    let inputs = [..common, "build.rs"];
+    let base: Map<str, str> = .{"RUST_LOG": "warn"};
+    let env: Map<str, str> = .{..base, "RUST_LOG": "debug"};
+    let pattern = r"^src/\d+\.tyl$";
+    let template = r#"{"home": "${HOME}"}"#;
+    inputs.len() == 3 && env["RUST_LOG"] == "debug"
+}
 ```
 
 原始字符串允许换行，保留反斜杠和 `${...}` 文本。引号两侧的 `#` 数量须一致，最多 255 个。

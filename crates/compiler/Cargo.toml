@@ -29,3 +29,7 @@ incremental = ["dep:postcard", "tyle-ir/bytecode"]
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
 stats_alloc = "0.1.10"
+tempfile = "3"
+
+[target.'cfg(any(unix, windows))'.dependencies]
+cap-std = "4.0.3"

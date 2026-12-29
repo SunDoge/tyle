@@ -4,6 +4,31 @@
 
 项目支持包间 `pub const`、`pub fn`、`pub struct`、`pub enum`、`pub interface` 和 `pub opaque`。结构体字段和固有方法分别写 pub。枚举变体跟随枚举可见性。导入依赖包不会将其中的函数加入根包的强类型宿主导出表。签名检查和字段访问检查见[项目测试](../crates/compiler/tests/project.rs)。私有字段属于源码访问规则，不适合存放依靠字段隐藏保护的秘密。反射和 JSON 仍会处理结构体字段。
 
+## 宿主提供只读源码树
+
+Rust 宿主可以使用 `tyle::vfs`（默认 compiler 功能）或 `tyle_compiler::vfs`。以下示例在内存中编译两个文件。
+
+```rust
+use tyle::{Host, vfs::MemoryFs};
+
+fn run() -> Result<i64, Box<dyn std::error::Error>> {
+    let fs = MemoryFs::new();
+    fs.insert("app.tyl", r#"
+        import "local/lib/math";
+        pub fn answer() -> i64 { math::twice(21) }
+    "#)?;
+    fs.insert("lib/math.tyl", "pub fn twice(n: i64) -> i64 { n + n }")?;
+    let mut app = Host::new().vfs(fs).load_file("app.tyl")?;
+    Ok(app.call("answer", ())?)
+}
+```
+
+- `Project::compile_vfs(&fs, "app.tyl", true)` 要求 main。传 false 可编译库。用 `project.locate(diagnostic.span)` 取原始文件名、内容和局部字节区间。注册过扩展时用 `extension::Compiler::compile_vfs(&fs, "app.tyl")`，返回模块和扩展产物。
+- 入口传文件名时只读取该文件及其依赖。传目录名或根目录 `"."` 时按路径排序，读取该目录直接包含的所有 `.tyl` 文件。导入 `local/lib/math` 或 `lib/math` 时从 VFS 根查找 `lib/math/` 包，路径不存在才尝试 `lib/math.tyl`。目录存在但为空时会报错。此适配器不读取清单、不解析 Git 依赖。需要其他解析策略时可继续实现 `Loader`。
+- 路径是以 `/` 分隔的 UTF-8 相对路径，拒绝绝对路径、反斜杠、冒号、控制字符、空段及路径内的 `.`、`..`。Unix 和 Windows 上可用 `OsFs::new(root)?` 打开限定目录。磁盘读取拒绝检测到的符号链接和非常规文件，目录枚举跳过这些条目，最多返回 16384 项。
+- 编辑器可用 `OverlayFs::new(edits.clone(), OsFs::new(root)?)`。上层同名文件优先，目录按名称合并，仅在上层路径不存在时回退。调用 `edits.remove("app.tyl")?` 后重新编译即可看到磁盘版本。内存文件按打开时的内容读取，整个项目没有原子快照。一次编译期间需由宿主协调多文件变更。
+- 自定义 `Vfs` 实现提供 `open`、`metadata` 和 `read_dir`。编译器对流式输入限制读取量。默认 `read` 也受 1 MiB 限制。VFS 只供编译阶段使用，脚本不会因此获得运行时文件访问权限。请将源码根限制在允许导入的文件范围内。
+
 ## 最小项目
 
 ```text

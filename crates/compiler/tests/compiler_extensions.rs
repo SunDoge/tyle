@@ -193,3 +193,20 @@ fn incremental_extraction_has_fresh_annotations() {
     assert_eq!(calls.get(), 2);
     assert_eq!(project.incremental_stats().checked, 2);
 }
+
+#[test]
+fn vfs_preserves_extension_attributes() {
+    let fs = tyle_compiler::vfs::MemoryFs::new();
+    fs.insert(
+        "main.tyl",
+        r#"import "local/dep"; #[observe] fn run()->i64{dep::answer()}"#,
+    )
+    .unwrap();
+    fs.insert("dep.tyl", "pub fn answer()->i64{42}").unwrap();
+    let mut compiler = Compiler::default();
+    let hits = Rc::new(Cell::new(0));
+    compiler.register(Observe(hits.clone())).unwrap();
+    let (_, artifacts) = compiler.compile_vfs(&fs, "main.tyl").unwrap();
+    assert_eq!(artifacts.get::<Observe>("run").unwrap(), "i64");
+    assert_eq!(hits.get(), 1);
+}
