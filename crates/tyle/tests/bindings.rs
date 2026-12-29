@@ -1128,6 +1128,7 @@ fn opaque_arc_released_after_collection() {
 
 #[tyle::export]
 impl Window {
+    /// Multiply the logical width.
     #[tyle(cost = 10000)]
     pub fn scaled(&self, #[tyle(default = 2)] scale: i64) -> i64 {
         self.secret() * scale
@@ -1266,4 +1267,51 @@ fn embedded_cases_have_callable_ids_and_skip_ignored_functions() {
     for name in names {
         assert_eq!(vm.call(&name, &[], 1000), Ok(Value::Bool(true)));
     }
+}
+
+/// Convert a count.
+///
+/// Preserves the original value.
+#[tyle::export]
+fn documented_count(n: i64) -> i64 {
+    n
+}
+
+#[test]
+fn exported_rust_documentation_reaches_sdk() {
+    let host = tyle::Host::new()
+        .export(documented_count::binding(1))
+        .export(Window::binding(1));
+    let sdk = host.sdk().unwrap();
+    let api = tyle_compiler::docs::extract(&sdk).unwrap();
+    let find = |name: &str| {
+        api.items
+            .iter()
+            .find(|item| item.name == name)
+            .unwrap()
+            .docs
+            .as_str()
+    };
+    assert_eq!(
+        find("documented_count"),
+        "Convert a count.\n\nPreserves the original value."
+    );
+    assert_eq!(find("Window::scaled"), "Multiply the logical width.");
+    Module::compile(&sdk).unwrap();
+}
+
+/// SDK options.
+#[derive(Tyle)]
+struct DocumentedOptions {
+    /// Server port.
+    port: i64,
+}
+
+#[test]
+fn derived_docs_cover_fields() {
+    let src = DocumentedOptions::declaration();
+    let docs = tyle_compiler::docs::extract(&src).unwrap();
+    assert_eq!(docs.items[0].docs, "SDK options.");
+    assert_eq!(docs.items[1].docs, "Server port.");
+    Module::compile(&src).unwrap();
 }

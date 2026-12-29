@@ -17,6 +17,7 @@ pub(super) fn string<'a>(
     start: usize,
     depth: usize,
     tokens: &mut Vec<Token<'a>>,
+    mut comments: Option<&mut Vec<docs::Comment>>,
 ) -> Result<usize> {
     let bytes = src.as_bytes();
     let mut pos = start + 1;
@@ -63,7 +64,18 @@ pub(super) fn string<'a>(
                 fragment(arena, src, piece, pos, tokens);
                 let mark = tokens.len();
                 tokens.extend([Token::new("fmt#display", span), Token::new("(", span)]);
-                pos = scan(src, pos + 2, Some(arena), depth + 1, tokens, false, None)?;
+                pos = scan(
+                    src,
+                    pos + 2,
+                    Some(arena),
+                    depth + 1,
+                    tokens,
+                    ScanMode {
+                        raw: false,
+                        comments: comments.as_deref_mut(),
+                    },
+                    None,
+                )?;
                 if mark + 2 == tokens.len() {
                     return Err(syntax(span));
                 }

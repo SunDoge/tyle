@@ -10,9 +10,43 @@ target/debug/tyle test --fuel 10000 examples/tests.tyl
 target/debug/tyle lsp
 ```
 
+## 查询 API 文档
+
+```sh
+tyle doc examples/sdk_config.tyl
+tyle doc examples/sdk_config.tyl --name configure
+tyle doc examples/sdk_config.tyl --name Target::triple --json
+tyle inspect examples/sdk_config.tyl --docs --json
+```
+
+`doc` 默认输出 Markdown。单个源码文件只做词法和声明扫描，因此可以查看依赖尚未安装的 SDK。请用 `check` 验证程序。传入项目目录或源码包时先编译，再按已加载的源文件输出各自的声明。以上命令均不执行脚本入口。
+
+`--name` 匹配区分大小写的短名或完整名称。短名可能匹配多个成员。找不到名称时报 E414。JSON 为文件数组，每个文件包含 `file`、`module` 和 `items`。每条声明包含种类 `kind`、名称 `name`、签名 `signature`、文档 `docs`、显式 `public` 标记，以及名称在文件内的 UTF-8 字节区间 `[start, end)`。结果包括私有声明。公开标记只描述源码中的 pub，不能据此判断链接权限。
+
+Rust 工具可以直接调用编译器，无需创建 VM。
+
+```rust
+use tyle_compiler::docs;
+
+fn print_api(src: &str) -> Result<(), tyle_compiler::Diagnostic> {
+    for comment in docs::comments(src)? {
+        println!("{:?} {:?}", comment.kind, comment.raw(src));
+    }
+    let api = docs::extract(src)?;
+    for item in &api.items {
+        println!("{}\n{}", item.signature, item.docs);
+    }
+    Ok(())
+}
+```
+
+`docs::lex` 一次返回 token 区间与注释列表。嵌套块只记录最外层，插值表达式的注释带 `in_interpolation` 标记。`Documentation::at` 以声明名的起始字节查询条目。使用 `Project::sources()` 可遍历上次项目编译加载的文件及其全局偏移。
+
+LSP 在悬浮和补全中以纯文本显示文档，文档符号列出具名成员。Rust 的 `#[tyle::export]` 函数、trait、公开 opaque 方法，以及 `#[derive(Tyle)]` 生成的结构体和枚举声明会保留字符串形式的 Rust 文档注释。导出 `Host::sdk()` 的文本后可直接用 `tyle doc` 查阅。
+
 ## fmt
 
-`tyle fmt [--check] [PATH ...]` 接受文件和目录，默认当前目录。目录仅处理本层 .tyl 文件，不遍历依赖。默认使用四空格缩进、LF 换行，整理分隔符和运算符间距。保留行注释和字符串内容，插值内部保持原样。工具使用编译器的词法分析器，写入前再次检查 token 序列，在同一目录创建临时文件并替换原文件。不能分词、括号不配对、文件非普通文件时拒绝写入。按文件独立处理，跨文件不提供事务。格式化不检查类型，不保证消除所有可能的换行差异。
+`tyle fmt [--check] [PATH ...]` 接受文件和目录，默认当前目录。目录仅处理本层 .tyl 文件，不遍历依赖。默认使用四空格缩进、LF 换行，整理分隔符和运算符间距。保留行注释、块注释和字符串内容，插值内部保持原样。工具使用编译器的词法分析器，写入前再次检查 token 序列，在同一目录创建临时文件并替换原文件。不能分词、括号不配对、文件非普通文件时拒绝写入。按文件独立处理，跨文件不提供事务。格式化不检查类型，不保证消除所有可能的换行差异。
 
 `--check` 只列出需修改的文件，存在差异或失败时退出 1。示例的重复格式化与编译检查见 [命令级回归测试](../crates/cli/tests/packages.rs)。
 
@@ -61,7 +95,7 @@ Rust 宿主可通过 `Project::test_cases()` 读取完整清单，使用 ID 对 
 编辑器以工作区根目录为当前目录启动 `tyle lsp`，通过标准输入输出交换带 Content-Length 的 JSON-RPC 消息。行列从零开始，列使用 UTF-16 单元。服务器支持全文替换和增量修改，同一批范围按给定顺序应用。过期版本或非法范围不会覆盖已打开的内容。打开和修改时发布首个编译错误，关闭时清除诊断。
 
 - 支持全文格式化、顶层符号列表、同文件声明补全和跳转、跨包公开名称、预置 SDK、枚举变体及构造器方法的补全与导航。
-- 悬浮在具名函数上显示签名。通过类型检查后，悬浮在普通形参或局部绑定上显示推导类型，跳转会定位到对应声明。不同泛型实例的类型不一致时省略该提示。未完成的代码仍可按词法块补全简单的 `let` 和 `const` 绑定。接收者为局部变量或形参时，按推导类型补全可见方法。悬浮显示签名和相邻的行注释。跳转可定位源码中的方法，内存注入的 SDK 没有文件位置。未完成的 `w.` 可从显式标注、self 和简单构造调用恢复部分候选。尚不支持重命名。
+- 悬浮在具名函数上显示签名。通过类型检查后，悬浮在普通形参或局部绑定上显示推导类型，跳转会定位到对应声明。不同泛型实例的类型不一致时省略该提示。未完成的代码仍可按词法块补全简单的 `let` 和 `const` 绑定。接收者为局部变量或形参时，按推导类型补全可见方法。悬浮显示签名和文档注释，方法也兼容原有的相邻行注释。跳转可定位源码中的方法，内存注入的 SDK 没有文件位置。未完成的 `w.` 可从显式标注、self 和简单构造调用恢复部分候选。尚不支持重命名。
 - 工作区中的 `tyle.toml` 项目和宿主配置的 `projectPrelude` 会读取本地源码，已打开文档覆盖磁盘文件。服务器不执行脚本入口、不联网获取依赖。其他文档按单文件处理。收到 `workspace/didChangeWatchedFiles` 或 `textDocument/didSave` 时刷新打开项目的诊断。磁盘变更依赖客户端通知，服务器本身不监听文件系统。
 - 最多同时打开 256 个文档，单文件上限 1 MiB，文档和 URI 合计上限 16 MiB，单条协议消息上限 8 MiB。见[独立进程协议测试](../crates/cli/tests/lsp.rs)。
 

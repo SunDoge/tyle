@@ -28,6 +28,8 @@ enum Command {
     Test(Test),
     /// Inspect calls and host dependencies without invoking the entry point
     Inspect(Inspect),
+    /// List source APIs and Markdown documentation without running scripts
+    Doc(Doc),
     /// Build a portable .tylb source bundle
     Bundle(Bundle),
     /// Format sources or read a single '-' from stdin
@@ -187,7 +189,14 @@ pub(super) fn parse() -> Result<Options, ExitCode> {
             }
             path
         }
+        Command::Doc(Doc { path, name, json }) => {
+            opt.doc = true;
+            opt.json = json;
+            opt.name = name;
+            path
+        }
         Command::Inspect(Inspect {
+            docs,
             path,
             json,
             bindings,
@@ -197,7 +206,11 @@ pub(super) fn parse() -> Result<Options, ExitCode> {
             if bindings && rules.is_none() {
                 return Err(invalid("--bindings requires --rules"));
             }
+            if docs && bindings {
+                return Err(invalid("--docs conflicts with --bindings"));
+            }
             opt.inspect = true;
+            opt.docs = docs;
             opt.json = json;
             opt.rules = rules;
             opt.entries = entry;
@@ -344,7 +357,22 @@ pub(super) struct Test {
 
 #[derive(usage_rs::Args)]
 #[usage(args_override_self = false)]
+struct Doc {
+    /// Emit structured documentation and source positions
+    #[usage(long)]
+    json: bool,
+    /// Exact short or qualified name, e.g. Window::show
+    #[usage(long)]
+    name: Option<String>,
+    path: PathBuf,
+}
+
+#[derive(usage_rs::Args)]
+#[usage(args_override_self = false)]
 struct Inspect {
+    /// Include source declarations and documentation
+    #[usage(long)]
+    docs: bool,
     #[usage(long)]
     json: bool,
     /// Root function, repeat for multiple entries

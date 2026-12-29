@@ -1,4 +1,5 @@
 pub mod bundle;
+pub mod docs;
 pub mod extension;
 pub mod inspect;
 mod tail_recursion;

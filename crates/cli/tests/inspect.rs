@@ -43,3 +43,33 @@ fn manifest_and_generated_bindings() {
     );
     assert_eq!(inspect(&["--json", "--bindings"]).status.code(), Some(3));
 }
+
+#[test]
+fn doc_and_inspect_share_metadata() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tyle"))
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let file = "examples/sdk_config.tyl";
+    let result = run(&["doc", file, "--name", "configure", "--json"]);
+    assert!(result.status.success(), "{:?}", result.stderr);
+    let doc: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(doc[0]["items"].as_array().unwrap().len(), 1);
+    let item = &doc[0]["items"][0];
+    assert_eq!(item["name"], "configure");
+    assert!(item["docs"].as_str().unwrap().contains("checksum"));
+    let result = run(&["inspect", file, "--docs", "--json"]);
+    let inspected: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(
+        inspected["docs"][0]["items"]
+            .as_array()
+            .unwrap()
+            .contains(item)
+    );
+    let missing = run(&["doc", file, "--name", "unknown", "--json"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("E414"));
+}

@@ -334,3 +334,61 @@ fn closing_unsaved_dependency_restores_disk_and_clears_callers_error() {
         );
     }
 }
+
+#[test]
+fn docs_on_hover_and_completion() {
+    let uri = "file:///documented.tyl";
+    let replies = session(&[
+        json!({"id":1,"method":"initialize","params":{}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":"/** Twice a number. */\nfn twice(n:i64)->i64{n+n}\nfn main()->i64{twice(2)}"}}}),
+        json!({"id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":2,"character":17}}}),
+        json!({"id":3,"method":"textDocument/completion","params":{"textDocument":{"uri":uri},"position":{"line":2,"character":17}}}),
+        json!({"id":4,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ]);
+    assert_eq!(
+        replies[2]["result"]["contents"]["value"],
+        "fn twice(n:i64)->i64\nTwice a number."
+    );
+    assert_eq!(
+        replies[3]["result"][0]["documentation"]["value"],
+        "Twice a number."
+    );
+}
+
+#[test]
+fn renamed_import_tracks_dependency_doc_edits() {
+    let root = std::env::temp_dir().join(format!("tyle-doc-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let entry = root.join("app.tyl");
+    let dep = root.join("lib/lib.tyl");
+    let src = "import \"local/lib\"::{count as size};\nfn main()->i64{size()}";
+    let sdk = "/// Current count.\npub fn count()->i64{1}";
+    std::fs::write(root.join("tyle.toml"), "[package]\nname='app'").unwrap();
+    std::fs::write(&entry, src).unwrap();
+    std::fs::write(&dep, sdk).unwrap();
+    let uri = url::Url::from_file_path(entry).unwrap().to_string();
+    let dependency = url::Url::from_file_path(dep).unwrap().to_string();
+    let query = |id, method: &str| json!({"id":id,"method":format!("textDocument/{method}"),"params":{"textDocument":{"uri":uri},"position":{"line":1,"character":17}}});
+    let replies = session_in(
+        &root,
+        &[
+            json!({"id":1,"method":"initialize","params":{}}),
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":src}}}),
+            query(2, "completion"),
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":dependency,"version":1,"text":sdk.replace("Current","New")}}}),
+            query(3, "hover"),
+            json!({"id":4,"method":"shutdown"}),
+            json!({"method":"exit"}),
+        ],
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+    let result = |id: u64| &replies.iter().find(|m| m["id"] == id).unwrap()["result"];
+    assert_eq!(result(2)[0]["label"], "size");
+    assert_eq!(result(2)[0]["documentation"]["value"], "Current count.");
+    assert_eq!(
+        result(3)["contents"]["value"],
+        "fn count()->i64\nNew count."
+    );
+}

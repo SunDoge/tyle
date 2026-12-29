@@ -1,5 +1,6 @@
 mod checks;
 mod cli;
+mod doc;
 mod testing;
 use std::{fs::File, io::Read, path::PathBuf, process::ExitCode};
 use tyle_build::package;
@@ -17,6 +18,9 @@ struct Options {
     tree_shake: bool,
     bundle_out: Option<PathBuf>,
     inspect: bool,
+    doc: bool,
+    docs: bool,
+    name: Option<String>,
     entries: Vec<String>,
     rules: Option<PathBuf>,
     bindings: bool,
@@ -151,6 +155,9 @@ fn main() -> ExitCode {
         bytes = data;
         None
     };
+    if opt.doc && !project && !bundled {
+        return doc::show(&opt, &bytes);
+    }
     if let Some(output) = &opt.bundle_out {
         let entries: Vec<_> = opt.entries.iter().map(String::as_str).collect();
         let roots = opt.tree_shake.then_some(entries.as_slice());
@@ -192,6 +199,9 @@ fn main() -> ExitCode {
     };
     if let Some(index) = opt.project.index() {
         return checks::run(&opt, &bytes, index, &module);
+    }
+    if opt.doc {
+        return doc::show(&opt, &bytes);
     }
     if opt.inspect {
         return match inspect_module(&opt, &module, &bytes) {
@@ -404,9 +414,12 @@ fn inspect_module(opt: &Options, module: &VerifiedModule, bytes: &[u8]) -> Resul
             report: &'a tyle_compiler::inspect::Report<'a>,
             #[serde(flatten)]
             metadata: tyle_compiler::inspect::Metadata<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            docs: Option<Vec<doc::File>>,
             tests: Vec<serde_json::Value>,
         }
         let value = Output {
+            docs: opt.docs.then(|| doc::files(opt, bytes)).transpose()?,
             report: &analysis,
             metadata: analysis.metadata(&rules),
             tests: opt

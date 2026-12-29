@@ -5,11 +5,14 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use tyle_compiler::{MAX_BYTES, source_spans};
+use tyle_compiler::{
+    MAX_BYTES,
+    docs::{self, Comment},
+};
 use tyle_vm::Span;
 
-fn tokens(s: &str) -> Result<Vec<Span>, String> {
-    source_spans(s).map_err(|e| e.to_string())
+fn tokens(s: &str) -> Result<(Vec<Span>, Vec<Comment>), String> {
+    docs::lex(s).map_err(|e| e.to_string())
 }
 fn generic_pairs(t: &[&str]) -> Vec<bool> {
     let mut pairs = vec![false; t.len()];
@@ -57,23 +60,36 @@ impl Writer {
         self.out.push_str(text);
         self.newline = false;
     }
-    fn gap(&mut self, gap: &str) -> bool {
-        let mut blank = false;
-        for (i, line) in gap.split('\n').enumerate() {
-            if line.trim().starts_with("//") {
-                self.newline = i > 0;
-                self.put(line.trim(), true, blank);
-                self.newline = true;
-                blank = false;
-            } else if i > 0 && line.is_empty() {
-                blank = true;
+    fn gap(&mut self, src: &str, mut last: usize, end: usize, pending: &mut &[Comment]) -> bool {
+        while let Some((&c, rest)) = pending.split_first() {
+            if c.start >= end {
+                break;
             }
+            *pending = rest;
+            if c.in_interpolation {
+                continue;
+            }
+            let before = &src[last..c.start];
+            self.newline = before.contains('\n');
+            let raw = &src[c.start..c.end];
+            self.put(
+                raw.trim_end_matches('\r'),
+                true,
+                before.matches('\n').count() > 1,
+            );
+            last = c.end;
+            self.newline = c.is_line()
+                || src.as_bytes()[last..end]
+                    .iter()
+                    .take_while(|b| b.is_ascii_whitespace())
+                    .any(|&b| b == b'\n');
         }
-        blank && gap.matches('\n').count() > 1
+        src[last..end].matches('\n').count() > 1
     }
 }
 pub fn format(s: &str) -> Result<String, String> {
-    let spans = tokens(s)?;
+    let (spans, comments) = tokens(s)?;
+    let mut pending = comments.as_slice();
     let t: Vec<_> = spans.iter().map(|p| &s[p.start..p.end]).collect();
     let generic = generic_pairs(&t);
     let mut w = Writer::default();
@@ -85,7 +101,7 @@ pub fn format(s: &str) -> Result<String, String> {
     let mut pipe = false;
     let mut attribute = false;
     for (i, (&cur, p)) in t.iter().zip(&spans).enumerate() {
-        let blank = w.gap(&s[last..p.start]);
+        let blank = w.gap(s, last, p.start, &mut pending);
         let next = t.get(i + 1).copied().unwrap_or("");
         let mut space = !tight
             && !matches!(
@@ -249,11 +265,18 @@ pub fn format(s: &str) -> Result<String, String> {
     if !stack.is_empty() {
         return Err("unbalanced delimiter".into());
     }
-    w.gap(&s[last..]);
+    w.gap(s, last, s.len(), &mut pending);
     if !w.out.is_empty() {
         w.out.push('\n')
     }
-    let after = tokens(&w.out)?;
+    let (after, kept) = tokens(&w.out)?;
+    if !comments
+        .iter()
+        .map(|c| s[c.start..c.end].trim_end_matches('\r'))
+        .eq(kept.iter().map(|c| &w.out[c.start..c.end]))
+    {
+        return Err("refusing a comment-changing edit".into());
+    }
     if !t
         .iter()
         .copied()
@@ -434,4 +457,13 @@ mod tests {
         assert_eq!(format(&out).unwrap(), out);
         tyle_compiler::compile(out.as_bytes()).unwrap();
     }
+}
+
+#[test]
+fn preserves_comments_including_nested_and_interpolated_blocks() {
+    let src = "//! module\r\n/** API\n * docs\n */\nfn main()->i64{let x=4;/* hi /* nested */ */let s=\"${x/* expr */}\"; x/ /* mid */ 2}// end\n";
+    let out = format(src).unwrap();
+    assert_eq!(format(&out).unwrap(), out);
+    assert!(out.contains("/* hi /* nested */ */"));
+    tyle_compiler::compile(out.as_bytes()).unwrap();
 }

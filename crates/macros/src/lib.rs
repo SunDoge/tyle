@@ -103,15 +103,16 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     } else {
         quote!(Self)
     };
+    let docs = declaration_docs(&item.attrs, "");
     let is_enum = matches!(item.data, Data::Enum(_));
     let cases = match item.data {
         Data::Struct(s) if matches!(s.fields, Fields::Named(_)) => {
-            vec![(schema_name.clone(), s.fields)]
+            vec![(schema_name.clone(), s.fields, String::new())]
         }
         Data::Enum(e) => e
             .variants
             .into_iter()
-            .map(|v| (v.ident, v.fields))
+            .map(|v| (v.ident, v.fields, declaration_docs(&v.attrs, "")))
             .collect(),
         _ => {
             return Err(syn::Error::new_spanned(
@@ -126,7 +127,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
     let mut dependencies = vec![];
     let mut checks = vec![];
     let count = cases.len();
-    for (tag, (variant, fields)) in cases.into_iter().enumerate() {
+    for (tag, (variant, fields, variant_docs)) in cases.into_iter().enumerate() {
         let path = if is_enum {
             quote!(Self::#variant)
         } else {
@@ -146,6 +147,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
         for (i, field) in fields.iter().enumerate() {
             let id = format_ident!("value_{}", i);
             let ty = &field.ty;
+            let field_docs = declaration_docs(&field.attrs, "");
             let default = default_suffix(&field.attrs)?;
             if field.ident.is_none() && !default.is_empty() {
                 return Err(syn::Error::new_spanned(
@@ -168,7 +170,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
             values.push(quote!(#member fields.read::<#ty>()?));
             ids.push(id);
             decls.push(quote!(
-                format!("{}{}{}{}", if public && !#is_enum { "pub " } else { "" }, #prefix,<#ty as ::tyle::Tyle>::name(),#default)
+                format!("{}{}{}{}{}",#field_docs, if public && !#is_enum { "pub " } else { "" }, #prefix,<#ty as ::tyle::Tyle>::name(),#default)
             ));
             metadata.push(quote!{
                 if case.fields[#i].0!=#key || case.fields[#i].1!=<#ty as ::tyle::Tyle>::ty(types)? {return Err(::tyle::Trap::SignatureMismatch);}
@@ -193,7 +195,7 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
         });
         declarations.push(quote!({
             let fields:[String;#n]=[#(#decls),*];
-            format!("{}{}{}{}",stringify!(#variant),#open,fields.join(","),#close)
+            format!("{}{}{}{}{}",#variant_docs,stringify!(#variant),#open,fields.join(","),#close)
         }));
     }
     let declaration = if is_enum {
@@ -215,11 +217,11 @@ fn expand_derive(item: DeriveInput) -> syn::Result<Tokens> {
             fn name()->String{stringify!(#schema_name).into()}
             fn dependencies(types:&mut ::tyle::Declarations){#(#dependencies)*}
             fn matches_name(name:&str)->bool{name==stringify!(#schema_name)}
-            fn declaration()->String{let public = false; let cases:[String;#count]=[#(#declarations),*]; format!("{}{}",#marker,#declaration)}
+            fn declaration()->String{let public = false; let cases:[String;#count]=[#(#declarations),*]; format!("{}{}{}",#docs,#marker,#declaration)}
             fn public_declaration()->String{
                 let public = true;
                 let cases:[String;#count]=[#(#declarations),*];
-                format!("{}pub {}",#marker, #declaration)
+                format!("{}{}pub {}",#docs,#marker, #declaration)
             }
             fn ty(types:&::tyle::Registry)->::std::result::Result<::tyle::Type,::tyle::Trap>{
                 struct SchemaSite;
@@ -262,7 +264,9 @@ pub fn export(attr: TokenStream, input: TokenStream) -> TokenStream {
     }
     let mut item = parse_macro_input!(input as Item);
     let generated = match &item {
-        Item::Fn(f) if !trailing || f.sig.asyncness.is_none() => function(&f.sig, &f.vis, trailing),
+        Item::Fn(f) if !trailing || f.sig.asyncness.is_none() => {
+            function(&f.sig, &f.vis, trailing, &f.attrs)
+        }
         Item::Trait(t) if !trailing => interface(t),
         Item::Impl(i) if !trailing => opaque_methods(i),
         _ => Err(syn::Error::new_spanned(
@@ -370,7 +374,33 @@ fn write_output(ret: &syn::Type) -> Tokens {
     }
     quote!(::tyle::Tyle::write(result, &module, heap))
 }
-fn function(sig: &Signature, vis: &syn::Visibility, trailing: bool) -> syn::Result<Tokens> {
+fn declaration_docs(attrs: &[syn::Attribute], indent: &str) -> String {
+    let mut docs = String::new();
+    for attr in attrs {
+        if attr.path().is_ident("doc")
+            && let syn::Meta::NameValue(v) = &attr.meta
+            && let syn::Expr::Lit(lit) = &v.value
+            && let syn::Lit::Str(s) = &lit.lit
+        {
+            let value = s.value();
+            for line in value.split('\n') {
+                docs.push_str(indent);
+                docs.push_str("/// ");
+                docs.push_str(line.strip_prefix(' ').unwrap_or(line).trim_end());
+                docs.push('\n');
+            }
+        }
+    }
+    docs
+}
+
+fn function(
+    sig: &Signature,
+    vis: &syn::Visibility,
+    trailing: bool,
+    attrs: &[syn::Attribute],
+) -> syn::Result<Tokens> {
+    let docs = declaration_docs(attrs, "");
     let Params {
         args,
         ret,
@@ -415,7 +445,7 @@ fn function(sig: &Signature, vis: &syn::Visibility, trailing: bool) -> syn::Resu
             }
             pub fn declaration()->String{
                 let (args,_)=::tyle::export_params(&[#((#names,<#args as ::tyle::Tyle>::name(),#defaults)),*],false);
-                format!("{}import fn {}({})->{};",#marker,stringify!(#name),args,<#ret as ::tyle::Tyle>::name())
+                format!("{}{}import fn {}({})->{};",#docs,#marker,stringify!(#name),args,<#ret as ::tyle::Tyle>::name())
             }
             pub fn grant(module:&::tyle::Module,runtime:&mut ::tyle::Runtime,cost:u64)->::std::result::Result<(),::tyle::Trap>{
                 let module=module.clone();
@@ -438,6 +468,7 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
         ));
     }
     let binding = format_ident!("{}Binding", name);
+    let docs = declaration_docs(&item.attrs, "");
     let marker = format!("Rust{name}");
     let adapter = format!("{name}Adapter");
     let mut methods = vec![];
@@ -458,12 +489,14 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
             types.add::<#ret>();
         });
         let method = &f.sig.ident;
+        let method_docs = declaration_docs(&f.attrs, "");
         let import = format!("host_{name}_{method}");
         let indices = 1..=args.len();
         let write = write_output(&ret);
         methods.push(quote!{
             let (params,inputs)=::tyle::export_params(&[#((#names,<#args as ::tyle::Tyle>::name(),#defaults)),*],true);
             let ret=<#ret as ::tyle::Tyle>::name();
+            api.push_str(#method_docs);
             api.push_str(&format!("fn {}({})->{};", stringify!(#method),params.trim_start_matches(','),ret));
             imports.push_str(&format!("import fn {}(host_receiver:{}{})->{};",#import,#marker,params,ret));
             body.push_str(&format!("fn {}(self{})->{} {{ return {}(self.handle{}); }}",stringify!(#method),params,ret,#import,inputs));
@@ -495,7 +528,7 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
                 let mut imports=String::new();
                 let mut body=String::new();
                 #(#methods)*
-                format!("opaque {}; {} interface {} {{ {} }} struct {} {{handle:{}}} impl {} {{ {} }}",#marker,imports,stringify!(#name),api,#adapter,#marker,#adapter,body)
+                format!("opaque {}; {} {}interface {} {{ {} }} struct {} {{handle:{}}} impl {} {{ {} }}",#marker,imports,#docs,stringify!(#name),api,#adapter,#marker,#adapter,body)
             }
             pub fn grant(module:&::tyle::Module,runtime:&mut ::tyle::Runtime,cost:u64)->::std::result::Result<::tyle::vm::HostPtr<Box<dyn #name+Send+Sync>>,::tyle::Trap>{
                 let binding=::tyle::vm::HostPtr::<Box<dyn #name+Send+Sync>>::bind(module.registry(),#marker)?;
@@ -561,20 +594,7 @@ fn opaque_methods(item: &syn::ItemImpl) -> syn::Result<Tokens> {
             .iter()
             .filter(|a| a.path().is_ident("cfg"))
             .collect();
-        let mut docs = String::new();
-        for attr in &f.attrs {
-            if attr.path().is_ident("doc")
-                && let syn::Meta::NameValue(v) = &attr.meta
-                && let syn::Expr::Lit(lit) = &v.value
-                && let syn::Lit::Str(s) = &lit.lit
-            {
-                for line in s.value().lines() {
-                    docs.push_str("    // ");
-                    docs.push_str(line.trim());
-                    docs.push('\n');
-                }
-            }
-        }
+        let docs = declaration_docs(&f.attrs, "    ");
         let mut cost = None;
         for attr in f.attrs.iter().filter(|a| a.path().is_ident("tyle")) {
             attr.parse_nested_meta(|m| {

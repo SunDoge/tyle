@@ -114,7 +114,8 @@ pub(super) fn declaration(
     }
     let (i, name) = declarations(text, &spans).find(|(_, name)| *name == member)?;
     Some(if hovering {
-        hover(text, start, name, signature_at(text, &spans, i)?)
+        let sig = signature_at(text, &spans, i)?;
+        hover(text, start, name, &documented(text, spans[i].start, sig))
     } else {
         json!({"uri":uri,"range":range(text,spans[i].start,spans[i].end)})
     })
@@ -174,6 +175,50 @@ pub(super) fn completions<'a>(
     names
 }
 
+pub(super) fn documented(src: &str, start: usize, sig: &str) -> String {
+    if let Ok(api) = tyle_compiler::docs::extract(src)
+        && let Some(item) = api.at(start)
+        && !item.docs.is_empty()
+    {
+        let sig = if matches!(item.kind, "field" | "variant" | "type") {
+            &item.signature
+        } else {
+            sig
+        };
+        return format!("{sig}\n{}", item.docs);
+    }
+    sig.to_owned()
+}
+
+pub(super) fn completion(mut value: Json, item: Option<&tyle_compiler::docs::Item>) -> Json {
+    if let Some(item) = item
+        && !item.docs.is_empty()
+    {
+        value["detail"] = json!(item.signature);
+        value["documentation"] = json!({"kind":"plaintext","value":item.docs});
+    }
+    value
+}
+
+// At most one scan per source file per completion request.
+#[derive(Default)]
+pub(super) struct ApiCache(BTreeMap<usize, Option<tyle_compiler::docs::Documentation>>);
+
+impl ApiCache {
+    pub fn item(
+        &mut self,
+        project: &tyle_compiler::Project,
+        span: Span,
+    ) -> Option<&tyle_compiler::docs::Item> {
+        let (_, bytes, local) = project.locate(span)?;
+        self.0
+            .entry(span.start - local.start)
+            .or_insert_with(|| tyle_compiler::docs::extract(std::str::from_utf8(bytes).ok()?).ok())
+            .as_ref()?
+            .at(local.start)
+    }
+}
+
 pub(super) fn method_detail(src: &str, start: usize) -> Option<String> {
     let sig = signature(src, start)?;
     let head = &src[..start];
@@ -184,9 +229,16 @@ pub(super) fn method_detail(src: &str, start: usize) -> Option<String> {
     } else {
         sig.to_string()
     };
+    let with_docs = documented(src, start, &detail);
+    if with_docs != detail {
+        return Some(with_docs);
+    }
     let docs: Vec<_> = lines
         .map(str::trim)
-        .map_while(|s| s.strip_prefix("//"))
+        .map_while(|s| {
+            s.strip_prefix("//")
+                .filter(|text| !text.starts_with(['/', '!']))
+        })
         .take(64)
         .collect();
     for line in docs.into_iter().rev() {

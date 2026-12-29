@@ -51,6 +51,7 @@ Run these commands from the repository root to try the development version, incl
 ```sh
 cargo build --release --locked -p tyle-cli
 target/release/tyle --version
+target/release/tyle doc examples/sdk_config.tyl --name configure
 target/release/tyle run examples/quickstart.tyl    # 42
 target/release/tyle test examples/quickstart.tyl   # 2 passed, 0 failed
 ```

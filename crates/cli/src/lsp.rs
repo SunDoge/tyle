@@ -65,39 +65,28 @@ fn range(s: &str, start: usize, end: usize) -> Json {
     json!({"start":position(s,start),"end":position(s,end)})
 }
 fn symbols(src: &str) -> Json {
-    let Ok(spans) = source_spans(src) else {
+    let Ok(api) = tyle_compiler::docs::extract(src) else {
         return json!([]);
     };
     let mut result = vec![];
-    let mut depth = 0usize;
     let mut offset = 0;
     let (mut line, mut character) = (0, 0);
-    for w in spans.windows(2) {
-        let text = &src[w[0].start..w[0].end];
-        let kind = match text {
-            "{" | "(" | "[" => {
-                depth += 1;
-                continue;
-            }
-            "}" | ")" | "]" => {
-                depth = depth.saturating_sub(1);
-                continue;
-            }
-            "fn" => 12,
+    for item in api.items {
+        let kind = match item.kind {
+            "function" | "import" => 12,
+            "method" => 6,
+            "field" => 8,
+            "variant" => 22,
             "const" => 14,
             "struct" => 23,
-            "interface" => 11,
             "enum" => 10,
             "module" => 2,
+            "interface" => 11,
             "type" | "opaque" => 5,
             _ => continue,
         };
-        let name = &src[w[1].start..w[1].end];
-        if depth != 0 || !name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic()) {
-            continue;
-        }
         // Walk the buffer only once even if it contains thousands of symbols.
-        for ch in src[offset..w[1].start].chars() {
+        for ch in src[offset..item.start].chars() {
             if ch == '\n' {
                 line += 1;
                 character = 0
@@ -105,9 +94,9 @@ fn symbols(src: &str) -> Json {
                 character += ch.len_utf16()
             }
         }
-        offset = w[1].start;
-        let selection = json!({"start":{"line":line,"character":character},"end":{"line":line,"character":character+name.len()}});
-        result.push(json!({"name":name,"kind":kind,"range":selection,"selectionRange":selection}));
+        offset = item.start;
+        let selection = json!({"start":{"line":line,"character":character},"end":{"line":line,"character":character+item.end-item.start}});
+        result.push(json!({"name":item.name,"detail":item.signature,"kind":kind,"range":selection,"selectionRange":selection}));
         if result.len() == 2048 {
             break;
         }
@@ -278,6 +267,7 @@ impl Server {
         let project = &snapshot.project;
         let path = file.as_ref().and_then(|path| path.to_str());
         let plain = matches!(scope, project::Scope::Prelude);
+        let mut api = editor::ApiCache::default();
         if plain
             && !complete
             && !member.is_empty()
@@ -293,25 +283,63 @@ impl Server {
         }
         if plain && complete {
             let mut names = editor::completions(text, start, prefix);
-            if let (Some(file), Some(index)) = (path, project.index()) {
-                names.extend(
-                    index
-                        .prelude_exports(file)
-                        .iter()
-                        .map(|(n, _)| n.as_str())
-                        .filter(|n| n.starts_with(prefix)),
-                );
-            }
+            let exports = path
+                .and_then(|file| project.index().map(|index| index.prelude_exports(file)))
+                .unwrap_or_default();
+            let selected = path
+                .and_then(|file| project.index().map(|idx| idx.selections(file)))
+                .unwrap_or_default();
+            let imported = exports
+                .iter()
+                .chain(selected)
+                .filter(|(name, _)| name.starts_with(prefix))
+                .map(|(name, span)| (name.as_str(), *span))
+                .collect::<BTreeMap<_, _>>();
+            names.extend(imported.keys().copied());
+            let host = if path.is_none() {
+                editor::prefix(&self.preludes, uri)
+            } else {
+                ""
+            };
+            let sdk = tyle_compiler::docs::extract(host).unwrap_or_default();
+            names.extend(
+                sdk.items
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .filter(|name| !name.contains("::") && name.starts_with(prefix)),
+            );
+            let local = tyle_compiler::docs::extract(text).unwrap_or_default();
+            let items = sdk
+                .items
+                .iter()
+                .chain(&local.items)
+                .map(|item| (item.name.as_str(), item))
+                .collect::<BTreeMap<_, _>>();
             return Json::Array(
                 names
                     .into_iter()
                     .take(2048)
-                    .map(|name| json!({"label":name}))
+                    .map(|name| {
+                        let item = items
+                            .get(name)
+                            .copied()
+                            .or_else(|| api.item(project, *imported.get(name)?));
+                        editor::completion(json!({"label":name}), item)
+                    })
                     .collect(),
             );
         }
         if plain && let Some(reply) = editor::declaration(text, uri, start, member, hover) {
             return reply;
+        }
+        if plain
+            && hover
+            && path.is_none()
+            && let Ok(sdk) = tyle_compiler::docs::extract(editor::prefix(&self.preludes, uri))
+            && let Some(item) = sdk.items.iter().find(|i| i.name == member)
+        {
+            let detail = format!("{}\n{}", item.signature, item.docs);
+            return editor::hover(text, start, member, detail.trim_end());
         }
         if let project::Scope::Receiver(pos) = scope {
             let prelude = if path.is_none() {
@@ -341,12 +369,20 @@ impl Server {
                 methods.extend(local.into_iter().map(|(name, span)| (name, (span, true))));
             }
             if complete {
+                let local = tyle_compiler::docs::extract(&src).unwrap_or_default();
                 return Json::Array(
                     methods
-                        .keys()
-                        .filter(|name| name.starts_with(prefix))
+                        .iter()
+                        .filter(|(name, _)| name.starts_with(prefix))
                         .take(2048)
-                        .map(|name| json!({"label":name,"kind":2}))
+                        .map(|(name, &(span, is_local))| {
+                            let item = if is_local || path.is_none() {
+                                local.at(span.start)
+                            } else {
+                                api.item(project, span)
+                            };
+                            editor::completion(json!({"label":name,"kind":2}), item)
+                        })
                         .collect(),
                 );
             }
@@ -377,6 +413,14 @@ impl Server {
         };
         let (exports, kind) = match scope {
             project::Scope::Receiver(_) => unreachable!(),
+            project::Scope::Prelude
+                if index
+                    .selections(file)
+                    .iter()
+                    .any(|(name, _)| name == member) =>
+            {
+                (index.selections(file), None)
+            }
             project::Scope::Prelude => (index.prelude_exports(file), None),
             project::Scope::Namespace(qualifier) => {
                 let exports = index.exports(file, qualifier);
@@ -401,18 +445,18 @@ impl Server {
             let mut names: Vec<_> = exports
                 .iter()
                 .filter(|(name, _)| name.starts_with(prefix))
-                .map(|(name, _)| name)
                 .collect();
-            names.sort_unstable();
+            names.sort_unstable_by_key(|(name, _)| name);
             return Json::Array(
                 names
                     .into_iter()
                     .take(2048)
-                    .map(|name| {
-                        kind.map_or_else(
+                    .map(|(name, span)| {
+                        let value = kind.map_or_else(
                             || json!({"label":name}),
                             |kind| json!({"label":name,"kind":kind}),
-                        )
+                        );
+                        editor::completion(value, api.item(project, *span))
                     })
                     .collect(),
             );
@@ -430,7 +474,7 @@ impl Server {
                     text,
                     start,
                     member,
-                    editor::signature(src, local.start)?,
+                    &editor::documented(src, local.start, editor::signature(src, local.start)?),
                 ))
             })
             .unwrap_or(Json::Null)

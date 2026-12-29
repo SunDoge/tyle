@@ -363,12 +363,29 @@ fn keyword(s: &str) -> bool {
 /// Lossless source ranges for editor tooling. Keep interpolation inside
 /// its string token and recover comments from the gaps between spans.
 pub fn source_spans(src: &str) -> Result<Vec<Span>> {
+    tooling_spans(src, None)
+}
+pub(crate) fn tooling_spans(
+    src: &str,
+    comments: Option<&mut Vec<docs::Comment>>,
+) -> Result<Vec<Span>> {
     if src.len() > MAX_BYTES {
         return Err(limit(Span::default()));
     }
     let arena = bumpalo::Bump::new();
     let mut tokens = vec![];
-    scan(src, 0, Some(&arena), 0, &mut tokens, true, None)?;
+    scan(
+        src,
+        0,
+        Some(&arena),
+        0,
+        &mut tokens,
+        ScanMode {
+            raw: true,
+            comments,
+        },
+        None,
+    )?;
     Ok(tokens.into_iter().map(|t| t.span).collect())
 }
 fn lex(src: &str) -> Result<Vec<Token<'_>>> {
@@ -412,7 +429,7 @@ fn normalize_widths<'a>(tokens: &mut [Token<'a>], arena: &'a bumpalo::Bump, targ
 }
 fn tokenize<'a>(src: &'a str, arena: Option<&'a bumpalo::Bump>) -> Result<Vec<Token<'a>>> {
     let mut tokens = Vec::new();
-    let pos = scan(src, 0, arena, 0, &mut tokens, false, None)?;
+    let pos = scan(src, 0, arena, 0, &mut tokens, ScanMode::default(), None)?;
     tokens.push(Token::new(
         "",
         Span {
@@ -422,13 +439,19 @@ fn tokenize<'a>(src: &'a str, arena: Option<&'a bumpalo::Bump>) -> Result<Vec<To
     ));
     Ok(tokens)
 }
+#[derive(Default)]
+struct ScanMode<'a> {
+    raw: bool,
+    comments: Option<&'a mut Vec<docs::Comment>>,
+}
+
 fn scan<'a>(
     src: &'a str,
     mut pos: usize,
     arena: Option<&'a bumpalo::Bump>,
     depth: usize,
     tokens: &mut Vec<Token<'a>>,
-    raw: bool,
+    mut mode: ScanMode,
     mut checkpoints: Option<&mut Vec<(usize, usize)>>,
 ) -> Result<usize> {
     let b = src.as_bytes();
@@ -440,9 +463,14 @@ fn scan<'a>(
         if c.is_ascii_whitespace() {
             continue;
         }
-        if src[start..].starts_with("//") {
-            while pos < b.len() && b[pos] != b'\n' {
-                pos += 1
+        if c == b'/' && matches!(b.get(pos), Some(b'/' | b'*')) {
+            pos = docs::comment_end(src, start)?;
+            if let Some(comments) = mode.comments.as_deref_mut() {
+                let span = Span { start, end: pos };
+                if comments.len() >= MAX_TOKENS {
+                    return Err(limit(span));
+                }
+                comments.push(docs::Comment::new(&src[start..pos], span, depth > 0));
             }
             continue;
         }
@@ -463,8 +491,15 @@ fn scan<'a>(
             && let Some(arena) = arena
         {
             let before = tokens.len();
-            pos = interpolation::string(arena, src, start, depth, tokens)?;
-            if raw {
+            pos = interpolation::string(
+                arena,
+                src,
+                start,
+                depth,
+                tokens,
+                mode.comments.as_deref_mut(),
+            )?;
+            if mode.raw {
                 tokens.truncate(before);
                 tokens.push(Token::new(&src[start..pos], Span { start, end: pos }));
             }

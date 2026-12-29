@@ -214,7 +214,7 @@ impl Prefix {
             Some(arena),
             0,
             &mut tokens,
-            false,
+            ScanMode::default(),
             Some(&mut self.checkpoints),
         ) {
             self.checkpoints.truncate(keep);
