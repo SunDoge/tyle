@@ -225,6 +225,8 @@ cargo build --locked -p tyle-vm --profile small --no-default-features --example 
 python3 scripts/vm-metrics.py
 ```
 
+Linux CI 用 strip 后的最小 VM 宿主减去空宿主，计算文件大小增量。默认 release 配置的增量预算是 640 KiB，其他配置的独立预算见 [vm-metrics.py](../scripts/vm-metrics.py)。
+
 仓库的 `small` 配置启用体积优化、完整 LTO、单代码生成单元和 panic abort。外部宿主需要在自己的 workspace 根配置 profile。依赖 panic 展开的宿主应保留原有 panic 策略。
 
 ## 帧间回收和输出
