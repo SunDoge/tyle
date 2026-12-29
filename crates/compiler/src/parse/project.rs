@@ -12,6 +12,12 @@ pub type Sources = Vec<(String, Vec<u8>)>;
 /// defines the specifier syntax and decides which packages are accessible.
 /// The compiler performs no I/O.
 pub trait Loader {
+    /// Preserve public struct and enum names of a trusted SDK for the host ABI.
+    /// These names must be unique and still require a qualified import.
+    fn host_types(&self, _id: &str) -> bool {
+        false
+    }
+
     fn resolve(&mut self, from: &str, specifier: &str) -> std::result::Result<String, String>;
     fn load(&mut self, id: &str) -> std::result::Result<Sources, String>;
 }
@@ -207,6 +213,7 @@ struct File {
     package: String,
 }
 struct Unit<'a> {
+    host_types: bool,
     package: String,
     file_index: usize,
     aliases: BTreeMap<&'a str, (String, Span)>,
@@ -778,6 +785,7 @@ impl<'a> Graph<'a> {
                 aliases.insert(alias, (target, span));
             }
             self.units.push(Unit {
+                host_types: loader.host_types(id),
                 package: id.to_owned(),
                 file_index,
                 aliases,
@@ -1118,7 +1126,10 @@ impl<'a> Graph<'a> {
                 {
                     return Err(syntax(t.span));
                 }
-                let full = if u.package == entry
+                let host_type =
+                    u.host_types && g[0].public && matches!(g[0].text, "struct" | "enum");
+                let full = if host_type
+                    || u.package == entry
                     || prelude == Some(u.package.as_str()) && g[0].public
                     || g[0].text == "import"
                 {
@@ -1127,7 +1138,7 @@ impl<'a> Graph<'a> {
                     self.arena
                         .alloc_str(&format!("pkg${}::{}", u.package, t.text))
                 };
-                if g[0].text == "import" {
+                if host_type || g[0].text == "import" {
                     imports.insert(t.text);
                 }
                 let symbol = Symbol {

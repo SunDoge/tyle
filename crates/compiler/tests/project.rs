@@ -13,6 +13,9 @@ impl Files {
     }
 }
 impl Loader for Files {
+    fn host_types(&self, id: &str) -> bool {
+        id == "host/core"
+    }
     fn load(&mut self, id: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
         self.0
             .remove(id)
@@ -811,4 +814,28 @@ fn package_qualified_generic_type_expressions() {
         Vm::new(&module, &mut slots, &mut frames).call("main", &[], 500),
         Ok(Value::I64(42))
     );
+}
+
+#[test]
+fn explicit_host_types_keep_abi_names_without_becoming_globals() {
+    for ty in ["core::Context", "Context"] {
+        let mut files = Files::default();
+        files.add(
+            "host/core",
+            "types",
+            "pub struct Context { pub value: i64 }",
+        );
+        files.add(
+            "local",
+            "main",
+            &format!(r#"import "host/core"; pub fn run(ctx: {ty}) -> i64 {{ ctx.value }}"#),
+        );
+        let mut project = Project::default();
+        let result = project.compile("local", &mut files, false);
+        if ty == "Context" {
+            assert!(result.is_err());
+        } else {
+            assert!(result.unwrap().registry().lookup("Context").is_some());
+        }
+    }
 }
