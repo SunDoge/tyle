@@ -3,6 +3,28 @@
 //! uncommitted literal can acquire a different numeric representation.
 use super::*;
 
+impl Expr<'_> {
+    // Only inspect syntax. Do not evaluate a sibling, resolve names outside
+    // their branch scope, or change inference for already typed expressions.
+    pub(super) fn needs_constructor_hint(&self) -> bool {
+        matches!(
+            self.kind,
+            Expression::Record(..)
+                | Expression::MapLiteral(None, _)
+                | Expression::Construct(None, ..)
+        )
+    }
+
+    pub(super) fn constructor_type(&self) -> Option<Type> {
+        match self.kind {
+            Expression::Construct(Some(t), ..)
+            | Expression::MapLiteral(Some(t), _)
+            | Expression::Update(t, ..) => Some(t),
+            _ => None,
+        }
+    }
+}
+
 impl Annotation {
     pub(super) fn plain(ty: Type) -> Self {
         Self { ty, exact: None }

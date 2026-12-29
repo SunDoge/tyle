@@ -356,8 +356,10 @@ pub(super) fn modules<'a>(
         while i < g.len() {
             let mut t = g[i];
             if (modules.contains(t.text)
-                || matches!(t.text, "math" | "fmt" | "schema" | "build" | "json" | "dep")
-                    && !shadowed(t.text))
+                || matches!(
+                    t.text,
+                    "math" | "fmt" | "path" | "schema" | "build" | "json" | "dep"
+                ) && !shadowed(t.text))
                 && i + 2 < g.len()
                 && g[i + 1].text == "::"
                 && ident(g[i + 2].text.as_bytes()[0])

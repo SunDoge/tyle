@@ -293,6 +293,9 @@ impl<'a> Builder<'a> {
             ));
         }
         let mut elem = vector.map(|(_, t)| t).or_else(|| fixed.map(|(t, _)| t));
+        if elem.is_none() && items.first().is_some_and(Expr::needs_constructor_hint) {
+            elem = items.iter().find_map(Expr::constructor_type);
+        }
         let mut regs = Vec::with_capacity(n);
         let mut chunks = Vec::new();
         for item in items {

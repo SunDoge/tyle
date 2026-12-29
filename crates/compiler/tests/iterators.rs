@@ -268,3 +268,20 @@ fn returns_inside_a_loop_constrain_the_enclosing_closure() {
     let bad = b"fn main()->i64{let f=[] || {loop{if true{return true;} break 12;}}; f()}";
     assert_eq!(compile(bad).unwrap_err().code, "E202");
 }
+
+#[test]
+fn collect_propagates_element_type_to_last_map_only() {
+    assert_eq!(
+        run_module(
+            r#"
+        struct Row { name:str, n:u8 }
+        fn main()->i64{
+            let rows:Vec<Row> = ["","ok"].map(|x|x.trim())
+                .filter(|x|x!="").map(|x|.{name:x,n:42}).filter(|r|r.n>0).collect();
+            i64(rows[0].n)
+        }"#
+        ),
+        42
+    );
+    assert!(compile(b"fn f(){let xs:Vec<u8>=(0..0).map(|x|256).collect();}").is_err());
+}

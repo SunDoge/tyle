@@ -128,23 +128,52 @@ impl<'a> Builder<'a> {
             (inner, None)
         } else {
             let (ok, err) = self.types.result_parts(ty).ok_or_else(invalid)?;
-            if self.tries.is_empty()
-                && self.types.result_parts(self.result).map(|p| p.1) != Some(err)
-            {
-                return Err(invalid());
-            }
-            (ok, Some(err))
+            let target = match self.tries.last() {
+                Some(boundary) => boundary.hint.unwrap_or(err),
+                None => self.types.result_parts(self.result).ok_or_else(invalid)?.1,
+            };
+            (ok, Some((err, target)))
         };
         let test = self.reg(Type::Bool, s)?;
         self.emit(Op::Is(test, x, 1), s);
         let success = self.emit(Op::JumpIfFalse(test, 0), s);
-        let payload = if let Some(t) = err {
+        let payload = if let Some((source, t)) = err {
             let r = match self.tries.last().and_then(|b| b.error) {
                 Some(r) if self.regs[r] != t => return Err(invalid()),
                 Some(r) => r,
                 None => self.reg(t, s)?,
             };
-            self.emit(Op::Read(r, x, 1, 0), s);
+            if source == t {
+                self.emit(Op::Read(r, x, 1, 0), s);
+            } else {
+                // Only a declared error boundary can request a conversion.
+                // Never infer an implicit Ok, Some or nested conversion.
+                let Some(Kind::Enum(variants)) = self.types.descriptor(t).map(|d| &d.kind) else {
+                    return Err(invalid());
+                };
+                if self.types.result_parts(t).is_some() || self.types.option_element(t).is_some() {
+                    return Err(invalid());
+                }
+                *self.work = self
+                    .work
+                    .checked_sub(variants.len())
+                    .ok_or_else(|| limit(s))?;
+                let mut matches = variants.iter().enumerate().filter(|(_, v)| {
+                    v.shape == Shape::Tuple
+                        && matches!(v.fields.as_slice(), [(_, ty)] if *ty == source)
+                });
+                let (tag, _) = matches.next().ok_or_else(invalid)?;
+                if matches.next().is_some() {
+                    return Err(diag(
+                        "E222",
+                        "ambiguous error conversion; select a variant with .context(Error::Variant)",
+                        s,
+                    ));
+                }
+                let value = self.reg(source, s)?;
+                self.emit(Op::Read(value, x, 1, 0), s);
+                self.emit(Op::Pack(r, tag, Box::new([value])), s);
+            }
             Some(r)
         } else {
             None

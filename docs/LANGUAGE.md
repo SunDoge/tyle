@@ -242,7 +242,23 @@ fn scores(key: str) -> Map<str, i64> {
 }
 ```
 
+Map 的键直接写表达式，例如 `.{target.triple: source}`。`[key]` 表示单元素列表，`keys[i]` 表示取下标。
+
 每项先求键再求值，按书写顺序各执行一次。重复的整数、布尔、字符串或字节串字面量键会报 E271。计算出的键发生冲突时，后值覆盖前值，保留首次插入的位置。空表也可以写成 `Map::<K, V>()`。
+
+外层类型可以逐层传给 Map 的值、列表元素、元组成员和 `if` 分支。如果首个列表元素或 `if` 的首个分支使用 `.{...}` 或简写变体，编译器还可以从后续列表元素或 `else` 末尾的显式构造器获取类型。只读取构造器类型，不改变求值顺序。全部使用简写且没有外层类型时，仍需提供类型标注。
+
+```tyl
+struct Mirror { priority: u8 }
+
+fn mirrors(local: bool) -> Vec<Mirror> {
+    let primary = if local { .{priority: 1} } else { Mirror { priority: 2 } };
+    let fallback = [.{priority: 3}, Mirror { priority: 4 }];
+    [primary, ..fallback]
+}
+```
+
+[SDK 配置示例](../examples/sdk_config.tyl) 使用普通入口 `pub fn configure(target: Target) -> SdkResult`，其中 `type SdkResult = Result<Sdk, str>;`。找不到平台时，`?` 将错误返回给调用者。运行 `tyle run examples/sdk_config.tyl` 会调用示例中的 `main` 检查 Linux 配置，不会下载文件。
 
 在 VM 中可以通过 `..` 组合配置。每个表达式按从左到右的顺序求值一次。Vec 展开同型 Vec，定长 Array 和重复初始化不接受展开。Map 可在任意位置展开同型表，冲突时后值覆盖前值，保留首次插入顺序。显式写两次同一个字面量键仍报 E271。结构体的 `..base` 仍放在最后，只补全缺少的字段。
 
@@ -611,7 +627,8 @@ fn sum(a: str, b: str) -> Result<i64, str> {
 - 末尾值类型决定 T，正常结束自动构造 Ok。末尾本身是 Result 时保留嵌套，写 `value?` 才会传播其中的 Err。
 - 当成功值为 void 时，允许直接写 `execute()?;`。对 `Result<void, E>` 会传播 Err，对 `Option<void>` 会传播 None。其他成功值仍须使用或写 `let _ = execute()?;` 显式丢弃。
 - `expr?` 对 expr 求值一次。Ok 解出成功值，Err 保留原错误载荷并立即结束最近的 try，跳过剩余表达式和语句。若没有 try，向最近的函数或尾随块传播。尾随回调拥有独立的返回边界。
-- 同一 try 内所有传播的错误必须同型，成功值可以不同型。上下文可提供 `Result<T,E>` 标注。没有上下文也没有 `?` 时，编译器要求标注错误类型，例如 `let r: Result<u8,str> = try { 42 };`。
+- 没有标注的 try 要求所有传播的错误同型，成功值可以不同型。上下文可提供 `Result<T,E>` 标注。没有上下文也没有 `?` 时，编译器要求标注错误类型，例如 `let r: Result<u8,str> = try { 42 };`。
+- 函数返回类型或 try 的上下文明确指定目标错误类型时，`?` 优先原样传播同型错误。若目标是用户枚举，且恰有一个单字段位置变体的字段类型与源错误完全相同，编译器用它包装错误。例如 `enum BuildError { Read(IoError), Config(str) }` 可以接收 `IoError` 和 `str`。仅包装一层，不调用转换函数。缺少匹配或出现多个匹配时报 E222。遇到歧义可写 `read().context(BuildError::Read)?`。
 - `return` 仍退出函数或尾随块，`break` 和 `continue` 仍按循环标签规则跳转。try 局部声明不会泄漏。已发生的写入和宿主调用不会因 Err 自动回滚。
 - try 只处理 Result。在返回 Option 的函数中仍可用 `value?` 传播 None，None 不会在 try 内隐式变成 Err。问号只作表达式后缀，类型位置仍写 `Option<T>`。同名变体的用户枚举不能替代这两个内建泛型。
 - 没有异常机制。除零、越界、溢出、资源耗尽等 Trap 直接终止调用。try 不捕获 Trap，也不引入运行时栈展开。
@@ -649,10 +666,11 @@ fn main() -> bool {
 | --- | --- | --- |
 | Option | `value.context(ConfigError::MissingPort)` | 等价于 `ok_or`。错误实参立即求值，None 时构造 Err |
 | Option | `value.with_context(\|\| "missing port")` | 等价于 `ok_or_else`。仅在 None 时调用无参回调 |
+| Result<T, str> | `input.context("read config")` | 立即求值消息，仅在 Err 时拼接成 `read config: 原因`，保留原错误文本 |
 | Result | `input.context(ConfigError::Read)` | 仅在 Err 时用指定的单字段位置变体包装原错误。字段类型必须与原错误同型，Ok 值原样保留 |
 | Result | `input.with_context(\|source\| "config: ${source}")` | 等价于 `map_err`。仅在 Err 时把原错误传给回调，由回调决定新错误的类型和内容 |
 
-`context` 和 `with_context` 返回普通 Result。需要立即传播时在调用后加 `?`。Result 的 `context` 参数使用完整变体名，不带括号。若要补充文件名等额外字段，用 `with_context` 显式构造。见[正反例](../crates/compiler/tests/error_helpers.rs)。
+`context` 和 `with_context` 返回普通 Result。需要立即传播时在调用后加 `?`。用枚举包装错误时，`context` 参数使用完整变体名，不带括号。若要补充文件名等额外字段，用 `with_context` 显式构造。见[正反例](../crates/compiler/tests/error_helpers.rs)。
 
 ### Option 和 Result 辅助方法
 
@@ -702,10 +720,32 @@ opaque 的 impl 内可同时声明宿主导入和普通脚本方法。导入方�
 
 脚本可传参、返回、保存、获取类型和比较同型句柄。相等比较按注册身份。同一堆、同一类型内，重复传入同一份 Arc 分配或同一宿主数字键会复用存活的句柄。独立借用有各自的身份。撤销或回收后重新登记得到新身份。脚本不能构造句柄、解引用、访问地址或虚表、执行指针运算或与整数互转。宿主决定开放哪些操作。可以直接把句柄传给匹配的 Tyle interface，见[完整例子](../examples/host_widget.tyl)。
 
+## 从配置文本构建列表
+
+`collect()` 可以从目标 `Vec<T>` 将元素类型传给最后一个 `map`，因此回调可以使用简写结构体。前面的 `map` 仍按自己的结果推导类型。对 `Vec<str>` 调用 `join` 可以拼回文本。
+
+```tyl
+struct File { name: str }
+
+fn files(input: str) -> Vec<File> {
+    input.split(",")
+        .map(|s| s.trim())
+        .filter(|s| s.ends_with(".tyl"))
+        .map(|s| .{name: s.strip_suffix(".tyl").unwrap_or(s)})
+        .collect()
+}
+
+fn main() -> str {
+    files("one.tyl, two.tyl, readme.md").map(|f| f.name).collect().join(", ")
+}
+```
+
 ## UTF-8 文本与二进制
 
 `str` 是合法 UTF-8，`bytes` 可包含任意字节，两者不可变，允许内嵌零字节。两种类型都与 `Vec<u8>` 静态区分。文本相等按字节比较，不做 Unicode 规范化。
 
+- `s.strip_prefix(prefix)` 和 `s.strip_suffix(suffix)` 返回 `Option<str>`，只移除一次完整匹配。匹配失败返回 None，空模式返回 Some(s)。
+- `path::join("lib", "linux", "model.so")` 接受至少两个字符串，得到 `lib/linux/model.so`。忽略空片段。相邻片段都没有分隔符时补一个 `/`，左侧以 `/` 结尾且右侧以 `/` 开头时跳过右侧第一个 `/`。此函数只拼接文本，不解析 `..`、盘符或反斜杠，也不访问文件系统。宿主仍须检查路径权限。
 - `s.len()` 对 str 和 bytes 都返回 i64 字节数。str 不支持下标或 `s.get(0)`。
 - `s.bytes()` 返回共享载荷的 bytes。遍历 bytes 和 `data[i]` 得到 u8，`data.get(i)` 得到 Option<u8>，下标为 i64。按字节求和会检查 u8 溢出。需要更宽的累加器时写 `data.iter().map(|x| i64(x)).sum()`。
 - `str.from_utf8(data)` 接收 bytes，返回 `Result<str, str>`。成功时共享载荷，非法输入返回 `.Err("invalid UTF-8")`。可以用 `?` 传播。验证按输入字节数预扣 fuel，资源耗尽仍为 Trap。

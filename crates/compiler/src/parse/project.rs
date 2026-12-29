@@ -62,6 +62,8 @@ pub struct ProjectIndex {
     names: BTreeMap<Type, String>,
     exports: BTreeMap<String, Vec<(String, Span)>>,
     aliases: BTreeMap<String, BTreeMap<String, String>>,
+    selected: BTreeMap<String, BTreeMap<String, (String, String)>>,
+    selections: BTreeMap<String, Vec<(String, Span)>>,
     prelude: Option<String>,
     entry_files: BTreeSet<String>,
     variants: BTreeMap<String, BTreeMap<String, Vec<(String, Span)>>>,
@@ -96,30 +98,42 @@ impl ProjectIndex {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// File-local names introduced by selective imports and their original declarations.
+    pub fn selections(&self, file: &str) -> &[(String, Span)] {
+        self.selections.get(file).map_or(&[], Vec::as_slice)
+    }
     pub fn prelude_exports(&self, file: &str) -> &[(String, Span)] {
         self.package(file, "")
             .and_then(|id| self.exports.get(id))
             .map_or(&[], Vec::as_slice)
     }
 
+    fn symbol<'a>(&'a self, file: &str, qualified: &'a str) -> Option<(&'a str, &'a str)> {
+        if let Some((id, name)) = self
+            .selected
+            .get(file)
+            .and_then(|names| names.get(qualified))
+        {
+            return Some((id, name));
+        }
+        let (alias, name) = qualified.rsplit_once("::").unwrap_or(("", qualified));
+        Some((self.package(file, alias)?, name))
+    }
+
     pub fn variants(&self, file: &str, qualifier: &str) -> &[(String, Span)] {
-        let (alias, name) = qualifier.rsplit_once("::").unwrap_or(("", qualifier));
-        self.package(file, alias)
-            .and_then(|id| self.variants.get(id))
-            .and_then(|types| types.get(name))
+        self.symbol(file, qualifier)
+            .and_then(|(id, name)| self.variants.get(id)?.get(name))
             .map_or(&[], Vec::as_slice)
     }
 
     pub fn type_methods(&self, file: &str, qualified: &str) -> &[(String, Span)] {
-        let (alias, name) = qualified.rsplit_once("::").unwrap_or(("", qualified));
-        self.package(file, alias)
-            .and_then(|id| self.methods.get(id)?.get(name))
+        self.symbol(file, qualified)
+            .and_then(|(id, name)| self.methods.get(id)?.get(name))
             .map_or(&[], Vec::as_slice)
     }
     /// Complete methods on a known package constructor's return type.
     pub fn constructor_methods(&self, file: &str, constructor: &str) -> &[(String, Span)] {
-        let (alias, name) = constructor.rsplit_once("::").unwrap_or(("", constructor));
-        let Some(id) = self.package(file, alias) else {
+        let Some((id, name)) = self.symbol(file, constructor) else {
             return &[];
         };
         self.returns
@@ -212,11 +226,21 @@ struct File {
     start: usize,
     package: String,
 }
+pub(crate) struct ImportBinding<'a> {
+    pub local: &'a str,
+    pub member: Option<Token<'a>>,
+    span: Span,
+}
+struct ResolvedImport<'a> {
+    target: &'a str,
+    member: Option<Token<'a>>,
+    span: Span,
+}
 struct Unit<'a> {
     host_types: bool,
     package: String,
     file_index: usize,
-    aliases: BTreeMap<&'a str, (String, Span)>,
+    aliases: BTreeMap<&'a str, ResolvedImport<'a>>,
     groups: Vec<Vec<Token<'a>>>,
 }
 struct Graph<'a> {
@@ -251,13 +275,49 @@ pub fn valid(name: &str) -> bool {
         && builtin(name).is_none()
         && name.bytes().all(|b| ident(b) || b.is_ascii_digit())
 }
-fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &'a str)> {
+fn package_import<'a>(
+    group: &[Token<'a>],
+    arena: &'a Bump,
+) -> Result<(String, Vec<ImportBinding<'a>>)> {
     let start = group[0];
     if start.attribute.is_some() {
         return Err(attribute::misplaced(start.span));
     }
-    let invalid = || error(start.span, r#"expected import "specifier" [as alias];"#);
+    let invalid = || {
+        error(
+            start.span,
+            r#"expected import "specifier" [as alias | ::{item, ...}];"#,
+        )
+    };
+    let mut bindings = vec![];
     let (literal, alias) = match group {
+        [_, literal, sep, open, items @ .., close, _]
+            if sep.text == "::" && open.text == "{" && close.text == "}" && !items.is_empty() =>
+        {
+            let mut rest = items;
+            while let [member, tail @ ..] = rest {
+                let local;
+                (local, rest) = match tail {
+                    [rename, alias, next @ ..] if rename.text == "as" => (alias, next),
+                    _ => (member, tail),
+                };
+                if !valid(member.text) || !valid(local.text) {
+                    return Err(invalid());
+                }
+                bindings.push(ImportBinding {
+                    local: local.text,
+                    member: Some(*member),
+                    span: local.span,
+                });
+                if let [comma, next @ ..] = rest {
+                    if comma.text != "," {
+                        return Err(invalid());
+                    }
+                    rest = next;
+                }
+            }
+            (literal, None)
+        }
         [_, literal, _] => (literal, None),
         [_, literal, binding, alias, _] if binding.text == "as" && valid(alias.text) => {
             (literal, Some(alias.text))
@@ -275,6 +335,9 @@ fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &
             "expected a nonempty module specifier without control characters",
         ));
     }
+    if !bindings.is_empty() {
+        return Ok((specifier, bindings));
+    }
     let alias = match alias {
         Some(alias) => alias,
         None => {
@@ -288,7 +351,12 @@ fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &
             arena.alloc_str(name)
         }
     };
-    Ok((specifier, alias))
+    bindings.push(ImportBinding {
+        local: alias,
+        member: None,
+        span: start.span,
+    });
+    Ok((specifier, bindings))
 }
 impl Project {
     /// Set the label embedded by dbg in single-file compilations.
@@ -387,6 +455,14 @@ impl Project {
         let index = self.files.partition_point(|f| f.start <= span.start);
         self.files.get(index.checked_sub(1)?)
     }
+    /// Source files loaded by the last package compilation, in load order.
+    /// Standalone compile_file borrows its input and retains no file copy.
+    pub fn sources(&self) -> impl Iterator<Item = (&str, &[u8], usize)> {
+        self.files
+            .iter()
+            .map(|f| (f.path.as_str(), f.bytes.as_slice(), f.start))
+    }
+
     pub fn locate(&self, span: Span) -> Option<(&str, &[u8], Span)> {
         let file = self.file(span)?;
         let local = |n: usize| n.saturating_sub(file.start).min(file.bytes.len());
@@ -773,16 +849,31 @@ impl<'a> Graph<'a> {
             let mut aliases = BTreeMap::new();
             for group in groups.extract_if(.., |g| g[0].text == "import" && g[1].text != "fn") {
                 let span = group[0].span;
-                let (specifier, alias) = package_import(&group, self.arena)?;
-                if aliases.contains_key(alias) {
-                    return Err(error(
-                        span,
-                        format!("duplicate package binding {alias}, use as to rename the import"),
-                    ));
-                }
+                let (specifier, bindings) = package_import(&group, self.arena)?;
                 let target = loader.resolve(id, &specifier).map_err(|m| error(span, m))?;
                 self.load(project, loader, &target, span)?;
-                aliases.insert(alias, (target, span));
+                let target = &*self.arena.alloc_str(&target);
+                for binding in bindings {
+                    let alias = binding.local;
+                    if aliases
+                        .insert(
+                            alias,
+                            ResolvedImport {
+                                target,
+                                member: binding.member,
+                                span: binding.span,
+                            },
+                        )
+                        .is_some()
+                    {
+                        return Err(error(
+                            binding.span,
+                            format!(
+                                "duplicate package binding {alias}, use as to rename the import"
+                            ),
+                        ));
+                    }
+                }
             }
             self.units.push(Unit {
                 host_types: loader.host_types(id),
@@ -876,7 +967,10 @@ fn project_groups<'a>(
                     // Keep the ordinary declaration checks.
                 } else if !next.public
                     && ((depth == 0
-                        && matches!(next.text, "struct" | "enum" | "interface" | "opaque"))
+                        && matches!(
+                            next.text,
+                            "struct" | "enum" | "interface" | "opaque" | "type"
+                        ))
                         || (depth == 1
                             && (next.text == "fn"
                                 || (valid(next.text)
@@ -899,6 +993,7 @@ fn project_groups<'a>(
 
 #[derive(Clone, Copy)]
 struct Symbol<'a> {
+    span: Span,
     full: &'a str,
     public: bool,
     is_type: bool,
@@ -1032,8 +1127,8 @@ impl<'a> Graph<'a> {
                 );
             }
             for unit in &self.units {
-                for (target, _) in unit.aliases.values() {
-                    cache.add_import(ids[unit.package.as_str()], ids[target.as_str()]);
+                for import in unit.aliases.values() {
+                    cache.add_import(ids[unit.package.as_str()], ids[import.target]);
                 }
             }
             if let Some(prelude) = prelude {
@@ -1086,13 +1181,20 @@ impl<'a> Graph<'a> {
                 if u.package == entry {
                     index.entry_files.insert(path.clone());
                 }
-                index.aliases.insert(
-                    path,
-                    u.aliases
-                        .iter()
-                        .map(|(&name, (id, _))| (name.to_owned(), id.clone()))
-                        .collect(),
-                );
+                let mut aliases = BTreeMap::new();
+                let mut selected = BTreeMap::new();
+                for (&name, import) in &u.aliases {
+                    if let Some(member) = import.member {
+                        selected.insert(
+                            name.to_owned(),
+                            (import.target.to_owned(), member.text.to_owned()),
+                        );
+                    } else {
+                        aliases.insert(name.to_owned(), import.target.to_owned());
+                    }
+                }
+                index.selected.insert(path.clone(), selected);
+                index.aliases.insert(path, aliases);
             }
             let table = tables.entry(u.package.clone()).or_default();
             let mut modules = BTreeSet::new();
@@ -1102,12 +1204,12 @@ impl<'a> Graph<'a> {
                 &mut modules,
                 |n| u.aliases.contains_key(n),
             )?;
-            if let Some((_, s)) = u
+            if let Some(import) = u
                 .aliases
                 .iter()
                 .find_map(|(a, p)| modules.contains(*a).then_some(p))
             {
-                return Err(error(*s, "alias conflicts with inline module"));
+                return Err(error(import.span, "alias conflicts with inline module"));
             }
             if u.package == entry {
                 reserved.extend(modules)
@@ -1142,6 +1244,7 @@ impl<'a> Graph<'a> {
                     imports.insert(t.text);
                 }
                 let symbol = Symbol {
+                    span: t.span,
                     full,
                     public: g[0].public,
                     function: g[0].text == "fn",
@@ -1193,8 +1296,25 @@ impl<'a> Graph<'a> {
         let mut types = Registry::new(entry, 1);
         for unit in self.units {
             let table = &tables[&unit.package];
-            for (&alias, (_, s)) in &unit.aliases {
+            for (&alias, import) in &unit.aliases {
+                let s = &import.span;
+                if let Some(member) = import.member
+                    && !tables[import.target]
+                        .get(member.text)
+                        .is_some_and(|sym| sym.public)
+                {
+                    return Err(private(member.span, member.text));
+                }
                 if let Some(index) = &mut project.index {
+                    if let Some(member) = import.member {
+                        let origin = tables[import.target][member.text].span;
+                        let path = &project.files[unit.file_index].path;
+                        index
+                            .selections
+                            .entry(path.clone())
+                            .or_default()
+                            .push((alias.to_owned(), origin));
+                    }
                     index.unused_imports.insert(s.start, (*s, alias.to_owned()));
                 }
                 if table.contains_key(alias) {
@@ -1210,20 +1330,25 @@ impl<'a> Graph<'a> {
                         && !table.contains_key(t.text)
                         && tables[entry].get(t.text).is_some_and(|s| s.function);
                     if !t.protected
-                        && let Some((target, declaration)) = unit.aliases.get(t.text)
-                        && g.get(i + 1).is_some_and(|n| n.text == "::")
+                        && let Some(import) = unit.aliases.get(t.text)
+                        && (import.member.is_some() || g.get(i + 1).is_some_and(|n| n.text == "::"))
                     {
                         if let Some(index) = &mut project.index {
-                            index.unused_imports.remove(&declaration.start);
+                            index.unused_imports.remove(&import.span.start);
                         }
-                        let item = g.get(i + 2).ok_or_else(|| syntax(t.span))?;
-                        let symbol = tables[target]
+                        let item = if let Some(member) = import.member {
+                            member
+                        } else {
+                            let item = *g.get(i + 2).ok_or_else(|| syntax(t.span))?;
+                            t.span.end = item.span.end;
+                            i += 2;
+                            item
+                        };
+                        let symbol = tables[import.target]
                             .get(item.text)
                             .filter(|s| s.public)
                             .ok_or_else(|| private(item.span, item.text))?;
                         t.text = symbol.full;
-                        t.span.end = item.span.end;
-                        i += 2;
                     } else if hidden_function {
                         // Labels and binding declarations retain their source
                         // spelling. Bare uses must resolve to lexical bindings.
@@ -1243,7 +1368,14 @@ impl<'a> Graph<'a> {
                     if let Some(expr) = t.assertion {
                         let target = self.arena.alloc_slice_copy(expr);
                         for tok in target.iter_mut() {
-                            if let Some(sym) = table.get(tok.text) {
+                            if let Some(import) = unit.aliases.get(tok.text)
+                                && let Some(member) = import.member
+                            {
+                                tok.text = tables[import.target][member.text].full;
+                                if let Some(index) = &mut project.index {
+                                    index.unused_imports.remove(&import.span.start);
+                                }
+                            } else if let Some(sym) = table.get(tok.text) {
                                 tok.text = sym.full;
                             } else if t.validates
                                 || unit.package != entry && tables[entry].contains_key(tok.text)
@@ -1303,7 +1435,7 @@ fn check_exports(g: &[Token], table: &Symbols) -> Result<()> {
             .iter()
             .skip(2)
             .try_for_each(check)?,
-        "interface" | "enum" if g[0].public => g.iter().skip(2).try_for_each(check)?,
+        "interface" | "enum" | "type" if g[0].public => g.iter().skip(2).try_for_each(check)?,
         "impl" => {
             for (i, t) in g.iter().enumerate().skip(2) {
                 if t.text == "fn" && t.public {
@@ -1348,7 +1480,7 @@ pub(crate) struct SourceItem<'a> {
     pub span: Span,
     pub function: Option<&'a str>,
     pub host: bool,
-    pub import: Option<(String, &'a str)>,
+    pub import: Option<(String, Vec<ImportBinding<'a>>)>,
     pub words: Vec<&'a str>,
 }
 

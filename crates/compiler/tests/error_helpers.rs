@@ -116,3 +116,69 @@ fn ensure_is_a_value_until_explicitly_propagated() {
         }"#;
     assert_eq!(run(src).unwrap(), "true true true stop");
 }
+
+#[test]
+fn aliases_and_unique_error_conversions() {
+    let src = r#"
+        enum Io { Offline }
+        enum BuildError { Read(Io), Config(str), Other }
+        type BuildResult = Result<void, BuildError>;
+        fn read() -> Result<i64,Io> { .Err(.Offline) }
+        fn configure() -> BuildResult {
+            let _ = read()?;
+            .Ok(void {})
+        }
+        fn main()->str {
+            let r:Result<i64,BuildError> = try {
+                let good:Result<i64,Io> = .Ok(1);
+                let bad:Result<i64,str> = .Err("missing");
+                good? + bad.context("config")?
+            };
+            let a = match configure() { .Err(.Read(.Offline))=>"offline", _=>"bad" };
+            match r { .Err(.Config(s))=>a+" "+s, _=>"bad" }
+        }"#;
+    assert_eq!(run(src).unwrap(), "offline config: missing");
+    for src in [
+        "enum E{A(str),B(str)} fn f(x:Result<i64,str>)->Result<i64,E>{.Ok(x?)}",
+        "enum E{A(bool)} fn f(x:Result<i64,str>)->Result<i64,E>{.Ok(x?)}",
+        "fn f(x:Result<i64,str>)->Result<i64,Option<str>>{.Ok(x?)}",
+        "fn f(x:Result<i64,bool>){let _=x.context(\"bad\");}",
+    ] {
+        assert!(compile(src.as_bytes()).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn string_context_and_config_pipeline() {
+    let src = r#"
+        fn main()->str {
+            let good:Result<str,str> = .Ok("ok");
+            let label = "read";
+            let bad:Result<str,str> = .Err("offline");
+            let parts = "α/a.tyl,α/b.tyl,skip".split(",")
+                .filter(|x| x.ends_with(".tyl"))
+                .map(|x| x.strip_prefix("α/").unwrap_or("").strip_suffix(".tyl").unwrap_or(""))
+                .collect();
+            let path = path::join("/opt/", "", "/sdk/", parts.join("-").replace("-", "_"));
+            let msg = bad.context(label).err().unwrap_or("");
+            "${good.context(label).ok().unwrap_or("")} ${msg} ${path}"
+        }"#;
+    assert_eq!(run(src).unwrap(), "ok read: offline /opt/sdk/a_b");
+    assert_eq!(
+        run(r#"fn main()->str{
+        if "é".strip_suffix("é").unwrap_or("bad")=="" && "é".strip_prefix("e").is_none()
+            && "é".strip_suffix("").unwrap_or("")=="é" {
+            path::join("", "/", "a", "b")
+        } else {"bad"}
+    }"#)
+        .unwrap(),
+        "/a/b"
+    );
+    for src in [
+        "path::join(1,2)",
+        "path::join(\"a\")",
+        "\"a\".strip_suffix(1)",
+    ] {
+        assert!(compile(format!("fn f(){{let _={src};}}").as_bytes()).is_err());
+    }
+}

@@ -5,6 +5,7 @@ pub(super) fn function(name: &str, span: Span) -> Result<Option<Library>> {
         "fmt#pieces" => Library::Pieces,
         "fmt#display" | "fmt::display" => Library::Format(Format::Display),
         "fmt::debug" => Library::Format(Format::Debug),
+        "path::join" => Library::PathJoin,
         "math::pow" => Library::Math(Math::Pow),
         "math::trunc" => Library::Math(Math::Trunc),
         "math::abs" => Library::Math(Math::Abs),
@@ -58,6 +59,14 @@ fn endian(name: &str) -> Option<Library> {
 }
 
 impl<'a> Builder<'a> {
+    pub(super) fn text_reg(&mut self, text: &str, s: Span) -> Result<Reg> {
+        self.native(
+            Native::Literal(Type::Str, text.as_bytes().into()),
+            vec![],
+            s,
+        )
+    }
+
     pub(super) fn library_function(
         &mut self,
         op: Library,
@@ -121,6 +130,17 @@ impl<'a> Builder<'a> {
             let map = matches!(kind, Some(Kind::Map(..)));
             let right = self.check(other, t)?;
             return self.collection_eq(r, right, map, s).map(Some);
+        }
+        if t == Type::Str && matches!(name.text, "strip_prefix" | "strip_suffix") {
+            let [arg] = args else {
+                return Err(arity(s));
+            };
+            let pattern = self.check(arg, Type::Str)?;
+            let option = self.specialization("Option", &[Type::Str], s)?;
+            let op = Library::Strip(option, name.text == "strip_suffix");
+            return self
+                .native(Native::Library(op), vec![r, pattern], s)
+                .map(Some);
         }
         if name.text == "get"
             && let [index] = args

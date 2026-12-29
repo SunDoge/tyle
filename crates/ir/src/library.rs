@@ -65,6 +65,9 @@ pub enum Library {
     Read(Type, bool),
     Write(Type, bool),
     Merge,
+    PathJoin,
+    /// Option<str> output, true to strip a suffix.
+    Strip(Type, bool),
 }
 
 fn kind(types: &Registry, t: Type) -> Option<&Kind> {
@@ -101,6 +104,8 @@ impl Library {
             }
             (Math(m), _) if m.accepts(args) => Some(t),
             (Format(f), [_]) if f.accepts(t) => Some(Str),
+            (PathJoin, [Str, Str, ..]) if args.iter().all(|a| *a == Str) => Some(Str),
+            (Strip(out, _), [Str, Str]) if types.option_element(out) == Some(Str) => Some(out),
             (Pieces, _) if args.iter().all(|a| *a == Str) => Some(Str),
             (Trim | TrimStart | TrimEnd | Upper | Lower, [Str]) | (Replace, [Str, Str, Str]) => {
                 Some(Str)

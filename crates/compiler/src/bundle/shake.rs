@@ -9,6 +9,7 @@ struct File<'a> {
     items: Vec<SourceItem<'a>>,
     keep: Vec<bool>,
     aliases: BTreeMap<&'a str, (usize, &'a str)>,
+    selected: BTreeMap<&'a str, (usize, &'a str)>,
 }
 
 impl File<'_> {
@@ -46,13 +47,21 @@ impl<'a> Plan<'a> {
         report: &inspect::Report,
     ) -> Result<()> {
         let mut aliases = BTreeMap::new();
+        let mut selected = BTreeMap::new();
         for (id, item) in items.iter().enumerate() {
             let location = (package, filename, id);
-            if let Some((spec, alias)) = &item.import {
+            if let Some((spec, bindings)) = &item.import {
                 let target = imports
                     .and_then(|map| map.get(spec))
                     .ok_or_else(|| error("missing bundled import"))?;
-                aliases.insert(*alias, (id, target.as_str()));
+                for binding in bindings {
+                    let names = if binding.member.is_some() {
+                        &mut selected
+                    } else {
+                        &mut aliases
+                    };
+                    names.insert(binding.local, (id, target.as_str()));
+                }
             } else if let Some(name) = item.function {
                 self.functions.insert((package, name), location);
                 let live = if item.host {
@@ -79,6 +88,7 @@ impl<'a> Plan<'a> {
                 keep: vec![false; items.len()],
                 items,
                 aliases,
+                selected,
             },
         );
         Ok(())
@@ -99,6 +109,19 @@ impl<'a> Plan<'a> {
                     file.keep[import] = true;
                     if let Some(&loc) = self.functions.get(&(target, name)) {
                         self.queue.push(loc);
+                    }
+                } else if let Some(&(import, target)) = file.selected.get(word) {
+                    // The entire selection must resolve when the bundle is recompiled.
+                    if !std::mem::replace(&mut file.keep[import], true)
+                        && let Some((_, bindings)) = &file.items[import].import
+                    {
+                        for binding in bindings {
+                            if let Some(member) = binding.member
+                                && let Some(&loc) = self.functions.get(&(target, member.text))
+                            {
+                                self.queue.push(loc);
+                            }
+                        }
                     }
                 } else if let Some(&loc) = self.functions.get(&(pkg, word)) {
                     self.queue.push(loc);

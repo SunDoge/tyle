@@ -155,7 +155,19 @@ impl Heap<'_> {
             Format(f) => self.formatted(types, v, f, fuel),
             Pieces => self.copy_bytes(out, args),
             Split(_) => self.split_text(v, args[1], out),
-            Join | Upper | Lower | Trim | TrimStart | TrimEnd | Replace => {
+            Strip(_, suffix) => {
+                let text = self.as_str(v)?;
+                let pattern = self.as_str(args[1])?;
+                let range = if suffix {
+                    text.strip_suffix(pattern).map(|rest| 0..rest.len())
+                } else {
+                    text.strip_prefix(pattern)
+                        .map(|_| pattern.len()..text.len())
+                };
+                let item = range.map(|r| self.copy_range(v, r)).transpose()?;
+                self.pack(types, out, usize::from(item.is_none()), item.as_slice())
+            }
+            PathJoin | Join | Upper | Lower | Trim | TrimStart | TrimEnd | Replace => {
                 self.text_operation(op, args, fuel)
             }
             Slice if matches!(v.ty(), Type::Str | Type::Bytes) => {
@@ -391,6 +403,27 @@ impl Heap<'_> {
                         s.trim_end().len()
                     };
                     h.append_range(v, start..end.max(start))?;
+                }
+                PathJoin => {
+                    let mut started = false;
+                    let mut slash = false;
+                    for &part in args {
+                        let bytes = h.as_bytes(part)?;
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        let len = bytes.len();
+                        let leading = bytes[0] == b'/';
+                        let trailing = bytes[len - 1] == b'/';
+                        if started && !slash && !leading {
+                            charge(fuel, 1)?;
+                            h.append(b"/")?;
+                        }
+                        let start = usize::from(slash && leading);
+                        h.append_range(part, start..len)?;
+                        started = true;
+                        slash = trailing;
+                    }
                 }
                 Join => {
                     for i in 0..h.values(v)?.len() {

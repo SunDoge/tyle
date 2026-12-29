@@ -92,3 +92,61 @@ fn main()->i64{
 }"#;
     assert_eq!(support::run_main::<32>(src, 100000), Ok(Value::I64(153)));
 }
+
+#[test]
+fn sdk_config_uses_a_fallible_entry() {
+    let example = include_str!("../../../examples/sdk_config.tyl");
+    assert_eq!(
+        support::run_main::<32>(example, 100000),
+        Ok(Value::Bool(true))
+    );
+    let (module, _) = example.split_once("fn main()").unwrap();
+    let source = format!(
+        "{module}{}",
+        r#"
+        fn main() -> bool {
+            let triple = "x86_64-pc-windows-msvc";
+            let mac = configure(.{triple:"aarch64-apple-darwin", os:"macos"});
+            let mac_ok = match mac {
+                .Ok(s) => s.library == "lib/libonnxruntime.1.32.0.dylib",
+                .Err(_) => false,
+            };
+            let missing = configure(.{triple:"unknown", os:"unknown"});
+            let sdk = configure(.{triple, os:"windows"});
+            match sdk {
+                .Ok(s) => mac_ok && s.library == "lib/onnxruntime.dll" && s.sources[triple].format == "zip"
+                    && s.sources[triple].urls[0] == "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-win-x64-1.32.0.zip"
+                    && missing.err().unwrap_or("") == "No ONNX Runtime SDK for unknown",
+                .Err(_) => false,
+            }
+        }
+    "#
+    );
+    assert_eq!(
+        support::run_main::<32>(&source, 100000),
+        Ok(Value::Bool(true))
+    );
+}
+
+#[test]
+fn infer_nested_literals_from_later_constructors() {
+    let src = r#"
+        struct S { x:u8 }
+        fn main()->bool{
+            let m = if true { .{"key": [(.{x:42},2)]} } else { Map::<str,Vec<(S,u8)>>{} };
+            let rows = [.{x:1}, .{x:2}, S{x:3}];
+            let s = if false { .{x:1} } else { S{x:4} };
+            m["key"][0].0.x==42 && rows[1].x==2 && s.x==4
+        }"#;
+    assert_eq!(support::run_main::<32>(src, 100000), Ok(Value::Bool(true)));
+    for bad in [
+        "let a=[.{x:256},S{x:1}];",
+        "let a=if true{.{x:false}}else{S{x:1}};",
+        "let a=[.{x:1},.{x:2}];",
+    ] {
+        assert!(
+            tyle_compiler::compile(format!("struct S{{x:u8}} fn main(){{{bad}}}").as_bytes())
+                .is_err()
+        );
+    }
+}

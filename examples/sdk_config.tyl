@@ -1,0 +1,56 @@
+//! ONNX Runtime SDK configuration for Linux, macOS and Windows.
+
+struct Target { triple: str, os: str }
+struct Source { urls: Vec<str>, sha256: str, format: str }
+struct Sdk { version: str, sources: Map<str, Source>, includes: Vec<str>, library: str }
+
+type SdkResult = Result<Sdk, str>;
+const version = "1.32.0";
+
+/// Resolve the archive, checksum and library path for a build target.
+///
+/// Returns an error for unsupported target triples. No files are downloaded.
+pub fn configure(target: Target) -> SdkResult {
+    let packages: Map<str, (str, str)> = .{
+        "x86_64-unknown-linux-gnu": ("linux-x64", "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"),
+        "aarch64-unknown-linux-gnu": ("linux-aarch64", "81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939"),
+        "aarch64-apple-darwin": ("osx-arm64", "8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043"),
+        "aarch64-pc-windows-msvc": ("win-arm64", "5eacf4eb3bee0cc99e280ddef563c90c561de61b1e08809fe648922326e3ce50"),
+        "x86_64-pc-windows-msvc": ("win-x64", "aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127"),
+    };
+    let (platform, sha256) = packages.get(target.triple)
+        .with_context(|| "No ONNX Runtime SDK for ${target.triple}")?;
+    let prefix = "onnxruntime-${platform}-${version}";
+    let (ext, format) = if target.os == "windows" {
+        ("zip", "zip")
+    } else {
+        ("tgz", "tar.gz")
+    };
+    let filename = if target.os == "windows" {
+        "onnxruntime.dll"
+    } else if target.os == "macos" {
+        "libonnxruntime.${version}.dylib"
+    } else {
+        "libonnxruntime.so.${version}"
+    };
+    .Ok(.{
+        version,
+        sources: .{
+            target.triple: .{
+                urls: ["https://github.com/microsoft/onnxruntime/releases/download/v${version}/${prefix}.${ext}"],
+                sha256,
+                format,
+            },
+        },
+        includes: ["include"],
+        library: path::join("lib", filename),
+    })
+}
+
+fn main() -> bool {
+    let target = Target { triple: "x86_64-unknown-linux-gnu", os: "linux" };
+    match configure(target) {
+        .Ok(sdk) => sdk.sources[target.triple].format == "tar.gz",
+        .Err(_) => false,
+    }
+}

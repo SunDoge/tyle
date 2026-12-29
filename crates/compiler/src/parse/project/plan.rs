@@ -100,7 +100,7 @@ impl<'a> PackagePlan<'a> {
             let package = packages.entry(u.package.clone()).or_default();
             package
                 .dependencies
-                .extend(u.aliases.values().map(|(id, _)| id.clone()));
+                .extend(u.aliases.values().map(|import| import.target.to_owned()));
         }
         let mut sizes = BTreeMap::<&str, usize>::new();
         for file in &project.files {

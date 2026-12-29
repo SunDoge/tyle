@@ -9,7 +9,7 @@ pub(super) fn invalid(s: Span) -> Diagnostic {
 pub(super) enum Consumer<'b, 'a> {
     For(Option<Token<'a>>, &'b [Token<'a>], &'b [Stmt<'a>]),
     Sum(Option<Annotation>),
-    Collect,
+    Collect(Option<Annotation>),
     Predicate(&'a str, &'b Expr<'a>),
     Fold(&'b Expr<'a>, &'b Expr<'a>, Option<Annotation>),
 }
@@ -294,7 +294,7 @@ impl<'a> Builder<'a> {
                 fold_callback = self.prepare_callback(arg, item.as_slice())?;
                 init = self.emit(Op::Jump(0), s);
             }
-            Consumer::Collect | Consumer::Sum(_) => {
+            Consumer::Collect(_) | Consumer::Sum(_) => {
                 // The mapped element type is known after lowering the adapters.
                 // Reserve a PC outside the loop for its typed additive identity.
                 self.emit(Op::Jump(0), s);
@@ -409,7 +409,7 @@ impl<'a> Builder<'a> {
             };
             let expected = match consumer {
                 _ if filter => Some(Annotation::plain(Type::Bool)),
-                Consumer::Sum(t) if Some(index) == last_map => t,
+                Consumer::Sum(t) | Consumer::Collect(t) if Some(index) == last_map => t,
                 _ => None,
             };
             let out = self.apply(arg, saved, &[value], expected)?;
@@ -423,7 +423,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut edges = LoopEdges::default();
-        let collecting = matches!(consumer, Consumer::Collect);
+        let collecting = matches!(consumer, Consumer::Collect(_));
         match consumer {
             Consumer::For(label, names, stmts) => {
                 self.enter_loop(label, LoopMode::Control)?;
@@ -449,7 +449,7 @@ impl<'a> Builder<'a> {
                 edges = self.loops.pop().unwrap();
                 self.scopes.pop();
             }
-            Consumer::Collect => {
+            Consumer::Collect(_) => {
                 let t = self.specialization("Vec", &[self.regs[value]], s)?;
                 let array = self.reg(t, s)?;
                 self.code[init].op = Op::Native(array, Native::Array(t), Box::new([]));

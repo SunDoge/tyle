@@ -659,7 +659,12 @@ impl<'a> Builder<'a> {
                 return self.trailing(name, args, params, body, s);
             }
             Method(source, method, args) if method.text == "collect" && args.is_empty() => {
-                return self.iterate(source, iter::Consumer::Collect, s);
+                let element =
+                    expected.and_then(|hint| match self.types.descriptor(hint.ty)?.kind {
+                        Kind::Array(t) => Some(Annotation::plain(t)),
+                        _ => None,
+                    });
+                return self.iterate(source, iter::Consumer::Collect(element), s);
             }
             Method(source, method, args)
                 if matches!(method.text, "any" | "all")
@@ -1069,6 +1074,19 @@ impl<'a> Builder<'a> {
         if let Some((r, _, t)) = refined {
             self.known[r] = Some(t)
         }
+        let expected = expected.or_else(|| {
+            let Statement::Tail(first) = &yes.last()?.kind else {
+                return None;
+            };
+            let Statement::Tail(second) = &no.last()?.kind else {
+                return None;
+            };
+            if first.needs_constructor_hint() {
+                second.constructor_type().map(Annotation::plain)
+            } else {
+                None
+            }
+        });
         let first = self.branch_value(yes, expected, s)?;
         if let Some((r, old, _)) = refined {
             self.known[r] = old

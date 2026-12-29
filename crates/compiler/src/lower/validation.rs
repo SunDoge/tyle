@@ -186,13 +186,6 @@ impl Builder<'_> {
         }
         Ok(())
     }
-    fn text_reg(&mut self, text: &str, s: Span) -> Result<Reg> {
-        self.native(
-            Native::Literal(Type::Str, text.as_bytes().into()),
-            vec![],
-            s,
-        )
-    }
     // Materialize the path only on failure. Loop counters are still live here.
     fn issue_path(&mut self, path: &[Segment], s: Span) -> Result<Reg> {
         let mut parts = Vec::new();

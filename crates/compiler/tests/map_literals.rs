@@ -114,3 +114,14 @@ fn large_literal_and_dynamic_text_collision() {
         42,
     );
 }
+
+#[test]
+fn map_keys_preserve_list_and_index_semantics() {
+    check("fn main()->i64{let m:Map<i64,i64>=.{[3][0]:42};m[3]}", 42);
+    for src in [
+        "fn f(key:str){let m:Map<str,i64>=.{[key]:1};}",
+        "fn f(){let m=Map::<i64,i64>{[1]:2};}",
+    ] {
+        assert_eq!(compile(src.as_bytes()).unwrap_err().code, "E202", "{src}");
+    }
+}

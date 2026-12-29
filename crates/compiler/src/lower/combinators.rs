@@ -225,6 +225,16 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
+        let message = if op == "context"
+            && input == Type::Str
+            && !matches!(
+                arg.kind,
+                Expression::Construct(Some(_), _, Shape::Unit, _, false)
+            ) {
+            Some(self.check(arg, Type::Str)?)
+        } else {
+            None
+        };
         let cb = if fallback.is_none() && op != "context" {
             self.prepare_callback(arg, &[input])?
         } else {
@@ -237,7 +247,14 @@ impl<'a> Builder<'a> {
             self.emit(Op::Move(dest, payload), s);
             dest
         } else {
-            let y = if op == "context" {
+            let y = if let Some(message) = message {
+                let sep = self.text_reg(": ", s)?;
+                self.native(
+                    Native::Library(Library::Pieces),
+                    vec![message, sep, payload],
+                    s,
+                )?
+            } else if op == "context" {
                 self.wrap_source(payload, arg)?
             } else {
                 self.apply(arg, cb, &[payload], None)?

@@ -839,3 +839,137 @@ fn explicit_host_types_keep_abi_names_without_becoming_globals() {
         }
     }
 }
+
+#[test]
+fn selected_imports_support_aliases_types_and_shaken_bundles() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/helper"::{Size, twice as scale, unused,};
+        fn main()->i64{scale(Size{value:21})}"#,
+    );
+    files.add(
+        "local/helper",
+        "lib",
+        "pub struct Size{pub value:i64} pub fn twice(s:Size)->i64{s.value*2} pub fn unused(){}",
+    );
+    let bundle = tyle_compiler::bundle::Bundle::project_with_entries(
+        &mut Project::default(),
+        "local",
+        &mut files,
+        Some(&[]),
+    )
+    .unwrap();
+    let module = bundle.compile(&mut Project::default(), true).unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    assert_eq!(
+        Vm::new(&module, &mut slots, &mut [Frame::default(); 8]).call("main", &[], 500),
+        Ok(Value::I64(42))
+    );
+}
+
+#[test]
+fn selected_imports_are_checked_even_when_unused() {
+    for stmt in [
+        "{}",
+        "{hidden}",
+        "{unknown}",
+        "{one,one}",
+        "{one as fn}",
+        "{one as main}",
+        "{one,,}",
+        "{one as x, one as x}",
+    ] {
+        let mut files = Files::default();
+        files.add(
+            "local",
+            "main",
+            &format!("import \"local/helper\"::{stmt}; fn main(){{}}"),
+        );
+        files.add("local/helper", "lib", "pub fn one(){} fn hidden(){}");
+        assert!(
+            Project::default()
+                .compile("local", &mut files, true)
+                .is_err(),
+            "{stmt}"
+        );
+    }
+}
+
+#[test]
+fn sdk_exports_result_alias_without_exposing_private_types() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "sdk"::{BuildResult, build as run};
+        fn configure()->BuildResult {run()?; .Ok(void {})}
+        fn main()->bool{configure().is_ok()}"#,
+    );
+    files.add(
+        "sdk",
+        "lib",
+        "pub type BuildResult = Result<void,str>; pub fn build()->BuildResult{.Ok(void {})}",
+    );
+    let module = Project::default()
+        .compile("local", &mut files, true)
+        .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    assert_eq!(
+        Vm::new(&module, &mut slots, &mut [Frame::default(); 8]).call("main", &[], 500),
+        Ok(Value::Bool(true))
+    );
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        "struct Secret{} pub type Bad = Result<void,Secret>;",
+    );
+    assert_eq!(
+        Project::default()
+            .compile("local", &mut files, false)
+            .unwrap_err()
+            .code,
+        "E251"
+    );
+}
+
+#[test]
+fn selected_names_are_file_local_and_indexed() {
+    let mut project = Project::with_syntax_cache();
+    project.enable_index();
+    for n in [1, 2] {
+        let mut files = Files::default();
+        files.add(
+            "local",
+            "main",
+            r#"import "sdk"::{Flag as Mode, count, skip}; fn main()->i64{let _=Mode::On;count()}"#,
+        );
+        files.add(
+            "sdk",
+            "lib",
+            &format!("pub enum Flag{{On,Off}} pub fn count()->i64{{{n}}} pub fn skip(){{}}"),
+        );
+        let m = project.compile("local", &mut files, true).unwrap();
+        let mut slots = vec![Slot::default(); m.slots_for_depth(8).unwrap()];
+        assert_eq!(
+            Vm::new(&m, &mut slots, &mut [Frame::default(); 8]).call("main", &[], 500),
+            Ok(Value::I64(n))
+        );
+        let index = project.index().unwrap();
+        assert_eq!(index.variants("local/main.tyl", "Mode").len(), 2);
+        assert_eq!(
+            index
+                .unused_imports()
+                .map(|(_, name)| name)
+                .collect::<Vec<_>>(),
+            ["skip"]
+        );
+    }
+    let mut files = Files::default();
+    files.add("local", "main", r#"import "sdk"::{count};"#);
+    files.add("local", "other", "fn main()->i64{count()}");
+    files.add("sdk", "lib", "pub fn count()->i64{42}");
+    assert!(project.compile("local", &mut files, true).is_err());
+}

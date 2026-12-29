@@ -2,7 +2,7 @@
 
 `tyle check .` 和 `tyle run .` 编译目录项目。传入文件路径仍按单文件处理。可运行的本地项目见 [examples/project](../examples/project)，执行 `cargo run -q -p tyle-cli -- run examples/project` 得到 42。
 
-项目支持包间 `pub const`、`pub fn`、`pub struct`、`pub enum`、`pub interface` 和 `pub opaque`。结构体字段和固有方法分别写 pub。枚举变体跟随枚举可见性。导入依赖包不会将其中的函数加入根包的强类型宿主导出表。签名检查和字段访问检查见[项目测试](../crates/compiler/tests/project.rs)。私有字段属于源码访问规则，不适合存放依靠字段隐藏保护的秘密。反射和 JSON 仍会处理结构体字段。
+项目支持包间 `pub type`、`pub const`、`pub fn`、`pub struct`、`pub enum`、`pub interface` 和 `pub opaque`。结构体字段和固有方法分别写 pub。枚举变体跟随枚举可见性。导入依赖包不会将其中的函数加入根包的强类型宿主导出表。签名检查和字段访问检查见[项目测试](../crates/compiler/tests/project.rs)。私有字段属于源码访问规则，不适合存放依靠字段隐藏保护的秘密。反射和 JSON 仍会处理结构体字段。
 
 ## 宿主提供只读源码树
 
@@ -83,6 +83,21 @@ fn main() -> i64 {
     return controls::fit(layout::width());
 }
 ```
+
+### 选择性导入
+
+在项目中，SDK 可以用 `pub type BuildResult = Result<void, str>;` 导出透明别名。别名的目标类型也必须公开。调用方可按名称导入，并用 `as` 指定文件内的名字。
+
+```tyle
+import "sdk/build"::{BuildResult, build as run_build};
+
+pub fn configure() -> BuildResult {
+    run_build()?;
+    .Ok(void {})
+}
+```
+
+选择列表至少包含一个公开成员，允许尾逗号。选择性导入只绑定列出的名字，不额外绑定包名。私有成员、未知成员和重复绑定即使未使用也会在编译时报错。源码裁剪时，若保留了一条选择性导入，会同时保留列表中声明的函数，确保整条导入可重新解析。
 
 ## 名称与边界
 
