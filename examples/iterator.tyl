@@ -13,9 +13,9 @@ impl Counter {
         if self.current < self.end {
             let value = self.current;
             self.current = value + 1;
-            return Option<i64>::Some(value);
+            return Option::<i64>::Some(value);
         }
-        Option<i64>::None
+        Option::<i64>::None
     }
 }
 

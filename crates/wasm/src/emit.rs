@@ -257,11 +257,18 @@ pub fn emit(
                     _,
                     tyle_vm::Native::Start(..)
                     | tyle_vm::Native::Cancel
+                    | tyle_vm::Native::TryWait(_)
+                    | tyle_vm::Native::CancelTask
+                    | tyle_vm::Native::ScopeBegin
+                    | tyle_vm::Native::ScopeEnd
                     | tyle_vm::Native::Wait(_)
                     | tyle_vm::Native::Suspend(..),
                     _,
                 ) => {
                     return Err("suspending imports require the register VM".into());
+                }
+                Native(_, tyle_vm::Native::Channel(_) | tyle_vm::Native::ChannelClose, _) => {
+                    return Err("channels require the register VM".into());
                 }
                 Native(..) => native,
                 Call(d, c, ref args) => {
@@ -285,7 +292,7 @@ pub fn emit(
                     b
                 }
                 // Synchronous calls immediately resume without exporting payloads.
-                Select(..) | Spawn(..) | Exchange(..) => {
+                Select(..) | Spawn(..) | Fork(..) | Exchange(..) => {
                     return Err("task scheduling requires the register VM".into());
                 }
                 Yield(_) => String::new(),

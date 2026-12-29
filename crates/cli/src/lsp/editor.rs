@@ -222,7 +222,7 @@ pub(super) fn incomplete_receiver(src: &str, pos: usize) -> Option<(String, Vec<
             s if s == name && matches!(at(i + 1), ":" | "=") => {
                 let start = i + 2;
                 let mut t = at(start).to_owned();
-                if at(start + 1) == "::" {
+                if at(start + 1) == "::" && at(start + 2) != "<" {
                     t.push_str("::");
                     t.push_str(at(start + 2));
                 }

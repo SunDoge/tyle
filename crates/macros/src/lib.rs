@@ -308,7 +308,7 @@ struct Params<'a> {
     names: Vec<String>,
     defaults: Vec<String>,
 }
-fn params(sig: &Signature, method: bool) -> syn::Result<Params<'_>> {
+fn params(sig: &Signature, method: bool, allow_async: bool) -> syn::Result<Params<'_>> {
     let bad = || {
         syn::Error::new_spanned(
             sig,
@@ -318,7 +318,7 @@ fn params(sig: &Signature, method: bool) -> syn::Result<Params<'_>> {
     if !sig.generics.params.is_empty()
         || sig.unsafety.is_some()
         || sig.variadic.is_some()
-        || method && sig.asyncness.is_some()
+        || !allow_async && sig.asyncness.is_some()
     {
         return Err(bad());
     }
@@ -376,7 +376,7 @@ fn function(sig: &Signature, vis: &syn::Visibility, trailing: bool) -> syn::Resu
         ret,
         names,
         defaults,
-    } = params(sig, false)?;
+    } = params(sig, false, true)?;
     let name = &sig.ident;
     let write = write_output(&ret);
     let n = args.len();
@@ -452,7 +452,7 @@ fn interface(item: &syn::ItemTrait) -> syn::Result<Tokens> {
             ret,
             names,
             defaults,
-        } = params(&f.sig, true)?;
+        } = params(&f.sig, true, false)?;
         dependencies.push(quote! {
             #(types.add::<#args>();)*
             types.add::<#ret>();
@@ -553,7 +553,7 @@ fn opaque_methods(item: &syn::ItemImpl) -> syn::Result<Tokens> {
             ret,
             names,
             defaults,
-        } = params(&f.sig, true)?;
+        } = params(&f.sig, true, true)?;
         let method = &f.sig.ident;
         let name = method.to_string().trim_start_matches("r#").to_owned();
         let cfg: Vec<_> = f
@@ -590,11 +590,38 @@ fn opaque_methods(item: &syn::ItemImpl) -> syn::Result<Tokens> {
         policies.push(quote!(#(#cfg)* let #enabled=policy(#name,#fallback);));
         let indices = 1..=args.len();
         let write = write_output(&ret);
+        let (marker, grant) = if f.sig.asyncness.is_some() {
+            let fields = (0..args.len()).map(syn::Index::from);
+            (
+                "#[suspend] ",
+                quote! {
+                    runtime.grant_suspend(&key,&params,out,cost,move |heap,args,_| {
+                        let receiver=binding.shared(heap,args[0])?;
+                        let inputs=(#(<#args as ::tyle::Read>::read(::tyle::Input::new(&module,heap,args[#indices]))?,)*);
+                        Ok(module.host_future(async move {
+                            let _ = &inputs;
+                            Self::#method(&receiver,#(inputs.#fields),*).await
+                        }))
+                    });
+                },
+            )
+        } else {
+            (
+                "",
+                quote! {
+                    runtime.grant(&key,&params,out,cost,move |heap,args| {
+                        let receiver = binding.shared_ref(heap,args[0])?;
+                        let result = Self::#method(receiver, #(<#args as ::tyle::Read>::read(::tyle::Input::new(&module,heap,args[#indices]))?),*);
+                        #write
+                    });
+                },
+            )
+        };
         declarations.push(quote! {
             #(#cfg)* if #enabled.is_some() {
                 let (params,_) = ::tyle::export_params(&[#((#names,<#args as ::tyle::Tyle>::name(),#defaults)),*],true);
                 text.push_str(#docs);
-                text.push_str(&format!("    import fn {}(self{}) -> {};\n",#name,params,<#ret as ::tyle::Tyle>::name()));
+                text.push_str(&format!("    {}import fn {}(self{}) -> {};\n",#marker,#name,params,<#ret as ::tyle::Tyle>::name()));
             }
         });
         dependencies.push(quote! {
@@ -609,11 +636,7 @@ fn opaque_methods(item: &syn::ItemImpl) -> syn::Result<Tokens> {
                 let params = [binding.ty(), #(<#args as ::tyle::Tyle>::ty(module.registry())?),*];
                 let out = <#ret as ::tyle::Tyle>::ty(module.registry())?;
                 let key = format!("{}.{}",<Self as ::tyle::Opaque>::NAME,#name);
-                runtime.grant(&key,&params,out,cost,move |heap,args| {
-                    let receiver = binding.shared_ref(heap,args[0])?;
-                    let result = Self::#method(receiver, #(<#args as ::tyle::Read>::read(::tyle::Input::new(&module,heap,args[#indices]))?),*);
-                    #write
-                });
+                #grant
             }
         });
     }

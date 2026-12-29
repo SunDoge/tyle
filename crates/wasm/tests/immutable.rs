@@ -7,7 +7,7 @@ fn dynamic_text_data_and_traps() {
     for src in [
         r#"fn f(s:str)->bool{return "pre"+s+"!"=="pre猫!";}"#,
         r#"fn f(s:str)->bool{return "pre!"!="pre"+s+"!";}"#,
-        r#"fn f(s:str)->i64{let m=Map<str,i64>().put("a",3).put("a",4).put("猫",5);return m[s];}"#,
+        r#"fn f(s:str)->i64{let m=Map::<str,i64>().put("a",3).put("a",4).put("猫",5);return m[s];}"#,
     ] {
         let m = compile(src.as_bytes()).unwrap();
         assert!(matches!(
@@ -61,7 +61,7 @@ fn dynamic_text_data_and_traps() {
 }
 #[test]
 fn never_discard_a_possible_lookup_failure() {
-    let m = compile(br#"fn f(s:str)->i64{let unused=Map<str,i64>().put("a",1)[s];return 42;}"#)
+    let m = compile(br#"fn f(s:str)->i64{let unused=Map::<str,i64>().put("a",1)[s];return 42;}"#)
         .unwrap();
     let mut slots = [Slot::default(); 16];
     let mut frames = [Frame::default()];
@@ -73,7 +73,7 @@ fn never_discard_a_possible_lookup_failure() {
 fn provider_rebinding_and_recording() {
     let m = compile(
         br#"struct P{n:i64}
- fn f()->i64{return match dep::get(P){Result<P,str>::Ok(p)=>p.n,Result<P,str>::Err(_)=>0};}"#,
+ fn f()->i64{return match dep::get(P){Result::<P,str>::Ok(p)=>p.n,Result::<P,str>::Err(_)=>0};}"#,
     )
     .unwrap();
     let types = m.registry();

@@ -67,7 +67,7 @@ fn labels_in_interpolation_and_task_calls() {
     assert_eq!(
         run(r#"fn work(a:i64,b:i64){let _=a/b;}
         fn f(a:i64,b:i64)->i64{a/b}
-        fn main()->bool{task work(b:2,a:0); "${f(b:2,a:84):04x}"=="002a"}"#),
+        fn main()->bool{spawn work(b:2,a:0); "${f(b:2,a:84):04x}"=="002a"}"#),
         Ok(Value::Bool(true))
     );
     for src in [

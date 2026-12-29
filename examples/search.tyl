@@ -3,11 +3,11 @@ fn find_pair(target: i64) -> Option<i64> {
         for x in 1..10 {
             for y in 1..10 {
                 if x * y == target {
-                    break 'search Option<i64>::Some(x * 10 + y);
+                    break 'search Option::<i64>::Some(x * 10 + y);
                 }
             }
         }
-        break Option<i64>::None;
+        break Option::<i64>::None;
     }
 }
 

@@ -9,11 +9,11 @@ fn nested_patterns_let_else_and_continue() {
             key+x
         }
         fn main()->i64{
-            let row=Row{key:2,value:Option<i64>::Some(20)};
+            let row=Row{key:2,value:Option::<i64>::Some(20)};
             let Row{value:maybe,..}=row;
             let Some(x)=maybe else {return 1;};
             let mut n=0;
-            for v in Vec<Option<i64>>(Option<i64>::None,maybe){
+            for v in Vec::<Option<i64>>(Option::<i64>::None,maybe){
                 let Some(k)=v else {continue;};
                 n=n+k;
             }

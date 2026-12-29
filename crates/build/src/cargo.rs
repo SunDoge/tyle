@@ -183,6 +183,7 @@ impl Builder {
             project.compile_ir(&entry, &mut packages, false)
         } else {
             bytes = package::read_file(input, MAX_BYTES).map_err(io::Error::other)?;
+            project.set_source_name(source);
             project.compile_file_ir(&bytes, false)
         };
         let diagnostic = |e: Diagnostic| {
@@ -192,7 +193,7 @@ impl Builder {
             let col = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
             io::Error::other(format!("{path}:{line}:{col}: {} {}", e.code, e.message))
         };
-        let module = module.map_err(&diagnostic)?;
+        let module = module.map_err(diagnostic)?;
         // Two dependencies may both build a module named "ui". Keep both
         // archive lookup and bridge symbols independent of OUT_DIR.
         let package = env::var("CARGO_PKG_NAME").map_err(io::Error::other)?;

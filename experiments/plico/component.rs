@@ -42,7 +42,17 @@ fn args<'a>(e: &'a Expr<'a>, expected: &str) -> Check<&'a [Expr<'a>]> {
     ))
 }
 
-fn extract(f: FunctionView<'_>, rows: usize) -> Check<Vec<Op>> {
+#[path = "immediate.rs"]
+pub mod immediate;
+
+struct Layout {
+    style: Style,
+    dynamic: std::ops::Range<usize>,
+    binding: String,
+    action: Option<String>,
+}
+
+fn extract(f: FunctionView<'_>, rows: usize, immediate: bool) -> Check<Layout> {
     let [(row_count, a), (revision, b)] = f.params else {
         return Err(invalid(f.span, "expected rows and revision"));
     };
@@ -77,17 +87,33 @@ fn extract(f: FunctionView<'_>, rows: usize) -> Check<Vec<Op>> {
     let E::Conditional(test, yes, no) = &expr.kind else {
         return Err(invalid(expr.span, "expected conditional row binding"));
     };
-    let E::Binary(Infix::Basic(Bin::Eq), left, right) = &test.kind else {
+    let E::Binary(Infix::Basic(op), left, right) = &test.kind else {
         return Err(invalid(test.span, "expected row index equality"));
     };
     named(left, index.text)?;
-    let target = integer(right, 0, rows as i64 - 1)?;
+    let dynamic = match op {
+        Bin::Eq => {
+            let start = integer(right, 0, rows as i64 - 1)? as usize;
+            start..start + 1
+        }
+        Bin::Lt if immediate => 0..integer(right, 1, rows as i64)? as usize,
+        _ => return Err(invalid(test.span, "expected a static row selector")),
+    };
     integer(one(no, expr.span)?, 0, 0)?;
     let call = one(yes, expr.span)?;
     let E::Call(name, inputs) = &call.kind else {
         return Err(invalid(call.span, "expected a public binding function"));
     };
-    let [input] = inputs.as_slice() else {
+    let inputs = if immediate {
+        let [item, rest @ ..] = inputs.as_slice() else {
+            return Err(invalid(call.span, "expected row input"));
+        };
+        named(item, index.text)?;
+        rest
+    } else {
+        inputs.as_slice()
+    };
+    let [input] = inputs else {
         return Err(invalid(call.span, "expected one revision argument"));
     };
     named(input, revision.text)?;
@@ -95,17 +121,24 @@ fn extract(f: FunctionView<'_>, rows: usize) -> Check<Vec<Op>> {
         || value.text == index.text
         || call.ty() != Some(Type::I64)
         || !f.module.registry().is_public(name)
-        || !f
-            .module
-            .function(name)
-            .is_some_and(|b| b.params == 1 && b.regs[0] == Type::I64 && b.result == Type::I64)
+        || !f.module.function(name).is_some_and(|b| {
+            b.params == 1 + usize::from(immediate)
+                && b.regs[..b.params].iter().all(|t| *t == Type::I64)
+                && b.result == Type::I64
+        })
     {
         return Err(invalid(
             call.span,
-            "expected unshadowed public fn(i64) -> i64",
+            "expected a public i64 binding with unshadowed inputs",
         ));
     }
-    let [text] = args(statement(label)?, "text")? else {
+    let label_expr = statement(label)?;
+    let label_expr = if immediate {
+        immediate::receiver(label_expr, "show")?
+    } else {
+        label_expr
+    };
+    let [text] = args(label_expr, "text")? else {
         return Err(invalid(label.span, "expected one label"));
     };
     let [prefix, i, separator, v] = args(text, "fmt#pieces")? else {
@@ -120,28 +153,55 @@ fn extract(f: FunctionView<'_>, rows: usize) -> Check<Vec<Op>> {
         };
         named(input, name)?;
     }
-    let [caption] = args(statement(button)?, "button")? else {
+    let (button_expr, action) = if immediate {
+        immediate::interaction(button, index.text)?
+    } else {
+        (statement(button)?, None)
+    };
+    let [caption] = args(button_expr, "button")? else {
         return Err(invalid(button.span, "expected button caption"));
     };
-    Ok(vec![
-        Op::Column(integer(gap, 0, 4096)?),
-        Op::RepeatRow {
-            gap: integer(spacing, 0, 4096)?,
-            height: integer(height, 1, 4096)?,
-        },
-        Op::Label {
+    Ok(Layout {
+        style: Style {
+            column: integer(gap, 0, 4096)? as f32,
+            gap: integer(spacing, 0, 4096)? as f32,
+            height: integer(height, 1, 4096)? as f32,
             prefix: literal(prefix)?,
             separator: literal(separator)?,
-            dynamic_row: target,
-            binding: name.to_string(),
+            button: literal(caption)?,
         },
-        Op::Button(literal(caption)?),
+        dynamic,
+        binding: name.to_string(),
+        action,
+    })
+}
+
+fn manual_ops(f: FunctionView<'_>, rows: usize) -> Check<Vec<Op>> {
+    let Layout {
+        style,
+        dynamic,
+        binding,
+        ..
+    } = extract(f, rows, false)?;
+    Ok(vec![
+        Op::Column(style.column as i64),
+        Op::RepeatRow {
+            gap: style.gap as i64,
+            height: style.height as i64,
+        },
+        Op::Label {
+            prefix: style.prefix,
+            separator: style.separator,
+            dynamic_row: dynamic.start as i64,
+            binding,
+        },
+        Op::Button(style.button),
     ])
 }
 
 pub(crate) fn compile(source: &str, rows: usize) -> Result<Template, Box<dyn std::error::Error>> {
     let mut compiler = Compiler::default();
-    compiler.register(Component::new(move |f| extract(f, rows)))?;
+    compiler.register(Component::new(move |f| manual_ops(f, rows)))?;
     let (module, mut artifacts) = compiler.compile(format!("{source}\n{UI}"))?;
     let ops = artifacts
         .take::<Component<Vec<Op>>>("list")

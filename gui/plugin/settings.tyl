@@ -41,6 +41,6 @@ pub fn settings(config: str) -> Result<Panel, str> {
     .Ok(Panel {
         heading: "Playback volume",
         readout: readout,
-        actions: Vec<Action>(less, more, toggle),
+        actions: Vec::<Action>(less, more, toggle),
     })
 }

@@ -14,7 +14,7 @@ fn named_record(base: type) -> type {
 fn user_schema() -> type {
     let named = named_record(Empty);
     let aged = with_field(named, "age", i64);
-    with_field(aged, "bio", Option<str>)
+    with_field(aged, "bio", Option::<str>)
 }
 
 type User = user_schema();

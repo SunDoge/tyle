@@ -16,14 +16,14 @@ fn bump(total: &mut i64) {
 #[sendable]
 pub fn prepare(n: i64) -> Update {
     let total = Ref(n);
-    task bump(total);
-    task bump(total);
+    spawn bump(total);
+    spawn bump(total);
     yield;
     yield;
     Update {
         name: "rows",
-        rows: Vec<i64>(total.get(), 20),
-        weights: Map<str, i64>().put("rows", 2),
+        rows: Vec::<i64>(total.get(), 20),
+        weights: Map::<str, i64>().put("rows", 2),
     }
 }
 

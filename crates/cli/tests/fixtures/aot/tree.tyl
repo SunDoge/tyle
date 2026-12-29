@@ -10,10 +10,10 @@ pub fn relay(page: Page<str>) -> Reply<Page<str>> { process(page) }
 pub fn numbers(page: Page<i64>) -> i64 { page.items[0] + page.total }
 pub fn tree(x: Tree) -> Tree { x }
 pub fn nested(n: i64) -> Node {
-    let mut root = Node { key: "leaf", children: Vec<Node>() };
+    let mut root = Node { key: "leaf", children: Vec::<Node>() };
     let mut i = 0;
     while i < n {
-        root = Node { key: "node", children: Vec<Node>(root) };
+        root = Node { key: "node", children: Vec::<Node>(root) };
         i = i + 1;
     }
     root

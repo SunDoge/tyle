@@ -63,7 +63,7 @@ fn select_spawn_and_defer() {
         import fn release(n:i64);
         fn worker(){defer release(5);}
         fn main()->i64{
-            task worker();
+            spawn worker();
             select {x=fetch(2)=>x,else=>0}
         }
     "#,

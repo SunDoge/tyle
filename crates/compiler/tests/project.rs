@@ -760,6 +760,63 @@ fn sdk_locals_keep_lexical_scope_when_entry_defines_a_function() {
 }
 
 #[test]
+fn dbg_preserves_package_file_and_original_expression() {
+    use std::sync::{Arc, Mutex};
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "local/lib"; fn main()->i64{lib::answer()}"#,
+    );
+    files.add(
+        "local/lib",
+        "math",
+        "fn n()->i64{41}\npub fn answer()->i64{dbg(n() + 1)}",
+    );
+    let module = Project::default()
+        .compile("local", &mut files, true)
+        .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
+    let mut frames = [Frame::default(); 8];
+    let mut vm = Vm::new(&module, &mut slots, &mut frames);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    vm.runtime
+        .grant_output(module.registry(), OutputStream::Stderr, log.clone());
+    assert_eq!(vm.call("main", &[], 5000), Ok(Value::I64(42)));
+    assert_eq!(
+        *log.lock().unwrap(),
+        b"[local/lib/math.tyl:2:22] n() + 1 = 42\n"
+    );
+}
+
+#[test]
+fn package_qualified_generic_type_expressions() {
+    let mut files = Files::default();
+    files.add(
+        "local",
+        "main",
+        r#"import "model"; fn main()->i64{
+        let p:model::Pair<i64>=model::Pair::<i64>{first:40,second:2};
+        p.first+p.second
+    }"#,
+    );
+    files.add(
+        "model",
+        "lib",
+        "pub struct Pair<T>{pub first:T,pub second:T}",
+    );
+    let module = Project::default()
+        .compile("local", &mut files, true)
+        .unwrap();
+    let mut slots = vec![Slot::default(); module.slots_for_depth(4).unwrap()];
+    let mut frames = [Frame::default(); 4];
+    assert_eq!(
+        Vm::new(&module, &mut slots, &mut frames).call("main", &[], 500),
+        Ok(Value::I64(42))
+    );
+}
+
+#[test]
 fn explicit_host_types_keep_abi_names_without_becoming_globals() {
     for ty in ["core::Context", "Context"] {
         let mut files = Files::default();

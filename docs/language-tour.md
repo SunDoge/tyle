@@ -67,7 +67,7 @@ fn choose<T>(sample: T) -> type { return T; }
 type Width = choose(1.0);
 
 fn identity<T>(x: T) -> T { return x; }
-fn empty<T>() -> Vec<T> { return Vec<T>(); }
+fn empty<T>() -> Vec<T> { return Vec::<T>(); }
 
 fn main() -> Width {
     let widths: Vec<Width> = empty();
@@ -78,6 +78,7 @@ fn main() -> Width {
 ```
 
 - 整数字面量默认是 i64。在要求 f32 或 f64 的位置可直接写能精确表示的整数，包括负值。无法精确表示时报告 E229，可用 `f32(...)` 或 `f64(...)` 显式舍入。变量不会隐式转型，二元运算保持同型要求，`1.0 + 1` 仍报错。
+- 类型位置写 `Vec<T>`，表达式或模式中显式传入类型参数写 `Vec::<T>()`、`Option::<T>::Some(x)` 或 `identity::<T>(x)`。嵌套时写 `Vec::<Vec<i64>>()`。
 - 泛型函数从预期结果和全部直接实参收集约束，再确定整数字面量的表示，支持嵌套容器、多个类型参数、精确的 `Type<T>` 和迭代器中的具名回调。调用位置无法确定所有类型参数时报告 E230。实参仍从左到右执行，推导不会回看后续语句。
 - `match` 的分支结果必须同型。所有分支都返回相同的精确类型值时保留该精度，返回不同类型值时只能推导出 `type`。编译期类型表达式和运行时函数使用同一套检查规则。
 

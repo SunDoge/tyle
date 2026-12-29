@@ -320,6 +320,20 @@ impl<'a> Builder<'a> {
         expected: Option<Annotation>,
         s: Span,
     ) -> Result<Reg> {
+        if matches!(n.text, "join" | "try_join" | "cancel")
+            && let Expression::Name(name) = source.kind
+            && let Some(b) = self.lookup(name)
+            && let Some(ty) = b.handle
+        {
+            if !args.is_empty() {
+                return Err(arity(s));
+            }
+            if n.text == "cancel" {
+                return self.native(Native::CancelTask, vec![b.reg], s);
+            }
+            let (op, result) = self.wait_kind(ty, n.text == "try_join", s)?;
+            return self.wait_one(op, vec![b.reg], result, s);
+        }
         if matches!(source.kind, Expression::Literal(Value::Type(Type::Str)))
             && n.text == "from_utf8"
         {
@@ -328,6 +342,11 @@ impl<'a> Builder<'a> {
             let result = self.result_type(Type::Str, Type::Str, s)?;
             return self.native(Native::FromUtf8(result), vec![bytes], s);
         }
+        let (r, target) = self.method_receiver(source, n)?;
+        self.receiver_method(r, n, args, s, target, expected)
+    }
+
+    fn method_receiver(&mut self, source: &Expr<'a>, n: Token) -> Result<(Reg, Option<Reg>)> {
         if let Some((root, path)) = source.receiver_path()
             && !path.is_empty()
             && let Some(binding) = self.lookup(root)
@@ -335,7 +354,7 @@ impl<'a> Builder<'a> {
             && self.generics.interfaces.takes_ref(ty, n.text)
         {
             let handle = self.address(source)?;
-            return self.receiver_method(handle, n, args, s, None, expected);
+            return Ok((handle, None));
         }
         let r = self.infer(source)?;
         let target = if let Expression::Name(name) = source.kind {
@@ -343,7 +362,77 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
-        self.receiver_method(r, n, args, s, target, expected)
+        Ok((r, target))
+    }
+
+    fn concrete_inputs(
+        &mut self,
+        r: Reg,
+        owner: Option<Reg>,
+        target: Option<Reg>,
+        n: Token,
+        args: &[Expr<'a>],
+        s: Span,
+    ) -> Result<(usize, &'a Decl<'a>, Vec<Reg>)> {
+        let key = format!("{}${}", self.types.name(self.regs[r]), n.text);
+        let &(id, f) = self
+            .signatures
+            .get(key.as_str())
+            .ok_or_else(|| unknown(n.text, n.span))?;
+        let receiver = if self.generics.interfaces.takes_ref(self.regs[r], n.text) {
+            let ty = self.generics.interfaces.methods[&self.regs[r]][n.text]
+                .reference
+                .unwrap();
+            match owner.or_else(|| target.and_then(|reg| self.addresses.get(&reg).copied())) {
+                Some(h) => self.coerce_interface(h, Annotation::plain(ty), s)?,
+                None if matches!(
+                    self.types.descriptor(ty).map(|d| &d.kind),
+                    Some(Kind::Ref(_))
+                ) =>
+                {
+                    self.native(Native::RefNew(ty), vec![r], s)?
+                }
+                None => return Err(diag("E254", "method requires a writable receiver", n.span)),
+            }
+        } else {
+            r
+        };
+        let mut inputs = self.method_inputs(r, n.text, args, s)?;
+        inputs[0] = receiver;
+        Ok((id, f, inputs))
+    }
+
+    pub(super) fn spawn_inputs(
+        &mut self,
+        expr: &Expr<'a>,
+    ) -> Result<(usize, &'a Decl<'a>, Vec<Reg>)> {
+        let s = expr.span;
+        if self.pure {
+            return Err(pure::violation(s));
+        }
+        match &expr.kind {
+            Expression::Method(source, n, args) => {
+                let (r, target) = self.method_receiver(source, *n)?;
+                let (r, owner) = self.deref_receiver(r, s)?;
+                let (id, f, inputs) = self.concrete_inputs(r, owner, target, *n, args, s)?;
+                if f.callback.is_some() {
+                    return Err(mismatch(s));
+                }
+                Ok((id, f, inputs))
+            }
+            Expression::Call(name, args) => {
+                let &(id, f) = self.signatures.get(name).ok_or_else(|| unknown(name, s))?;
+                if f.callback.is_some() || self.lookup(name).is_some() {
+                    return Err(mismatch(s));
+                }
+                Ok((id, f, self.call_arguments(args, f, s, false)?))
+            }
+            _ => Err(diag(
+                "E236",
+                "spawn requires a direct function or concrete method call",
+                s,
+            )),
+        }
     }
 
     pub(super) fn method_inputs(
@@ -386,6 +475,16 @@ impl<'a> Builder<'a> {
         target: Option<Reg>,
         expected: Option<Annotation>,
     ) -> Result<Reg> {
+        if matches!(
+            self.types.descriptor(self.regs[r]).map(|d| &d.kind),
+            Some(Kind::Channel(_))
+        ) {
+            if n.text == "close" && args.is_empty() {
+                return self.native(Native::ChannelClose, vec![r], s);
+            }
+            let (op, inputs, result) = self.channel_case(r, n.text, args, s)?;
+            return self.wait_one(op, inputs, result, s);
+        }
         // Ref's own operations take precedence over methods on the payload.
         if self.is_ref(r)
             && let Some(result) = self.library_method(r, n, args, s)?
@@ -394,29 +493,7 @@ impl<'a> Builder<'a> {
         }
         let (r, owner) = self.deref_receiver(r, s)?;
         if self.generics.interfaces.takes_ref(self.regs[r], n.text) {
-            let ty = self.generics.interfaces.methods[&self.regs[r]][n.text]
-                .reference
-                .unwrap();
-            let handle = match owner
-                .or_else(|| target.and_then(|reg| self.addresses.get(&reg).copied()))
-            {
-                Some(h) => self.coerce_interface(h, Annotation::plain(ty), s)?,
-                None if matches!(
-                    self.types.descriptor(ty).map(|d| &d.kind),
-                    Some(Kind::Ref(_))
-                ) =>
-                {
-                    self.native(Native::RefNew(ty), vec![r], s)?
-                }
-                None => return Err(diag("E254", "method requires a writable receiver", n.span)),
-            };
-            let mut inputs = self.method_inputs(r, n.text, args, s)?;
-            inputs[0] = handle;
-            let key = format!("{}${}", self.types.name(self.regs[r]), n.text);
-            let &(id, f) = self
-                .signatures
-                .get(key.as_str())
-                .ok_or_else(|| unknown(n.text, n.span))?;
+            let (id, f, inputs) = self.concrete_inputs(r, owner, target, n, args, s)?;
             return self.emit_call(id, f.result, inputs.into(), s);
         }
         if let Some(result) = self.explicit_method_block(r, n, args, s)? {

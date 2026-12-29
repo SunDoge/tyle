@@ -3,6 +3,7 @@ pub mod extension;
 pub mod inspect;
 mod tail_recursion;
 mod target;
+pub mod vfs;
 pub use target::{Target, Width};
 mod constants;
 mod constructors;

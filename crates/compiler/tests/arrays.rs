@@ -55,7 +55,7 @@ fn bad_array_types() {
         "fn f(){let a:Array<i64,2>=[0,1];let x=a[2];}",
         "fn f(){let a:Array<i64,2>=[0,1];let x=a[-1];}",
         "fn f(){let a:Array<i64,2>=[0,1];let x=a.push(2);}",
-        "fn f(){let x:Vec<i64>=Vec<i64>();let y:Array<i64,2>=x;}",
+        "fn f(){let x:Vec<i64>=Vec::<i64>();let y:Array<i64,2>=x;}",
     ] {
         assert!(compile(src.as_bytes()).is_err(), "{src}");
     }
@@ -68,7 +68,7 @@ fn length_is_part_of_type_identity() {
     const SIZE = twice(2);
     fn test(i:i64)->bool{
         let row:Array<i64,SIZE>=[i;SIZE];
-        type_of(row)==Array<i64,4> && type_of(row)!=Array<i64,3> && type_of(row)!=Vec<i64>
+        type_of(row)==Array::<i64,4> && type_of(row)!=Array::<i64,3> && type_of(row)!=Vec::<i64>
     }"#;
     assert_eq!(run(source, 5), Ok(Value::Bool(true)));
 }
@@ -85,7 +85,7 @@ fn vector_literals_and_explicit_sharing() {
             let p = &mut c;
             p[0] = 100;
             increment(p);
-            type_of(a) == Vec<i64> && type_of([1; 2]) == Array<i64, 2> &&
+            type_of(a) == Vec::<i64> && type_of([1; 2]) == Array::<i64, 2> &&
                 a[0] == 1 && snapshot[0] == 42 && c[0] == 101 && p[0] == 101
         }
     "#;

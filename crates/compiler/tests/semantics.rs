@@ -10,11 +10,11 @@ fn reject(src: &str, code: &str) {
 
 #[test]
 fn comparison_is_a_type_property() {
-    for x in ["Vec<i64>()", "Map<str,i64>()", "Ref(1)", "[] || 1"] {
+    for x in ["Vec::<i64>()", "Map::<str,i64>()", "Ref(1)", "[] || 1"] {
         reject(&format!("fn f()->bool{{let a={x};a==a}}"), "E202");
     }
     reject(
-        "#[pure] fn cmp()->bool{Vec<i64>()==Vec<i64>()} const V=cmp();fn main()->bool{V==cmp()}",
+        "#[pure] fn cmp()->bool{Vec::<i64>()==Vec::<i64>()} const V=cmp();fn main()->bool{V==cmp()}",
         "E202",
     );
     reject("fn f(x:Option<Vec<i64>>)->bool{x==x}", "E202");
@@ -23,7 +23,7 @@ fn comparison_is_a_type_property() {
         let a:Option<i64>=.Some(2);let b:Option<i64>=.None;
         let r:Result<str,i64>=.Ok("a"+"b");
         let left:Array<i64,2>=[2,3];let right:Array<i64,2>=[2,3];
-        a!=b && (a,r,left)==(a,r,right) && r==Result<str,i64>::Ok("ab")
+        a!=b && (a,r,left)==(a,r,right) && r==Result::<str,i64>::Ok("ab")
     }"#),
         Ok(Value::Bool(true))
     );
@@ -50,9 +50,9 @@ fn reference_receiver_observes_argument_updates() {
 fn fallible_reads_and_checked_indexing() {
     assert_eq!(
         run(r#"fn main()->bool{
-        let xs=Vec<i64>(4,5);
+        let xs=Vec::<i64>(4,5);
         let fixed:Array<i64,2>=[4,5];
-        let m=Map<str,i64>().put("x",4);
+        let m=Map::<str,i64>().put("x",4);
         xs.get(-1).is_none() && xs.get(2).is_none() && xs.get(1).unwrap_or(0)==5
         && fixed.get(2).is_none() && fixed.get(0).unwrap_or(0)==4
         && m.get("y").is_none() && m.get("x").unwrap_or(0)==m["x"]
@@ -60,8 +60,11 @@ fn fallible_reads_and_checked_indexing() {
     }"#),
         Ok(Value::Bool(true))
     );
-    assert_eq!(run("fn main()->i64{Vec<i64>()[0]}"), Err(Trap::Bounds));
-    assert_eq!(run("fn main()->i64{Map<i64,i64>()[0]}"), Err(Trap::Bounds));
+    assert_eq!(run("fn main()->i64{Vec::<i64>()[0]}"), Err(Trap::Bounds));
+    assert_eq!(
+        run("fn main()->i64{Map::<i64,i64>()[0]}"),
+        Err(Trap::Bounds)
+    );
     assert_eq!(run("fn main()->i64{[1,2][2]}"), Err(Trap::Bounds));
     reject("fn main()->i64{let a:Array<i64,2>=[1,2];a[2]}", "E262");
 }
@@ -153,22 +156,22 @@ fn json_default_cannot_shadow_a_field_default() {
 #[test]
 fn collection_content_comparison_is_explicit_and_metered() {
     let src = r#"fn main()->bool{
-        let a=Map<str,i64>().put("a",1).put("b",2);
-        let b=Map<str,i64>().put("b",2).put("a",1);
-        let c=Map<str,i64>().put("a",1).put("c",2);
-        let xs=Vec<Option<i64>>(.Some(1),.None);
+        let a=Map::<str,i64>().put("a",1).put("b",2);
+        let b=Map::<str,i64>().put("b",2).put("a",1);
+        let c=Map::<str,i64>().put("a",1).put("c",2);
+        let xs=Vec::<Option<i64>>(.Some(1),.None);
         a.content_eq(b) && !a.content_eq(c) && !a.content_eq(b.put("a",3))
-        && xs.content_eq(xs) && !xs.content_eq(Vec<Option<i64>>())
-        && Vec<str>("ab").content_eq(Vec<str>("a"+"b"))
+        && xs.content_eq(xs) && !xs.content_eq(Vec::<Option<i64>>())
+        && Vec::<str>("ab").content_eq(Vec::<str>("a"+"b"))
     }"#;
     assert_eq!(run(src), Ok(Value::Bool(true)));
     assert_eq!(support::run_main::<24>(src, 30), Err(Trap::OutOfFuel));
     reject(
-        "fn main()->bool{let x=Vec<&mut i64>();x.content_eq(x)}",
+        "fn main()->bool{let x=Vec::<&mut i64>();x.content_eq(x)}",
         "E202",
     );
     reject(
-        "fn main()->bool{let _=Vec<i8>();let _=Vec<i16>();let _=Vec<i32>();let _=Vec<u8>();let _=Vec<u16>();let _=Vec<u32>();let _=Vec<u64>();let _=Vec<bool>();Vec<i64>()==Vec<i64>()}",
+        "fn main()->bool{let _=Vec::<i8>();let _=Vec::<i16>();let _=Vec::<i32>();let _=Vec::<u8>();let _=Vec::<u16>();let _=Vec::<u32>();let _=Vec::<u64>();let _=Vec::<bool>();Vec::<i64>()==Vec::<i64>()}",
         "E202",
     );
 }
@@ -222,7 +225,7 @@ fn inherited_defaults_are_independent_of_spelling_and_field_order() {
 #[test]
 fn content_equality_across_gc_and_constant_evaluation() {
     use tyle_vm::*;
-    let module=compile(b"#[pure] fn cmp()->bool{Vec<i64>().content_eq(Vec<i64>())}const C=cmp();fn make()->Vec<i64>{Vec<i64>()}fn compare(v:Vec<i64>)->bool{C && v.content_eq(make())}").unwrap();
+    let module=compile(b"#[pure] fn cmp()->bool{Vec::<i64>().content_eq(Vec::<i64>())}const C=cmp();fn make()->Vec<i64>{Vec::<i64>()}fn compare(v:Vec<i64>)->bool{C && v.content_eq(make())}").unwrap();
     let mut slots = vec![Slot::default(); module.slots_for_depth(8).unwrap()];
     let mut frames = [Frame::default(); 8];
     let mut vm = Vm::new(&module, &mut slots, &mut frames);

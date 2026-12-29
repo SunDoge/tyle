@@ -1,6 +1,107 @@
 use super::*;
 
 impl<'a> Builder<'a> {
+    pub(super) fn task_scope(
+        &mut self,
+        body: &[Stmt<'a>],
+        expected: Option<Annotation>,
+        s: Span,
+    ) -> Result<Option<Reg>> {
+        let base = self.defers.len();
+        if base >= MAX_DEFERRED {
+            return Err(limit(s));
+        }
+        let marker = self.native(Native::ScopeBegin, vec![], s)?;
+        self.defers.push(Cleanup::Scope(marker));
+        let unit = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
+        let hint = expected.or_else(|| {
+            (!matches!(body.last().map(|s| &s.kind), Some(Statement::Tail(_))))
+                .then_some(Annotation::plain(unit))
+        });
+        let value = self.branch_value(body, hint, s)?;
+        if value.is_some() {
+            self.close_scope(base, s);
+        } else {
+            self.defers.truncate(base);
+        }
+        Ok(value)
+    }
+
+    pub(super) fn wait_kind(
+        &self,
+        ty: Annotation,
+        checked: bool,
+        s: Span,
+    ) -> Result<(Native, Annotation)> {
+        if !checked {
+            return Ok((Native::Wait(ty.ty), ty));
+        }
+        let error = self.types.lookup("TaskError").ok_or_else(|| mismatch(s))?;
+        let result = self.result_type(ty.ty, error, s)?;
+        Ok((Native::TryWait(result), Annotation::plain(result)))
+    }
+
+    pub(super) fn channel_case(
+        &mut self,
+        r: Reg,
+        name: &str,
+        args: &[Expr<'a>],
+        s: Span,
+    ) -> Result<(Native, Vec<Reg>, Annotation)> {
+        let Some(Kind::Channel(item)) = self.types.descriptor(self.regs[r]).map(|d| &d.kind) else {
+            return Err(mismatch(s));
+        };
+        let (op, args) = match (name, args) {
+            ("recv", []) => {
+                let ty = self
+                    .types
+                    .lookup(&format!("Option<{}>", self.types.name(*item)))
+                    .ok_or_else(|| mismatch(s))?;
+                (Native::Recv(ty), vec![r])
+            }
+            ("send", [e]) => (Native::ChannelSend, vec![r, self.check(e, *item)?]),
+            _ => {
+                return Err(diag(
+                    "E259",
+                    "expected channel.send(value) or channel.recv()",
+                    s,
+                ));
+            }
+        };
+        let ty = op
+            .signature(
+                self.types,
+                &args.iter().map(|&r| self.regs[r]).collect::<Vec<_>>(),
+            )
+            .ok_or_else(|| mismatch(s))?;
+        Ok((op, args, Annotation::plain(ty)))
+    }
+    pub(super) fn wait_one(
+        &mut self,
+        op: Native,
+        args: Vec<Reg>,
+        result: Annotation,
+        span: Span,
+    ) -> Result<Reg> {
+        if self.pure {
+            return Err(pure::violation(span));
+        }
+        let dest = self.reg(result.ty, span)?;
+        self.known[dest] = result.exact;
+        let case = SelectCase {
+            import: op,
+            args: args.into(),
+            dest,
+            target: self.code.len() + 1,
+            span,
+        };
+        self.emit(Op::Select(Box::new([case]), None), span);
+        if let Some(t) = result.exact {
+            self.native(Native::Narrow(t), vec![dest], span)?;
+        }
+        Ok(dest)
+    }
+
     pub(super) fn request(&mut self, expr: &Expr<'a>) -> Result<(Native, Vec<Reg>, Annotation)> {
         let invalid = || diag("E259", "expected a direct #[suspend] import", expr.span);
         let (f, args) = self
@@ -30,17 +131,31 @@ impl<'a> Builder<'a> {
             let Some((_, expr)) = &arm.input else {
                 continue;
             };
+            let checked = matches!(&expr.kind, Expression::Method(_,n,_) if n.text=="try_join");
+            let expr = match &expr.kind {
+                Expression::Method(src, n, args)
+                    if matches!(n.text, "join" | "try_join") && args.is_empty() =>
+                {
+                    src.as_ref()
+                }
+                _ => expr,
+            };
             let (import, args, result) = if let Expression::Name(name) = &expr.kind {
                 let binding = self.lookup(name).ok_or_else(|| unknown(name, expr.span))?;
                 let ty = binding
                     .handle
                     .ok_or_else(|| diag("E259", "expected a task handle", expr.span))?;
                 if cases.iter().any(|case: &SelectCase| {
-                    matches!(case.import, Native::Wait(_)) && case.args[0] == binding.reg
+                    matches!(case.import, Native::Wait(_) | Native::TryWait(_))
+                        && case.args[0] == binding.reg
                 }) {
                     return Err(diag("E259", "duplicate task handle in select", expr.span));
                 }
-                (Native::Wait(ty.ty), vec![binding.reg], ty)
+                let (op, result) = self.wait_kind(ty, checked, expr.span)?;
+                (op, vec![binding.reg], result)
+            } else if let Expression::Method(src, n, args) = &expr.kind {
+                let r = self.infer(src)?;
+                self.channel_case(r, n.text, args, expr.span)?
             } else {
                 self.request(expr)?
             };

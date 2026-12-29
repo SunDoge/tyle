@@ -14,6 +14,10 @@ impl<'a> Builder<'a> {
                     | Native::Action
                     | Native::Host(..)
                     | Native::Defer(..)
+                    | Native::Channel(_)
+                    | Native::ScopeBegin
+                    | Native::CancelTask
+                    | Native::ChannelClose
                     | Native::Start(..)
                     | Native::Suspend(..)
                     | Native::RefNew(_)
@@ -35,6 +39,44 @@ impl<'a> Builder<'a> {
         let r = self.reg(t, s)?;
         self.emit(Op::Native(r, n, inputs.into()), s);
         Ok(r)
+    }
+    pub(super) fn debug_call(
+        &mut self,
+        label: &str,
+        args: &[Expr<'a>],
+        expected: Option<Annotation>,
+        s: Span,
+    ) -> Result<Reg> {
+        if self.pure {
+            return Err(pure::violation(s));
+        }
+        let value = match args {
+            [] => None,
+            [arg] => Some(self.contextual(arg, expected)?),
+            _ => Some(self.tuple(args, expected, s)?),
+        };
+        *self.work = self
+            .work
+            .checked_sub(label.len() / 8)
+            .ok_or_else(|| limit(s))?;
+        let prefix = self.native(
+            Native::Literal(Type::Str, label.as_bytes().into()),
+            vec![],
+            s,
+        )?;
+        let message = if let Some(r) = value {
+            let text = self.native(Native::Library(Library::Format(Format::Debug)), vec![r], s)?;
+            self.native(Native::Concat, vec![prefix, text], s)?
+        } else {
+            prefix
+        };
+        let unit = self.types.lookup("void").ok_or_else(|| mismatch(s))?;
+        let result = self.native(
+            Native::Host("io::eprintln".into(), Box::new([Type::Str]), unit),
+            vec![message],
+            s,
+        )?;
+        Ok(value.unwrap_or(result))
     }
     pub(super) fn builtin(&mut self, name: &str, args: &[Expr<'a>], s: Span) -> Result<Reg> {
         if let Some(output) = OUTPUT_FUNCTIONS.iter().find(|f| f.name == name) {
@@ -65,6 +107,12 @@ impl<'a> Builder<'a> {
             .collect::<Result<Vec<_>>>()?;
         let n = match name {
             "build::action" => Native::Action,
+            "schema::validate_all" => {
+                let [value] = regs.as_slice() else {
+                    return Err(arity(s));
+                };
+                return self.validate_all(*value, s);
+            }
             "schema::validate" => {
                 let [value] = regs.as_slice() else {
                     return Err(arity(s));
@@ -97,9 +145,10 @@ impl<'a> Builder<'a> {
             _ => {
                 let ty = self.types.lookup(name).ok_or_else(|| unknown(name, s))?;
                 match self.types.descriptor(ty).map(|d| &d.kind) {
+                    Some(Kind::Channel(_)) => Native::Channel(ty),
                     Some(Kind::Array(_)) => Native::Array(ty),
                     Some(Kind::Ref(_) | Kind::MutRef(_)) => Native::RefNew(ty),
-                    Some(Kind::Map(..)) => Native::Map(ty),
+                    Some(Kind::Map(..)) if regs.is_empty() => Native::Map(ty),
                     _ => return Err(mismatch(s)),
                 }
             }

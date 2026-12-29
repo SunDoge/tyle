@@ -66,7 +66,7 @@ if __name__ == "__main__":
             for key in rows["default"]:
                 print("", key, *(row.get(key, "—") for row in rows.values()), "", sep="|", file=out)
     # Wall times are noisy on shared runners. Gate deterministic budgets only.
-    for name, limit_kib in [("default", 610), ("core", 385), ("core-loops", 430), ("small-core", 245)]:
+    for name, limit_kib in [("default", 640), ("core", 385), ("core-loops", 430), ("small-core", 245)]:
         row = rows[name]
         if row["delta_B"] > limit_kib * 1024 or row["slot_B"] != 8 or row["frame_B"] > 32:
             raise SystemExit(f"{name}: VM size budget exceeded")

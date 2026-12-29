@@ -9,7 +9,7 @@ fn report() -> Result<i64, i32> {
     let db = open_db()?;
     execute(db, "CREATE TABLE items (amount INTEGER)")?;
     execute(db, "INSERT INTO items VALUES (10), (12), (20)")?;
-    if changes(db) != 3i32 { return Result<i64, i32>::Err(-1i32); }
+    if changes(db) != 3i32 { return Result::<i64, i32>::Err(-1i32); }
     query(db, "SELECT sum(amount) FROM items")
 }
 

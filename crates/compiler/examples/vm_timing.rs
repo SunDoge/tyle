@@ -37,7 +37,7 @@ fn main() {
         ),
         (
             "map",
-            "fn main()->i64{let mut m=Map<i64,i64>();for i in 0..128 {m=m.put(i,i);}let mut s=0;for i in 0..5000{s=s+m[119];}s}",
+            "fn main()->i64{let mut m=Map::<i64,i64>();for i in 0..128 {m=m.put(i,i);}let mut s=0;for i in 0..5000{s=s+m[119];}s}",
             595000,
         ),
         (

@@ -69,8 +69,8 @@ pub(super) fn fold(decls: &[parse::Decl], m: VerifiedIr) -> Result<VerifiedIr> {
                 | Pack(d, ..)
                 | Read(d, ..)
                 | Is(d, ..) => (*d, None),
-                Select(..) | Spawn(..) | Yield(_) | Exchange(..) | Jump(_) | Return(_)
-                | InvalidVariant | JumpIfFalse(..) => {
+                Select(..) | Spawn(..) | Fork(..) | Yield(_) | Exchange(..) | Jump(_)
+                | Return(_) | InvalidVariant | JumpIfFalse(..) => {
                     known.fill(None);
                     continue;
                 }

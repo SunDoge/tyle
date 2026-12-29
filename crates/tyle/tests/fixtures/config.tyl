@@ -1,0 +1,4 @@
+pub fn config() -> Settings {
+    let common = ["src"];
+    .{names: [..common, r"dir\file"]}
+}

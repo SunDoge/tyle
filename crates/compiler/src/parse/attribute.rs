@@ -9,6 +9,7 @@ pub(crate) enum Attribute {
     Test { ignored: bool, case: bool },
     TestTemplate { ignored: bool },
     TypePosition,
+    GenericType { explicit: bool },
     NoEscape,
     NoSuspend,
     Sendable,
@@ -102,6 +103,12 @@ pub(super) fn prefix_with(
                     "state requires a non-generic struct",
                     hash.span,
                 ));
+            }
+        } else if matches!(attr, Attribute::Extension(_))
+            && src.get(*i).is_some_and(|t| t.text == "struct")
+        {
+            if src.get(*i + 2).is_none_or(|t| t.text != "{") {
+                return Err(misplaced(hash.span));
             }
         } else if attr == Attribute::Suspend
             || matches!(attr, Attribute::Trailing | Attribute::NoSuspend)

@@ -40,6 +40,7 @@ pub struct TestArgument {
 
 #[derive(Default)]
 pub struct Project {
+    source_name: Option<String>,
     target: Target,
     files: Vec<File>,
     tests: Vec<(String, Span)>,
@@ -219,6 +220,7 @@ struct Unit<'a> {
     groups: Vec<Vec<Token<'a>>>,
 }
 struct Graph<'a> {
+    extensions: Option<&'a extension::Compiler>,
     target: Target,
     arena: &'a Bump,
     units: Vec<Unit<'a>>,
@@ -289,6 +291,10 @@ fn package_import<'a>(group: &[Token<'a>], arena: &'a Bump) -> Result<(String, &
     Ok((specifier, alias))
 }
 impl Project {
+    /// Set the label embedded by dbg in single-file compilations.
+    pub fn set_source_name(&mut self, name: impl Into<String>) {
+        self.source_name = Some(name.into());
+    }
     /// Cached tokens already contain the resolved pointer-width aliases.
     pub fn set_target(&mut self, target: Target) {
         if self.target != target {
@@ -476,10 +482,16 @@ impl Project {
     ) -> Result<Checked<'a>> {
         self.reset();
         let source = crate::source_text(bytes)?;
-        let tokens = match &mut self.syntax_cache {
+        let mut tokens = match &mut self.syntax_cache {
             Some(cache) => cache.prefix.lex(source, arena, self.target)?,
             None => source_tokens(source, arena, self.target)?,
         };
+        debug::annotate(
+            &mut tokens,
+            source,
+            self.source_name.as_deref().unwrap_or("<script>"),
+            arena,
+        )?;
         let result = expand::expand(
             tokens,
             registry,
@@ -513,7 +525,7 @@ impl Project {
         require_main: bool,
     ) -> Result<VerifiedIr> {
         let arena = Bump::new();
-        let checked = self.check_project(entry, loader, None, &arena)?;
+        let checked = self.check_project(entry, loader, None, &arena, None)?;
         self.finish_ir(checked, require_main, Some(entry), &[])
     }
 
@@ -543,19 +555,21 @@ impl Project {
         prelude: Option<&str>,
     ) -> Result<VerifiedModule> {
         let arena = Bump::new();
-        let checked = self.check_project(entry, loader, prelude, &arena)?;
+        let checked = self.check_project(entry, loader, prelude, &arena, None)?;
         self.finish(checked, require_main, Some(entry), &[])
     }
 
-    fn check_project<'a>(
+    pub(crate) fn check_project<'a>(
         &mut self,
         entry: &'a str,
         loader: &mut dyn Loader,
         prelude: Option<&str>,
         arena: &'a Bump,
+        extensions: Option<&'a extension::Compiler>,
     ) -> Result<Checked<'a>> {
         self.reset();
         let mut graph = Graph {
+            extensions,
             target: self.target,
             arena,
             units: vec![],
@@ -748,7 +762,9 @@ impl<'a> Graph<'a> {
                 package: id.into(),
             });
             let file = project.files.last().unwrap();
-            let cache = if id == self.entry && project.index.is_none() && project.cache.is_none() {
+            let cache = if self.extensions.is_some()
+                || (id == self.entry && project.index.is_none() && project.cache.is_none())
+            {
                 None
             } else {
                 project.syntax_cache.as_mut()
@@ -811,6 +827,7 @@ impl<'a> Graph<'a> {
         };
         let mut tokens = source_tokens(self.arena.alloc_str(source), self.arena, self.target)
             .map_err(relocate)?;
+        debug::annotate(&mut tokens, source, &file.path, self.arena).map_err(relocate)?;
         let count = tokens.len();
         if count > MAX_TOKENS - self.tokens {
             return Err(limit(at));
@@ -818,7 +835,7 @@ impl<'a> Graph<'a> {
         self.tokens += count;
         tokens.pop();
         let mut groups = expand::explicit_results(tokens)
-            .and_then(|tokens| project_groups(tokens, self.arena))
+            .and_then(|tokens| project_groups(tokens, self.arena, self.extensions))
             .map_err(relocate)?;
         if let Some(cache) = cache
             && count <= syntax::MAX_FILE_TOKENS
@@ -834,7 +851,11 @@ impl<'a> Graph<'a> {
 
 // Project-only visibility markers on types, fields and methods. The ordinary
 // single-file parser retains its pub fn and pub const grammar.
-fn project_groups<'a>(mut tokens: Vec<Token<'a>>, arena: &'a Bump) -> Result<Vec<Vec<Token<'a>>>> {
+fn project_groups<'a>(
+    mut tokens: Vec<Token<'a>>,
+    arena: &'a Bump,
+    extensions: Option<&extension::Compiler>,
+) -> Result<Vec<Vec<Token<'a>>>> {
     let mut depth = 0usize;
     let mut write = 0;
     for i in 0..tokens.len() {
@@ -873,7 +894,7 @@ fn project_groups<'a>(mut tokens: Vec<Token<'a>>, arena: &'a Bump) -> Result<Vec
         write += 1;
     }
     tokens.truncate(write);
-    expand::group(&tokens, arena)
+    expand::group_with(&tokens, arena, extensions)
 }
 
 #[derive(Clone, Copy)]
@@ -1342,7 +1363,7 @@ impl Project {
         tokens.pop();
         let expanded = expand::explicit_results(tokens.clone())?;
         let groups = if project {
-            project_groups(expanded, arena)?
+            project_groups(expanded, arena, None)?
         } else {
             expand::group(&expanded, arena)?
         };

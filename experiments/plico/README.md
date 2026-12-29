@@ -1,5 +1,7 @@
 # Plico 列表与构造函数内联 · 2026-12-18
 
+[Immediate P0 窗口实测](../../docs/experiments/plico/IMMEDIATE.md)对照 1000 行下的纯 Rust、Signal、手写模板和编译器提取的动态槽位，分开测量全量声明和分块缓存。
+
 [1000 行响应式组件窗口复测](../../docs/experiments/plico/PANEL_WINDOW.md)比较通用 Panel、增量 GC 与纯 Rust 的重绘和实际呈现间隔。另有[交互缓存与异步请求](../../docs/experiments/plico/PANEL_WINDOW.md#交互缓存与异步请求)的 1000 行组合测试，包含 Plico 事件修复补丁和复现命令。
 
 [可运行的编辑器设置面板](../../docs/experiments/plico/SETTINGS.md)展示了嵌套组件、状态绑定、事件回调和 JSON 保存。

@@ -75,7 +75,7 @@ fn no_runtime_layout_changes_or_implicit_effects() {
         "fn f()->i64{42} fn g()->i64{f(){1}}",
         "#[pure] fn f(){yield;}",
         "fn f()->i64{let x=1;let g:fn()->i64=[] || x;g()}",
-        "fn f()->i64{let x=Result<i64,str>::Ok(42);x?}",
+        "fn f()->i64{let x=Result::<i64,str>::Ok(42);x?}",
     ] {
         assert!(compile(src.as_bytes()).is_err(), "{src}")
     }
@@ -111,8 +111,8 @@ fn frozen_data_and_scoped_names() {
         "const N=M+1; const M=41; fn main()->i64{N}",
         "module a{const N:i64=42;} fn main()->i64{a::N}",
         r#"struct A{n:i64} struct B{a:A,s:str} const X=B{a:A{n:42},s:"abc"};fn main()->i64{X.a.n}"#,
-        r#"const M=Map<str,i64>().put("a",42);fn main()->i64{M["a"]}"#,
-        "const A=Vec<i64>(42,0); fn main()->i64{A[0]}",
+        r#"const M=Map::<str,i64>().put("a",42);fn main()->i64{M["a"]}"#,
+        "const A=Vec::<i64>(42,0); fn main()->i64{A[0]}",
         "const X=if true {42} else {1/0};fn main()->i64{X}",
     ] {
         assert_eq!(run(src), Value::I64(42), "{src}");

@@ -25,7 +25,7 @@ tyle inspect examples/project --json
 | `components`、`resources`、`translations` | `image`、`icons/search.svg`、`search.title` |
 | `features`、`capabilities` | 默认入口建议启用 svg。选择 debug_upload 时需要 network |
 
-分析按函数保留所有分支，遍历普通调用和 task，识别 defer、异步启动、select 和内建输出。接口调用覆盖降低后的全部候选分支。为保留类型表中的分发器索引，全部闭包分发器都作为额外根，可能多保留绑定。编译期消除的调用不会出现在清单中。直接生成的 `io::println` 等调用可以没有对应的源码导入声明。
+分析按函数保留所有分支，遍历普通调用和 spawn，识别 defer、异步启动、select 和内建输出。接口调用覆盖降低后的全部候选分支。为保留类型表中的分发器索引，全部闭包分发器都作为额外根，可能多保留绑定。编译期消除的调用不会出现在清单中。直接生成的 `io::println` 等调用可以没有对应的源码导入声明。
 
 ## 给 Plico 和构建工具提供规则
 

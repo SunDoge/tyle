@@ -64,6 +64,7 @@ pub enum Library {
     Entry(Type),
     Read(Type, bool),
     Write(Type, bool),
+    Merge,
 }
 
 fn kind(types: &Registry, t: Type) -> Option<&Kind> {
@@ -77,6 +78,12 @@ impl Library {
         let &t = args.first()?;
         let array = |out, element| matches!(kind(types,out),Some(Kind::Array(e)) if *e==element);
         match (self, args) {
+            (Merge, _)
+                if matches!(kind(types, t), Some(Kind::Array(_) | Kind::Map(..)))
+                    && args.iter().all(|&a| a == t) =>
+            {
+                Some(t)
+            }
             (LessEqual, [a, b]) if a == b && a.is_numeric() => Some(Bool),
             (Rem | BitAnd | BitOr | BitXor | Shl | Shr, [a, b]) if a == b && a.is_integer() => {
                 Some(t)
@@ -158,7 +165,8 @@ impl Format {
         match self {
             Self::Hex(n) => n <= 64 && t.is_integer(),
             Self::Fixed(n) => n <= 32 && matches!(t, Type::F32 | Type::F64),
-            Self::Display | Self::Debug => {
+            Self::Debug => true,
+            Self::Display => {
                 t.is_numeric() || matches!(t, Type::Str | Type::Bool | Type::Type | Type::Atom)
             }
         }

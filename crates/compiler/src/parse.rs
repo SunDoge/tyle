@@ -1,5 +1,6 @@
 mod attribute;
 mod cases;
+mod debug;
 mod interpolation;
 mod number;
 pub(crate) mod project;
@@ -30,7 +31,17 @@ pub(crate) fn local_name(name: &str) -> &str {
     name.strip_prefix(LOCAL_PREFIX).unwrap_or(name)
 }
 
+fn type_turbofish(span: Span) -> Diagnostic {
+    diag("E272", "use <T> instead of ::<T> in a type", span)
+}
+
 impl<'a> Token<'a> {
+    fn in_type(self) -> Result<Self> {
+        if self.attribute == Some(Attribute::GenericType { explicit: true }) {
+            return Err(type_turbofish(self.span));
+        }
+        Ok(self)
+    }
     pub(super) fn new(text: &'a str, span: Span) -> Self {
         Self {
             text,
@@ -98,7 +109,7 @@ pub enum Statement<'a> {
     DerefAssign(Box<Expr<'a>>, Option<Infix>, Expr<'a>),
     FieldAssign(Box<Expr<'a>>, Token<'a>, Option<Infix>, Expr<'a>),
     Defer(Expr<'a>),
-    Start(Token<'a>, Expr<'a>),
+    Start(Token<'a>, Option<Type>, Expr<'a>),
     Spawn(Expr<'a>),
     Exchange(bool, Token<'a>, Type, Option<Expr<'a>>),
     Yield(Option<Expr<'a>>),
@@ -128,6 +139,21 @@ pub struct Expr<'a> {
 }
 
 impl<'a> Expr<'a> {
+    // In .{key: value}, a bare identifier is a field label for structs
+    // and a lexical lookup for maps. Resolve that ambiguity during lowering.
+    pub(super) fn map_key(label: Option<Token<'a>>, value: &Self) -> Result<Self> {
+        let key = label.ok_or_else(|| syntax(value.span))?;
+        if key.span == value.span {
+            return Err(diag("E100", "expected key: value in map literal", key.span));
+        }
+        Ok(Self {
+            inferred: Default::default(),
+            span: key.span,
+            kind: Expression::Name(key.text),
+            height: 1,
+        })
+    }
+
     pub(super) fn receiver_path(&self) -> Option<(&'a str, ReceiverPath<'a>)> {
         let mut expr = self;
         let mut path = Vec::new();
@@ -179,6 +205,7 @@ pub struct MethodBlock<'a> {
     pub body: Vec<Stmt<'a>>,
 }
 pub enum Expression<'a> {
+    Scope(Vec<Stmt<'a>>),
     Select(Vec<SelectArm<'a>>),
     Address {
         place: Box<Expr<'a>>,
@@ -203,11 +230,13 @@ pub enum Expression<'a> {
     TryBlock(Vec<Stmt<'a>>, Box<Expr<'a>>),
     Conditional(Box<Expr<'a>>, Vec<Stmt<'a>>, Vec<Stmt<'a>>),
     Name(&'a str),
+    Spread(Box<Expr<'a>>),
     Array(Vec<Expr<'a>>, Option<Token<'a>>),
     Tuple(Vec<Expr<'a>>),
     Construct(Option<Type>, Token<'a>, Shape, Fields<'a>, bool),
     Update(Type, Token<'a>, Fields<'a>, Box<Expr<'a>>),
     Record(Fields<'a>, Option<Box<Expr<'a>>>),
+    MapLiteral(Option<Type>, Vec<(Option<Expr<'a>>, Expr<'a>)>),
     Match(Box<Expr<'a>>, Vec<Arm<'a>>),
     Call(&'a str, Vec<Expr<'a>>),
     Neg(Box<Expr<'a>>),
@@ -286,7 +315,16 @@ pub(super) fn builtin(s: &str) -> Option<Type> {
 pub(super) fn intrinsic(s: &str) -> bool {
     matches!(
         s,
-        "implements" | "type_info" | "type_of" | "Type" | "Tuple" | "Array" | "Vec" | "Ref" | "Map"
+        "dbg"
+            | "implements"
+            | "type_info"
+            | "type_of"
+            | "Type"
+            | "Tuple"
+            | "Array"
+            | "Vec"
+            | "Ref"
+            | "Map"
     )
 }
 fn keyword(s: &str) -> bool {
@@ -296,7 +334,7 @@ fn keyword(s: &str) -> bool {
             | "interface"
             | "impl"
             | "defer"
-            | "task"
+            | "spawn"
             | "yield"
             | "try"
             | "module"
@@ -432,7 +470,27 @@ fn scan<'a>(
             }
             continue;
         }
-        if c == b'"' || c == b'b' && b.get(pos) == Some(&b'"') {
+        if c == b'r' && matches!(b.get(pos), Some(b'"' | b'#')) {
+            while b.get(pos) == Some(&b'#') {
+                pos += 1;
+            }
+            let hashes = &b[start + 1..pos];
+            if hashes.len() > 255 || b.get(pos) != Some(&b'"') {
+                return Err(syntax(Span { start, end: pos }));
+            }
+            pos += 1;
+            while pos < b.len() && !(b[pos] == b'"' && b[pos + 1..].starts_with(hashes)) {
+                pos += 1;
+            }
+            if pos == b.len() {
+                return Err(diag(
+                    "E100",
+                    "unterminated raw string",
+                    Span { start, end: pos },
+                ));
+            }
+            pos += 1 + hashes.len();
+        } else if c == b'"' || c == b'b' && b.get(pos) == Some(&b'"') {
             if c == b'b' {
                 pos += 1
             }
@@ -540,6 +598,7 @@ pub(crate) struct Locals {
     pub unreachable: std::collections::BTreeMap<usize, Span>,
 }
 pub struct Checked<'a> {
+    pub struct_extensions: Vec<(u16, Token<'a>)>,
     pub state: Option<Type>,
     pub functions: Vec<Decl<'a>>,
     pub types: Registry,
@@ -553,13 +612,9 @@ pub fn module<'a>(
     target: Target,
     extensions: Option<&extension::Compiler>,
 ) -> Result<Checked<'a>> {
-    expand::expand(
-        source_tokens(src, arena, target)?,
-        types,
-        arena,
-        extensions,
-        Default::default(),
-    )
+    let mut tokens = source_tokens(src, arena, target)?;
+    debug::annotate(&mut tokens, src, "<script>", arena)?;
+    expand::expand(tokens, types, arena, extensions, Default::default())
 }
 // Omit spans, whitespace and named-field order from interface identity.
 // Keep nested decimals exact until the enclosing record layout is known.
@@ -571,6 +626,10 @@ enum DefaultIdentity<'a> {
     Unit(Option<Type>, &'a str),
     Empty,
     Record(Vec<(&'a str, DefaultIdentity<'a>)>),
+    Map(
+        Option<Type>,
+        Vec<(DefaultIdentity<'a>, DefaultIdentity<'a>)>,
+    ),
 }
 fn default_identity<'a>(e: &Expr<'a>, ty: Option<Type>) -> Result<DefaultIdentity<'a>> {
     use DefaultIdentity as Key;
@@ -583,6 +642,18 @@ fn default_identity<'a>(e: &Expr<'a>, ty: Option<Type>) -> Result<DefaultIdentit
         Expression::Data(t, data) => Key::Data(*t, data.clone()),
         Expression::Construct(owner, v, Shape::Unit, _, false) => Key::Unit(owner.or(ty), v.text),
         Expression::Array(items, None) if items.is_empty() => Key::Empty,
+        Expression::MapLiteral(owner, entries) => Key::Map(
+            owner.or(ty),
+            entries
+                .iter()
+                .map(|(k, v)| {
+                    Ok((
+                        default_identity(k.as_ref().ok_or_else(|| syntax(v.span))?, None)?,
+                        default_identity(v, None)?,
+                    ))
+                })
+                .collect::<Result<_>>()?,
+        ),
         Expression::Record(fields, None) => {
             let mut parts = Vec::with_capacity(fields.len());
             for (name, value) in fields {
@@ -864,7 +935,8 @@ fn parse_tokens<'a>(
                         signature,
                         span: name.span,
                         imported,
-                        no_suspend: imported || marker == Some(Attribute::NoSuspend),
+                        no_suspend: (imported && marker != Some(Attribute::Suspend))
+                            || marker == Some(Attribute::NoSuspend),
                         public: requirement
                             || p.tokens[method_start + usize::from(imported)].public,
                     },
@@ -910,7 +982,11 @@ fn parse_tokens<'a>(
                     name,
                     &params,
                     result,
-                    (imported || marker == Some(Attribute::NoSuspend), default_id),
+                    (
+                        (imported && marker != Some(Attribute::Suspend))
+                            || marker == Some(Attribute::NoSuspend),
+                        default_id,
+                    ),
                 )?;
             }
             if requirement {
@@ -1044,8 +1120,8 @@ impl<'a> Parser<'a> {
         }
     }
     fn name(&mut self) -> Result<Token<'a>> {
-        let t = self.take()?;
-        if !ident(t.text.as_bytes()[0]) || keyword(t.text) {
+        let t = self.take()?.in_type()?;
+        if !ident(t.text.as_bytes()[0]) || t.text.contains('"') || keyword(t.text) {
             return Err(syntax(t.span));
         }
         if builtin(t.text).is_some() || matches!(t.text, "type_of" | "type_info") {
@@ -1054,7 +1130,7 @@ impl<'a> Parser<'a> {
         Ok(t)
     }
     fn annotation(&mut self) -> Result<Annotation> {
-        let token = self.take()?;
+        let token = self.take()?.in_type()?;
         let resolve = |name: &str| {
             builtin(name).or_else(||self.types.lookup(name)).ok_or_else(||diag("E103","expected a declared type, runtime types cannot be used in static annotations",token.span))
         };
@@ -1117,6 +1193,10 @@ impl<'a> Parser<'a> {
                     Ok(())
                 }
                 Array(items, None) if items.is_empty() => Ok(()),
+                MapLiteral(_, entries) => entries.iter().try_for_each(|(k, v)| {
+                    validate(k.as_ref().ok_or_else(|| syntax(v.span))?)?;
+                    validate(v)
+                }),
                 Record(fields, None) => fields.iter().try_for_each(|(_, value)| validate(value)),
                 _ => Err(diag(
                     "E263",
@@ -1187,6 +1267,40 @@ impl<'a> Parser<'a> {
             fields,
         })
     }
+    fn map_entries(
+        &mut self,
+        ty: Option<Type>,
+        prefix: Fields<'a>,
+        spread: Option<Expr<'a>>,
+        depth: usize,
+        height: &mut usize,
+    ) -> Result<Expression<'a>> {
+        let mut entries = Vec::new();
+        for (label, value) in prefix {
+            entries.push((Some(Expr::map_key(label, &value)?), value));
+        }
+        if let Some(base) = spread {
+            entries.push((None, base));
+        }
+        while !self.eat("}") {
+            let key = if self.eat("..") {
+                None
+            } else {
+                let key = self.expr(0, depth + 1)?;
+                self.expect(":")?;
+                Some(key)
+            };
+            let value = self.expr(0, depth + 1)?;
+            *height = (*height).max(1 + key.as_ref().map_or(0, |e| e.height).max(value.height));
+            entries.push((key, value));
+            if self.eat("}") {
+                break;
+            }
+            self.expect(",")?;
+        }
+        Ok(Expression::MapLiteral(ty, entries))
+    }
+
     fn construct(
         &mut self,
         ty: Option<Type>,
@@ -1211,7 +1325,9 @@ impl<'a> Parser<'a> {
                     if !self.in_pattern {
                         let base = self.expr(0, depth + 1)?;
                         *height = (*height).max(1 + base.height);
-                        self.eat(",");
+                        if self.eat(",") && v.text == "." && self.peek().text != "}" {
+                            return self.map_entries(None, fields, Some(base), depth, height);
+                        }
                         self.expect("}")?;
                         if v.text == "." {
                             return Ok(Expression::Record(fields, Some(Box::new(base))));
@@ -1230,6 +1346,18 @@ impl<'a> Parser<'a> {
                     self.eat(",");
                     self.expect("}")?;
                     break;
+                }
+                if v.text == "." {
+                    let first = self.peek().text;
+                    let simple = first.as_bytes().first().is_some_and(|&c| ident(c))
+                        && !keyword(first)
+                        && self
+                            .tokens
+                            .get(self.pos + 1)
+                            .is_some_and(|t| matches!(t.text, ":" | "," | "}"));
+                    if !simple {
+                        return self.map_entries(None, fields, None, depth, height);
+                    }
                 }
                 let n = if shape == Shape::Named {
                     Some(self.name()?)
@@ -1312,7 +1440,9 @@ impl<'a> Parser<'a> {
                 "{" => Block(self.block(depth + 1)?),
                 "for" => self.for_statement(depth, label)?,
                 "loop" => self.loop_statement(depth, label, tail)?,
-                "select" if self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "{") => {
+                "scope" | "select"
+                    if self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "{") =>
+                {
                     self.select_statement(depth, tail)?
                 }
                 "while" => {
@@ -1396,7 +1526,7 @@ impl<'a> Parser<'a> {
         Ok(if tail && self.peek().text == "}" {
             Tail(expr)
         } else {
-            if matches!(expr.kind, Expression::Select(_)) {
+            if matches!(expr.kind, Expression::Select(_) | Expression::Scope(_)) {
                 self.eat(";");
             } else {
                 self.expect(";")?;
@@ -1477,12 +1607,35 @@ impl<'a> Parser<'a> {
                 }
                 let mutable = self.eat("mut");
                 let name = self.name()?;
+                let mut handle = None;
                 let ty = if self.eat(":") {
-                    Some(self.annotation()?)
+                    if let Some(inner) = self
+                        .peek()
+                        .text
+                        .strip_prefix("Task<")
+                        .and_then(|v| v.strip_suffix('>'))
+                    {
+                        let tok = self.take()?.in_type()?;
+                        handle = Some(
+                            builtin(inner)
+                                .or_else(|| self.types.lookup(inner))
+                                .ok_or_else(|| syntax(tok.span))?,
+                        );
+                        None
+                    } else {
+                        Some(self.annotation()?)
+                    }
                 } else {
                     None
                 };
                 self.expect("=")?;
+                if handle.is_some() && self.peek().text != "spawn" {
+                    return Err(diag(
+                        "E259",
+                        "Task<T> requires a spawn initializer",
+                        name.span,
+                    ));
+                }
                 if self.eat("yield") {
                     let Some(Annotation { ty, exact: None }) = ty.filter(|_| name.text != "_")
                     else {
@@ -1500,17 +1653,17 @@ impl<'a> Parser<'a> {
                     self.expect(";")?;
                     return Ok(Exchange(mutable, name, ty, request));
                 }
-                if self.eat("task") {
+                if self.eat("spawn") {
                     if mutable || ty.is_some() || name.text == "_" {
                         return Err(diag(
                             "E259",
-                            "task requires an immutable local handle",
+                            "spawn requires an immutable local handle",
                             name.span,
                         ));
                     }
                     let request = self.expr(0, 0)?;
                     self.expect(";")?;
-                    return Ok(Start(name, request));
+                    return Ok(Start(name, handle, request));
                 }
                 let value = self.expr(0, 0)?;
                 if name.text == "_" {
@@ -1540,7 +1693,7 @@ impl<'a> Parser<'a> {
                 self.take()?;
                 Defer(self.expr(0, 0)?)
             }
-            "task" => {
+            "spawn" => {
                 self.take()?;
                 Spawn(self.expr(0, 0)?)
             }
@@ -1955,6 +2108,13 @@ impl<'a> Parser<'a> {
     ) -> Result<Expression<'a>> {
         use Expression::*;
         let s = t.text;
+        if t.attribute == Some(Attribute::GenericType { explicit: false }) {
+            return Err(diag(
+                "E272",
+                "use ::<T> for explicit generic arguments in expressions and patterns",
+                t.span,
+            ));
+        }
         Ok(if self.eat("::") {
             let variant = self.name()?;
             let ty = self
@@ -1982,6 +2142,15 @@ impl<'a> Parser<'a> {
                 Call(s, args)
             }
         } else if blocks && self.peek().text == "{" {
+            if let Some(ty) = self.types.lookup(s)
+                && matches!(
+                    self.types.descriptor(ty).map(|d| &d.kind),
+                    Some(Kind::Map(..))
+                )
+            {
+                self.take()?;
+                return self.map_entries(Some(ty), vec![], None, depth, height);
+            }
             let ty = self
                 .types
                 .lookup(s)
@@ -2084,6 +2253,10 @@ impl<'a> Parser<'a> {
                     Neg(Box::new(e))
                 }
             }
+            s if s.starts_with("r\"") || s.starts_with("r#") => {
+                let prefix = s.find('"').ok_or_else(|| syntax(t.span))? + 1;
+                Data(Type::Str, s.as_bytes()[prefix..s.len() + 1 - prefix].into())
+            }
             s if s.starts_with('"') || s.starts_with("b\"") => {
                 let bytes = s.starts_with('b');
                 let text: String =
@@ -2096,6 +2269,13 @@ impl<'a> Parser<'a> {
             "[" if self.capture_list(self.pos) => self.closure(t, depth, &mut height)?,
             "[" => self.array_expr(depth, &mut height)?,
             "|" => self.lambda_expr(depth, &mut height)?,
+            "scope" if self.peek().text == "{" => {
+                self.uses_blocks = true;
+                self.nested += depth + 2;
+                let body = self.block_inner(0, true)?;
+                self.nested -= depth + 2;
+                Scope(body)
+            }
             "select" if self.peek().text == "{" => {
                 self.uses_blocks = true;
                 self.nested += depth + 2;
@@ -2177,7 +2357,16 @@ impl<'a> Parser<'a> {
         let mut items = vec![];
         let mut repeat = None;
         while !self.eat("]") {
-            let e = self.expr(0, depth + 1)?;
+            let spread = self.eat("..");
+            let mut e = self.expr(0, depth + 1)?;
+            if spread {
+                e = Expr {
+                    span: e.span,
+                    height: e.height + 1,
+                    inferred: Default::default(),
+                    kind: Expression::Spread(Box::new(e)),
+                };
+            }
             *height = (*height).max(1 + e.height);
             items.push(e);
             if items.len() == 1 && self.eat(";") {

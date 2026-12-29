@@ -195,7 +195,7 @@ pub(super) fn allocate(f: &Function, types: &Registry) -> (Layout, Vec<bool>) {
                 visit(*b, false);
                 visit(*d, true)
             }
-            Pack(d, _, args) | Call(d, _, args) | Native(d, _, args) => {
+            Pack(d, _, args) | Fork(d, _, args) | Call(d, _, args) | Native(d, _, args) => {
                 for &r in args {
                     visit(r, false)
                 }
@@ -532,7 +532,7 @@ impl Stream {
                 Op::Jump(p) => Word(Jump, p as u16, 0, 0),
                 Op::JumpIfFalse(s, p) => Word(Branch, at(s), p as u16, 0),
                 Op::Select(..) => Word(Select, 0, 0, 0),
-                Op::Spawn(..) => Word(Spawn, 0, 0, 0),
+                Op::Spawn(..) | Op::Fork(..) => Word(Spawn, 0, 0, 0),
                 Op::Yield(_) | Op::Exchange(..) => Word(Yield, 0, 0, 0),
                 Op::Return(r) => Word(Return, at(r), types.width(f.result) as u16, 0),
                 Op::Is(d, r, t) => Word(Is, at(d), at(r), t as u16),

@@ -30,7 +30,7 @@ pub(super) fn operands(op: &mut Op, mut read: impl FnMut(&mut Reg)) -> Option<&m
             read(b);
             Some(d)
         }
-        Call(d, _, a) | Native(d, _, a) | Pack(d, _, a) => {
+        Fork(d, _, a) | Call(d, _, a) | Native(d, _, a) | Pack(d, _, a) => {
             a.iter_mut().for_each(read);
             Some(d)
         }

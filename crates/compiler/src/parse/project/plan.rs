@@ -85,6 +85,7 @@ impl<'a> PackagePlan<'a> {
     ) -> Result<Option<Self>> {
         project.reset();
         let mut graph = Graph {
+            extensions: None,
             target: project.target,
             arena,
             units: vec![],

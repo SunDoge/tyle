@@ -122,9 +122,9 @@ fn checked_arithmetic_and_budget() {
         ("fn main()->i64{-9223372036854775808 / -1}", "Overflow"),
         ("fn main()->u8{let n:u8=255;n+1}", "Overflow"),
         ("fn main()->type{type_of(1/0)}", "DivisionByZero"),
-        ("fn main()->i64{Vec<i64>()[0]}", "Bounds"),
+        ("fn main()->i64{Vec::<i64>()[0]}", "Bounds"),
         (
-            "fn worker(){yield;let n=1/0;} fn main()->i64{task worker();42}",
+            "fn worker(){yield;let n=1/0;} fn main()->i64{spawn worker();42}",
             "DivisionByZero",
         ),
     ] {
@@ -143,14 +143,15 @@ fn checked_arithmetic_and_budget() {
 fn containers_copy_on_update_and_tasks_retain_suspended_roots() {
     let src = r#"
     fn churn() {
-        for i in 0..1500 { let garbage = Vec<i64>(i, i+1, i+2); }
+        for i in 0..1500 { let garbage = Vec::<i64>(i, i+1, i+2); }
     }
     fn main()->i64{
-        let values=Vec<i64>(3,-2,5,1);
+        let values=Vec::<i64>(3,-2,5,1);
         let sorted=values.sort().slice(1,3);
-        let a=Map<str,i64>().put("zero",0).put("answer",7);
+        let key="answer";
+        let a=Map::<str,i64>{"zero":0,key:1,"answer":7,};
         let b=a.put("answer",31);
-        task churn();
+        spawn churn();
         yield;
         values[0]+sorted[0]+a["answer"]+b["answer"]
     }"#;
@@ -203,8 +204,8 @@ fn message_failure_cleanup_and_reuse() {
         pub fn make(n:i64)->i64{n}
         pub fn handle(n:i64)->i64{42/n}
         pub fn deep()->Vec<Vec<str>>{
-            let v=Vec<str>("a");
-            Vec<Vec<str>>(v, v)
+            let v=Vec::<str>("a");
+            Vec::<Vec<str>>(v, v)
         }
         pub fn read(v:Vec<Vec<str>>)->i64{v[0][0].len()}
     "#;
@@ -635,7 +636,7 @@ fn rust_json_schema_round_trip_and_rejection() {
             json::encode(x)
         }
         pub fn coords(input:str)->Result<str,str>{
-            let v=json::decode(Array<i64,3>,input)?;
+            let v=json::decode(Array::<i64,3>,input)?;
             json::encode(v)
         }
         pub fn trim(text:str)->str{text.trim()}
@@ -741,12 +742,12 @@ fn rust_actions_commit_only_after_task_group_success() {
         }
         pub fn parent(n: i64) -> bool {
             let ok = stage("parent");
-            task child(n);
+            spawn child(n);
             ok
         }
         pub fn ordinary() -> Result<bool, str> {
             let ok = stage("ordinary");
-            Result<bool, str>::Err("expected")
+            Result::<bool, str>::Err("expected")
         }
     "#,
         &[],
@@ -1534,9 +1535,9 @@ pub fn verify(n:i64)->Result<void,i32> { check(find(n)) }
 pub fn maybe(n:i64)->Result<i64,i32> { value(maybe_open(n)?) }
 pub fn checked(n:i64)->Result<i64,i32> {
     let t=open(n)?;
-    value(Option<Token>::Some(t))
+    value(Option::<Token>::Some(t))
 }
-pub fn min()->Result<i64,i32> { let p=point()?; Result<i64,i32>::Ok(p.x) }
+pub fn min()->Result<i64,i32> { let p=point()?; Result::<i64,i32>::Ok(p.x) }
 pub fn label(ok:bool)->Result<str,i32> { lookup(ok) }
 "#;
     let flags = ["--ffi", manifest.to_str().unwrap()];
@@ -1845,6 +1846,9 @@ fn main()->i64 {{ defer release(1); let n=nested(); read()+n }}"
 #[test]
 fn output_to_c_streams_and_rust_host() {
     let b = Build::new("output");
+    let out = b.run("fn main()->i64{dbg(40 + 2)}", &[], None);
+    assert_eq!(out.stdout, b"42\n");
+    assert!(out.stderr.ends_with(b":1:16] 40 + 2 = 42\n"), "{out:?}");
     let out = b.run(include_str!("../../../examples/output.tyl"), &[], None);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, "你好，Tyle!\n".as_bytes());

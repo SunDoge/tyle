@@ -208,7 +208,7 @@ fn main() -> Result<(), panel::Error> {
 }
 ```
 
-- 默认导出所有公开函数。可重复传入 `--export title` 等选项，只生成选中入口及其依赖。此模式不执行脚本 main。沿函数调用和 task 边传播宿主依赖，只有可能回调 Rust 的导出需要 `&mut dyn Host`。不使用全局宿主注册表。
+- 默认导出所有公开函数。可重复传入 `--export title` 等选项，只生成选中入口及其依赖。此模式不执行脚本 main。沿函数调用和 spawn 边传播宿主依赖，只有可能回调 Rust 的导出需要 `&mut dyn Host`。不使用全局宿主注册表。
 - 整数保留宽度和符号，f32、f64 按位传递，bool 对应 bool。str、bytes 参数分别为 `&str`、`&[u8]`，返回值为 `String`、`Vec<u8>`。void 返回 `()`。借用只在同步调用期间有效，跨堆数据会复制。可包含零字节。
 - 模块级函数每次调用创建独立的 Isolate，执行结束或失败后释放堆。需要持续状态时放在 Rust 宿主中。Trap 返回 `Error { message, offset }`，位置是 Tyle 字节偏移。Rust 回调的 Err 和可展开 panic 在返回 C 后转为 T015。panic=abort、无效指针、宿主进程崩溃和死循环无法恢复。脚本 fuel 不限制宿主执行时间。
 - 生成代码内部使用 unsafe FFI。符号摘要包含模块内容和模块名。Cargo 还纳入包名和版本，允许多个依赖分别编译同名模块。手动链接时为各模块使用不同的 `--rust-out` 文件名，目录不参与区分。请配套生成和链接 Rust 与原生文件。宿主自行定义的外部 C 符号仍须避免重名。
@@ -225,7 +225,7 @@ OUT_DIR="$PWD/target" rustc --edition=2024 examples/aot-rule.rs -C link-arg=targ
 target/rule-host
 ```
 
-生成器沿调用和 task 依赖推导每个入口的权限。Rust 参数按 `&mut dyn Host`、`&Providers`、`&mut Vec<Action>` 和脚本实参排列，未用到的权限参数省略。例如这里调用 `isolate.build(&providers, &mut actions)`，无需实现 Host。
+生成器沿调用和 spawn 依赖推导每个入口的权限。Rust 参数按 `&mut dyn Host`、`&Providers`、`&mut Vec<Action>` 和脚本实参排列，未用到的权限参数省略。例如这里调用 `isolate.build(&providers, &mut actions)`，无需实现 Host。
 
 - `dep::get(CppInfo)` 对应 `Providers.cpp_info: Option<types::CppInfo>`。传入 Providers 授权读取，字段为 None 时脚本收到 `Err("provider absent")`。每种类型在首次读取时复制到当前调用的堆中，任务共享查询结果，下一次调用重新读取。
 - `build::action(name, input)` 暂存两个字符串。每条合计最多 4096 个 UTF-8 字节，列表含已有记录最多 1024 条，超限触发 T009。脚本不能直接执行动作。
@@ -233,7 +233,7 @@ target/rule-host
 
 ### 异步宿主与 Isolate 复用
 
-[设置面板](../examples/aot-rust/panel.tyl)用 `#[suspend]` 声明异步能力。导出函数沿调用图和 task 传播挂起效果。同步导出依然是普通 Rust 函数。
+[设置面板](../examples/aot-rust/panel.tyl)用 `#[suspend]` 声明异步能力。导出函数沿调用图和 spawn 传播挂起效果。同步导出依然是普通 Rust 函数。
 
 ```tyl
 #[suspend] import fn preview(settings: Settings) -> str;
@@ -548,7 +548,7 @@ target/div
 
 ## 两种并发边界
 
-[示例脚本](../examples/isolate.tyl)在一个 Isolate 内用两个 `task` 共享 Ref，生成包含 Vec 和 Map 的 Update。[示例宿主](../examples/isolate.c)用四个线程并行处理 128 个输入，再从一个独立线程取回消息。生产者的堆已经释放，主线程仍能收到结果。预期输出 `42`。
+[示例脚本](../examples/isolate.tyl)在一个 Isolate 内用两个 `spawn` 共享 Ref，生成包含 Vec 和 Map 的 Update。[示例宿主](../examples/isolate.c)用四个线程并行处理 128 个输入，再从一个独立线程取回消息。生产者的堆已经释放，主线程仍能收到结果。预期输出 `42`。
 
 ```sh
 "$tyle" aot --route prepare:apply examples/isolate.tyl > target/update.c

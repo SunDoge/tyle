@@ -25,7 +25,7 @@ CPU=2 experiments/plico/diff/run.sh "$P" /tmp/tyle-element
 ```tyle
 pub fn view(rows: i64, selected: i64) -> Element {
     let categories = (0..rows).map(|i| category(i)).collect();
-    .Column(4.0, Vec<Element>(
+    .Column(4.0, Vec::<Element>(
         heading("Vault health"),
         refresh_button(.{label: "Refresh"}, .Refresh),
         .Group(categories),

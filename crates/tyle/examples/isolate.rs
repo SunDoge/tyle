@@ -9,7 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         #[sendable]
         pub fn prepare(n: i64) -> Update {
-            Update { label: "rows", rows: Vec<i64>(n, n + 2) }
+            Update { label: "rows", rows: Vec::<i64>(n, n + 2) }
         }
 
         #[sendable]

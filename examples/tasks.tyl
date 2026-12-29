@@ -4,8 +4,8 @@ fn worker(id: i64) {
 }
 
 fn main() -> i64 {
-    task worker(1);
-    task worker(2);
+    spawn worker(1);
+    spawn worker(2);
     yield 0;
     42
 }

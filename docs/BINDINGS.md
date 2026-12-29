@@ -1,5 +1,45 @@
 # Rust 与 Tyle 互调用
 
+## 加载类型化配置
+
+启用默认的 compiler 功能后，用 `Config<T>` 读取单个 UTF-8 文件。宿主注册返回类型、嵌套类型和可选上下文。脚本不需要重复声明这些结构体。
+
+```rust
+use tyle::{Config, ConfigError, Tyle, ValidationIssue};
+
+#[derive(Tyle)]
+struct Settings {
+    #[tyle(default = 80)]
+    port: i64,
+    names: Vec<String>,
+}
+
+fn settings() -> Result<Settings, ConfigError> {
+    Config::<Settings>::new()
+        .validate(|cfg, issues| {
+            if !(1..=65535).contains(&cfg.port) {
+                issues.push(ValidationIssue::new("port", "端口应在 1 到 65535 之间"));
+            }
+        })
+        .load("config.tyl")
+}
+```
+
+对应的 `config.tyl` 可以直接返回配置。
+
+```tyl
+pub fn config() -> Settings {
+    let common = ["src"];
+    .{names: [..common, "tests"]}
+}
+```
+
+- `Config::<Settings>::new().vfs(fs).load("config.tyl")?` 通过[宿主提供的只读源码树](MODULES.md#宿主提供只读源码树)加载配置及其导入。也可通过 `Config::from_host` 复用设置过 VFS 的宿主。不指定 VFS 时，`.load(path)` 仍按原方式读取单个磁盘文件。
+- `.load_str(source)` 从内存读取。使用 `.context(ctx)` 时，入口改为 `pub fn config(ctx: Context) -> Settings`，Rust 的 Context 同样派生 Tyle。
+- 入口也可返回 `Result<Settings, Vec<ValidationIssue>>`，例如 `.Err([.{path: "port", message: "端口冲突"}])`。脚本只执行一次，成功后再依次运行 Rust 校验。脚本里的 `schema::validate_all` 需要显式调用。
+- `ConfigError::Load` 保留绑定、编译、读取或执行错误。`ConfigError::Validation` 提供文件名和多条问题。直接返回的字面量可以按字段路径定位，行列从 1 开始，字节区间左闭右开。条件分支、函数计算和展开后下标等无法确定来源时，位置可能为空。
+- 需要限制预算或提供能力时使用 `Config::<Settings>::from_host(Host::new().fuel(100_000))`。读取配置文件由 Rust 完成，默认不授予脚本文件访问权限。
+
 ## 用 `#[tyle::model]` 声明页面模型
 
 宿主拥有可变状态。脚本拿到一个按值传递的快照，返回动作或原生组件描述。调用脚本时无需把 Rust 实例注册进 VM。
@@ -78,6 +118,8 @@ experiments/plico/model/check.sh /path/to/plico
 ```
 
 ## 标准输出
+
+`dbg(expr)` 复用 stderr 授权。用 `Host::new().stderr(std::io::stderr())` 开启，单独授权 stdout 无法使用。直接编译的内存脚本显示 `<script>`，通过 `Project::set_source_name` 可以为单文件编译指定显示名。见[调试表达式](LANGUAGE.md#调试表达式)。
 
 `Host::stdout` 和 `Host::stderr` 分别接受实现 `std::io::Write + Send + 'static` 的对象，例如 `Host::new().stdout(std::io::stdout()).stderr(std::io::stderr())`。只需捕获一条流时，可以共享一块缓冲区。
 
@@ -252,6 +294,74 @@ assert_eq!(add.call(&mut vm, (20, 22), 100), Ok(42));
 - `#[tyle::export] trait Widget` 生成 `WidgetBinding`，其声明包括 `interface Widget`、`opaque RustWidget`、`WidgetAdapter` 和方法导入。用 `WidgetBinding::grant` 一次授权整个 trait，返回 `HostPtr<Box<dyn Widget + Send + Sync>>`。只开放部分能力时应拆分 trait。支持同步的具体 `&self` 方法。例如 Rust 的 `fn draw(&self, scale: i64) -> i64` 生成接口签名 `fn draw(scale: i64) -> i64`，适配器实现保留 `self`。虚调用由 Rust 完成。参见[可运行测试](../crates/tyle/tests/bindings.rs)。
 - 绑定宏依赖 Rust crate 名 `tyle`。生成的声明参与正常的名称检查和语法检查，源位置按拼接后的文本计算。程序员仍需选择权限、执行预算和宿主对象的生命周期。
 
+## 由脚本持有状态
+
+Rust 通过公开工厂创建脚本实例。脚本持有字段和业务服务句柄，宿主可以缓存绑定到实例的方法。下例的 Vault 由 Rust 的 `#[tyle::export] impl Vault` 提供异步方法 `counts(&self, offset: i64) -> i64`。
+
+```tyle
+struct HealthPage { vault: Vault, count: i64 = 0 }
+interface Mount { fn mount(); }
+interface View { #[no_suspend] fn view() -> i64; }
+
+impl HealthPage {
+    pub fn mount(&mut self) { spawn self.refresh(); }
+    fn refresh(&mut self) {
+        let h = spawn self.vault.counts(2);
+        self.count = h.join();
+    }
+    #[no_suspend] pub fn view(&self) -> i64 { self.count }
+}
+
+pub fn create(vault: Vault) -> &mut HealthPage {
+    let mut page = HealthPage { vault: vault };
+    &mut page
+}
+```
+
+```rust
+let mut session = workspace.session()?;
+let page = session.instantiate("create", (vault,), 5000)?;
+let view = page.interface_method::<(), i64>("View", "view")?;
+if page.implements("Mount") {
+    let mount = page.interface_method::<(), ()>("Mount", "mount")?;
+    mount.call_async(&mut session, (), 5000).await?;
+}
+let count = view.call(&mut session, (), 5000)?;
+```
+
+- 工厂同步返回 `&T` 或 `&mut T`。只读引用不能调用可写方法。直接绑定用 `page.method::<A, R>("name")`。接口检查使用编译器生成的成员信息，宿主调用仍要求实现方法为 `pub`。
+- Instance 和缓存的 Method 都保活实例，限定在创建它的 Session 内使用。卸载时释放全部句柄，随后 GC 可以回收关联对象。热重载后需重新创建实例和方法。
+- `spawn` 支持具体接收者的方法。无句柄的调用须返回 void。子任务属于本次调用，丢弃未完成的 `call_async` future 会取消整棵任务树，已产生的外部副作用无法撤销。直接等待 `call_async` 时 Rust 会独占借用 Session。需要交错渲染时使用下面的 `Session::spawn`。
+- 宿主可注册 `Extension::extract_struct` 处理带自定义属性的非泛型结构体，例如 `#[component]`。通过 `StructView.ty` 和 `module.registry()` 读取字段，`methods` 包含普通脚本方法的已检查语法，接收者在参数零位。用 `Host::compile_with` 编译，按结构体名取回产物。未注册的属性会报错。
+
+[完整健康页集成测试](../crates/tyle/tests/instances.rs) 覆盖异步方法、取消、可见性、接口、GC 和实例隔离。运行 `cargo test -p tyle --test instances`。
+
+### 在同一 Session 中交错加载和渲染
+
+页面的 `mount` 可以直接调用异步方法。Rust 在挂载时排队一次，保留返回的 `TaskHandle<()>`。排队本身不运行脚本，需要安排第一次轮询。
+
+```rust
+let mount = page.interface_method::<(), ()>("Mount", "mount")?;
+let loading = session.spawn(&mount, (), 100_000)?;
+let view = page.interface_method::<(), i64>("View", "view")?;
+```
+
+每次收到唤醒或渲染一帧时，传入宿主的 `Context`。它的 Waker 应能请求下一次调度。下面的代码允许任务等待网络时继续处理输入和渲染。
+
+```rust
+session.poll_tasks(cx, 2_000);
+if let std::task::Poll::Ready(result) = session.task_result(&loading) {
+    result?;
+}
+let count = view.call(&mut session, (), 5_000)?;
+```
+
+- `poll_tasks` 在已就绪的调用之间轮转，返回本轮结束的调用数量，包含失败。每个调用的结果各自保留。只推进一个用 `session.poll_task(&loading, cx, budget)`。预算为零时不推进。顶层公开函数可用 `session.spawn_function::<String>("fetch", (id,), fuel)`。
+- 宿主控制轮询，同一时间只有一个调用执行脚本。每次轮询的指令预算独立于各自的总 fuel。等待中的 Rust future 通过 Waker 通知宿主。宿主同步函数、future 的一次 poll、栈保存和 GC 的耗时不受指令预算硬性约束。
+- `session.cancel(&loading)` 取消本次调用及其脚本子任务，句柄返回 `Trap::Cancelled`。释放句柄只放弃结果。释放 Session 或调用 `session.cancel_tasks()` 会取消所有未完成任务。副作用和已写入的页面状态不会自动回滚。刷新时可以先取消上一次请求，避免旧结果覆盖新状态。
+- `task_limit` 分别限制 Session 中排队或挂起的调用数以及每次调用内部的脚本任务数。各调用共享 GC 堆，独立保存执行栈和等待状态。栈副本、队列和 GC 根列表使用宿主内存，需单独预算。子任务的 join、scope 和 Channel 等待队列仅在所属调用组内调度。构建动作日志或未提交的宿主命令批次需要独占调用。
+- [交错执行测试](../crates/tyle/tests/session_tasks.rs) 演示两个请求乱序完成、跨线程唤醒、期间更新页面、取消和强制 GC。运行 `cargo test -p tyle --test session_tasks`。
+
 ## 导出 opaque 方法
 
 ```rust
@@ -276,7 +386,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-每个类型用一个带标记的固有 impl 集中列出要导出的方法。宏只收集其中的 `pub fn`，要求同步、非泛型和 `&self`，其他公开函数请放到未标记的 impl 中。支持命名实参、`#[tyle(default = ...)]` 参数以及返回 `Arc<Self>`。方法接收者在调用期间借用堆持有的 Arc，无需为每次调用克隆 Arc。
+每个类型用一个带标记的固有 impl 集中列出要导出的方法。宏收集其中的 `pub fn` 和 `pub async fn`，要求非泛型和 `&self`，其他公开函数请放到未标记的 impl 中。支持命名实参、`#[tyle(default = ...)]` 参数以及返回 `Arc<Self>`。同步方法在调用期间借用堆持有的 Arc。异步方法生成 `#[suspend] import fn`，在挂起前克隆接收者 Arc 并解码自有参数。Future 和输出须满足 `Send + 'static`。脚本可以直接调用或通过接口调用，`#[no_suspend]` 路径不能调用异步方法。
 
 `Window::binding(cost)` 生成整组绑定，默认按 cost 收费。可在单个公开方法上写 `#[tyle(cost = 100)]` 覆盖默认值。只注册 `.ty::<Arc<Window>>()` 不会授权方法。用 `Arc::<Window>::declaration()` 查看类型声明，用 `Window::tyle_methods()` 查看生成的 impl。脚本可以另写 impl 添加方法。运行 `cargo run -q -p tyle --example window` 查看[完整示例](../crates/tyle/examples/window.rs)。
 

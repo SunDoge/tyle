@@ -49,7 +49,7 @@ fn schema_and_narrowing() {
  fn decode<T>(schema:Type<T>,data:str)->Result<T,str>{return json::decode(schema,data);}
  fn load(t:type,data:str)->i64{
  if t==User{
- return match decode::<User>(t,data){Result<User,str>::Ok(u)=>u.age,Result<User,str>::Err(_)=>-1};
+ return match decode::<User>(t,data){Result::<User,str>::Ok(u)=>u.age,Result::<User,str>::Err(_)=>-1};
  }
  return -2;
  }
@@ -126,7 +126,7 @@ fn heap_limits_handles_and_roots() {
 #[test]
 fn collections_and_tracing() {
     with_vm(
-        r#"fn main()->Vec<str>{let m=Map<str,i64>().put("z",1).put("a",2).put("z",3);return m.keys();}
+        r#"fn main()->Vec<str>{let m=Map::<str,i64>().put("z",1).put("a",2).put("z",3);return m.keys();}
  fn byte()->u8{return "中文".bytes()[0];}
  fn check_bytes()->bool{return b"abc"=="abc".bytes();}"#,
         |_, vm| {
@@ -207,7 +207,7 @@ fn staged_selection_and_specialization_limits() {
     with_vm(
         r#"struct User{n:i64}
  fn decode<T>(schema:Type<T>,s:str)->Result<T,str>{return json::decode(schema,s);}
- fn main()->i64{return match decode(User,"{\"n\":4}"){Result<User,str>::Ok(u)=>u.n,Result<User,str>::Err(_)=>0};}"#,
+ fn main()->i64{return match decode(User,"{\"n\":4}"){Result::<User,str>::Ok(u)=>u.n,Result::<User,str>::Err(_)=>0};}"#,
         |_, vm| assert_eq!(vm.call("main", &[], 1000), Ok(Value::I64(4))),
     );
 }

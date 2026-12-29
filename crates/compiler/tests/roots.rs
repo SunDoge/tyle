@@ -33,7 +33,7 @@ fn long_calls_preserve_parked_lane_and_host_roots() {
     fn churn(){for i in 0..1000 {let _="temp ${i}";}}
     fn main()->str{
         let keep="parked".to_uppercase();
-        task churn();
+        spawn churn();
         let suffix=read();
         keep+suffix
     }
@@ -84,13 +84,13 @@ fn incremental_steps_preserve_suspended_frames_and_heap_views() {
             for i in 0..2000 {
                 let words = "alpha123,beta1234".split(",");
                 let _ = words[0] + words[1];
-                let _ = json::decode(Vec<Vec<str>>, "[[\"some text\",\"more text\"],[]]");
+                let _ = json::decode(Vec::<Vec<str>>, "[[\"some text\",\"more text\"],[]]");
             }
         }
         fn main()->str {
             let view = "preserve".to_uppercase().bytes();
-            let items = Vec<bytes>(view);
-            task churn();
+            let items = Vec::<bytes>(view);
+            spawn churn();
             let extra = wait();
             str.from_utf8(items[0]).unwrap_or("bad") + extra
         }
@@ -197,7 +197,7 @@ fn live_root_fuel_ignores_dead_locals_and_numeric_stack_width() {
 fn immutable_map_hints_are_checked_after_updates_and_gc() {
     let m = compile(
         br#"fn main()->i64{
-        let mut a=Map<i64,i64>();
+        let mut a=Map::<i64,i64>();
         for i in 0..80 { a=a.put(i,i); }
         let b=a.put(42,1000);
         let mut sum=0;

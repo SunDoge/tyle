@@ -4,6 +4,7 @@ use std::task::{Context, Poll, Waker};
 #[derive(Clone, Copy)]
 pub(super) struct Choice {
     pub target: usize,
+    pub wrap: Option<Type>,
     handle: Option<Reg>,
     pub index: usize,
 }
@@ -16,6 +17,8 @@ pub(super) struct Bound {
     pub span: Span,
     pub ty: Type,
     pub state: Option<Request>,
+    pub child: Option<usize>,
+    pub cancelled: bool,
 }
 impl Bound {
     pub fn ready(&self) -> Option<Value> {
@@ -28,6 +31,7 @@ impl Bound {
 
 impl Group {
     pub(super) fn cancel_race(&mut self, lane: usize) {
+        self.local.retain(|w| w.lane != lane);
         // Keep losing bound requests alive; dropping temporary futures cancels them.
         self.parked.retain(|p| {
             if p.lane != lane {
@@ -45,21 +49,31 @@ impl Group {
         });
     }
 }
+pub(super) fn cancelled(heap: &mut Heap, types: &Registry, out: Type) -> Result<Value, Trap> {
+    let (_, err) = types.result_parts(out).ok_or(Trap::SignatureMismatch)?;
+    let reason = heap.pack(types, err, 0, &[])?;
+    heap.pack(types, out, 1, &[reason])
+}
 enum Candidate {
     Temporary(Request),
     Bound(usize),
+    Local(local::Operation),
 }
 
 pub(super) enum Outcome {
     Selected(Choice),
     Default,
     Pending(RequestId),
+    Blocked,
+    Cancelled,
 }
 
 pub(super) struct Selection<'a, 'mem> {
     pub runtime: &'a mut Runtime<'mem>,
     pub types: &'a Registry,
     pub slots: &'a mut [Slot],
+    pub frames: &'a mut [Frame],
+    pub cursors: &'a mut std::collections::BTreeMap<(usize, usize), usize>,
     pub base: usize,
     pub layout: &'a Layout,
     pub f: &'a Function,
@@ -104,7 +118,7 @@ impl Selection<'_, '_> {
         // second ready receive could consume a message that nobody observes.
         let mut requests = arrayvec::ArrayVec::<_, MAX_TASKS>::new();
         for case in cases {
-            if let Native::Wait(ty) = case.import {
+            if let Native::Wait(ty) | Native::TryWait(ty) = case.import {
                 *self.fuel = self
                     .fuel
                     .checked_sub(self.types.width(ty) as u64)
@@ -112,19 +126,62 @@ impl Selection<'_, '_> {
                         trap: Trap::OutOfFuel,
                         span: case.span,
                     })?;
+                let ty = match case.import {
+                    Native::TryWait(out) => self.types.result_parts(out).unwrap().0,
+                    _ => ty,
+                };
                 let reg = case.args[0];
                 let index = self
                     .group
                     .handles
                     .iter()
                     .position(|h| {
-                        h.top == self.top && h.reg == reg && h.ty == ty && h.state.is_some()
+                        h.top == self.top
+                            && h.reg == reg
+                            && h.ty == ty
+                            && (h.cancelled || h.state.is_some() || h.child.is_some())
                     })
                     .ok_or(Failure {
                         trap: Trap::InvalidHandle,
                         span: case.span,
                     })?;
-                requests.push(Candidate::Bound(index));
+                if self.group.handles[index].child.is_some() {
+                    requests.push(Candidate::Local(local::Operation::Join(reg)));
+                } else {
+                    requests.push(Candidate::Bound(index));
+                }
+            } else if matches!(case.import, Native::ChannelSend | Native::Recv(_)) {
+                let fail = |trap| Failure {
+                    trap,
+                    span: case.span,
+                };
+                let cost = self.types.width(self.f.regs[case.dest])
+                    + case
+                        .args
+                        .iter()
+                        .map(|r| self.types.width(self.f.regs[*r]))
+                        .sum::<usize>();
+                *self.fuel = self
+                    .fuel
+                    .checked_sub(cost as u64)
+                    .ok_or_else(|| fail(Trap::OutOfFuel))?;
+                let mut arg = |r: Reg| {
+                    load_value(
+                        self.runtime,
+                        self.types,
+                        self.slots,
+                        self.base + self.layout.offsets[r],
+                        self.f.regs[r],
+                    )
+                    .map_err(fail)
+                };
+                let ch = arg(case.args[0])?;
+                let op = if case.args.len() == 2 {
+                    local::Operation::Send(ch, arg(case.args[1])?)
+                } else {
+                    local::Operation::Receive(ch)
+                };
+                requests.push(Candidate::Local(op));
             } else {
                 let request = self.register(case).map_err(|trap| Failure {
                     trap,
@@ -141,11 +198,68 @@ impl Selection<'_, '_> {
             let span = case.span;
             let fail = |trap| Failure { trap, span };
             let dest = self.base + self.layout.offsets[case.dest];
-            let ty = self.f.regs[case.dest];
+            let result_ty = self.f.regs[case.dest];
+            let wrap = matches!(case.import, Native::TryWait(_)).then_some(result_ty);
+            let ty = wrap.map_or(result_ty, |out| self.types.result_parts(out).unwrap().0);
             let (request, bound) = match candidate {
+                Candidate::Local(op) => {
+                    let choice = Choice {
+                        wrap,
+                        index,
+                        target: case.target,
+                        handle: None,
+                    };
+                    let mut scheduler = local::Scheduler {
+                        group: self.group,
+                        frames: self.frames,
+                        slots: self.slots,
+                        heap: &mut self.runtime.heap,
+                        types: self.types,
+                        cursors: self.cursors,
+                    };
+                    if let Some(value) = scheduler.attempt(op, ty).map_err(fail)? {
+                        (Ok(value), None)
+                    } else {
+                        if !nonblocking {
+                            if self.group.local.len() >= MAX_TASKS * MAX_TASKS {
+                                return Err(fail(Trap::TaskLimit));
+                            }
+                            self.group
+                                .local
+                                .try_reserve(1)
+                                .map_err(|_| fail(Trap::OutOfMemory))?;
+                            self.group.local.push(local::Wait {
+                                lane: self.group.current,
+                                top: self.top,
+                                dest,
+                                ty: result_ty,
+                                choice,
+                                op,
+                            });
+                        }
+                        continue;
+                    }
+                }
                 Candidate::Temporary(request) => (request, None),
                 Candidate::Bound(k) => {
                     let h = &mut self.group.handles[k];
+                    if h.cancelled {
+                        h.cancelled = false;
+                        let Some(out) = wrap else {
+                            return Ok(Outcome::Cancelled);
+                        };
+                        let value =
+                            cancelled(&mut self.runtime.heap, self.types, out).map_err(fail)?;
+                        store_value(&self.runtime.heap, self.types, self.slots, dest, value)
+                            .map_err(fail)?;
+                        self.group.cancel_race(self.group.current);
+                        return Ok(Outcome::Selected(Choice {
+                            wrap,
+                            index,
+                            target: case.target,
+                            handle: None,
+                        }));
+                    }
                     (
                         h.state.take().ok_or_else(|| fail(Trap::InvalidHandle))?,
                         Some(h),
@@ -153,6 +267,7 @@ impl Selection<'_, '_> {
                 }
             };
             let choice = Choice {
+                wrap,
                 index,
                 target: case.target,
                 handle: bound.as_ref().map(|h| h.reg),
@@ -185,7 +300,7 @@ impl Selection<'_, '_> {
                                     id,
                                     lane: self.group.current,
                                     top: self.top,
-                                    dest,
+                                    dest: Some(dest),
                                     ty,
                                     span,
                                 })
@@ -202,14 +317,24 @@ impl Selection<'_, '_> {
                 .heap
                 .validate(self.types, value)
                 .map_err(fail)?;
+            let value = if let Some(out) = wrap {
+                self.runtime
+                    .heap
+                    .pack(self.types, out, 0, &[value])
+                    .map_err(fail)?
+            } else {
+                value
+            };
             store_value(&self.runtime.heap, self.types, self.slots, dest, value).map_err(fail)?;
             self.group.cancel_race(self.group.current);
             return Ok(Outcome::Selected(choice));
         }
         Ok(if nonblocking {
             Outcome::Default
+        } else if let Some(request) = self.group.parked.get(start) {
+            Outcome::Pending(request.id)
         } else {
-            Outcome::Pending(self.group.parked[start].id)
+            Outcome::Blocked
         })
     }
 }

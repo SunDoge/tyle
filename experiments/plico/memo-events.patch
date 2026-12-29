@@ -1,6 +1,6 @@
 --- a/crates/plico-tree/src/tree.rs
 +++ b/crates/plico-tree/src/tree.rs
-@@ -578,6 +578,23 @@
+@@ -578,6 +578,21 @@
          }
      }
 
@@ -11,9 +11,7 @@
 +        while let Some(id) = parent {
 +            let pod = self.pod_mut(id);
 +            if let Some(scope) = pod
-+                .widget
-+                .as_deref_mut()
-+                .and_then(|widget| widget.as_any_mut().downcast_mut::<PassThroughWidget>())
++                .widget_mut::<PassThroughWidget>()
 +            {
 +                scope.dep = None;
 +            }
@@ -34,8 +32,7 @@
          if result.request_rebuild
              && crate::widgets::TextWidget::is_inline_event_target(widget.as_ref())
          {
-@@ -3438,7 +3458,10 @@
-                 .as_deref_mut()
+@@ -3439,6 +3459,9 @@
                  .expect("mounted widget"),
          );
 -        self.needs_rebuild |= result.request_rebuild;

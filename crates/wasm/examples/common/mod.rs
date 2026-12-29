@@ -37,7 +37,7 @@ pub fn case() -> Case {
             Value::Bool(true),
         ),
         "map_arg" => (
-            r#"fn main(key:str)->i64{let m=Map<str,i64>().put("one",1).put("two",2);return m[key];}"#,
+            r#"fn main(key:str)->i64{let m=Map::<str,i64>().put("one",1).put("two",2);return m[key];}"#,
             Value::I64(2),
         ),
         "short" => ("fn main()->i64{return 42;}", Value::I64(42)),
@@ -47,7 +47,7 @@ pub fn case() -> Case {
         ),
         "provider" => (
             r#"struct CppInfo { include:str }
- fn main()->bool{return match dep::get(CppInfo){Result<CppInfo,str>::Ok(info)=>info.include=="include",Result<CppInfo,str>::Err(_)=>false};}"#,
+ fn main()->bool{return match dep::get(CppInfo){Result::<CppInfo,str>::Ok(info)=>info.include=="include",Result::<CppInfo,str>::Err(_)=>false};}"#,
             Value::Bool(true),
         ),
         "host" => (
@@ -76,11 +76,11 @@ pub fn case() -> Case {
             Value::I64(144),
         ),
         "array_get_arg" => (
-            "fn main(i:i64)->i64{let a=Vec<i64>(i,20,30,40,50,60);return a[i];}",
+            "fn main(i:i64)->i64{let a=Vec::<i64>(i,20,30,40,50,60);return a[i];}",
             Value::I64(0),
         ),
         "array_arg" => (
-            "fn main(w:i64)->i64{let a=Vec<i64>(w,1,2,3,4,5);return a[0]+a[5];}",
+            "fn main(w:i64)->i64{let a=Vec::<i64>(w,1,2,3,4,5);return a[0]+a[5];}",
             Value::I64(325),
         ),
         "branch" => (
@@ -124,11 +124,11 @@ pub fn case() -> Case {
             Value::F32(499500.0),
         ),
         "storage_map" => (
-            r#"fn main()->i64{let m=Map<str,i64>().put("one",1).put("two",2);return m.keys().len();}"#,
+            r#"fn main()->i64{let m=Map::<str,i64>().put("one",1).put("two",2);return m.keys().len();}"#,
             Value::I64(2),
         ),
         "map" => (
-            r#"fn main()->i64{let m=Map<str,i64>().put("one",1).put("two",2);return m["two"];}"#,
+            r#"fn main()->i64{let m=Map::<str,i64>().put("one",1).put("two",2);return m["two"];}"#,
             Value::I64(2),
         ),
         _ => panic!(),

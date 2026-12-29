@@ -46,9 +46,9 @@ fn rxContext()->RxContext {
     if !poolReady() {
         let _=poolInit(RxContext{
             active:Ref(0),
-            parents:Ref(Vec<i64>()),
+            parents:Ref(Vec::<i64>()),
             previous:Ref(0),
-            pending:Ref(Vec<i64>()),
+            pending:Ref(Vec::<i64>()),
             edges:Ref(0),
             depth:Ref(0),
         });
@@ -57,7 +57,7 @@ fn rxContext()->RxContext {
 }
 
 fn rxRecord(writable:bool,value:RxValue)->&mut RxRecord {
-    Ref(RxRecord{writable:writable,value:value,inputs:Vec<i64>(),users:.Small(Vec<i64>())})
+    Ref(RxRecord{writable:writable,value:value,inputs:Vec::<i64>(),users:.Small(Vec::<i64>())})
 }
 
 fn rxWrite(id:i64,value:RxValue) {
@@ -78,7 +78,7 @@ fn rxLink(id:i64,user:i64) {
     if match users {.Shared(buffer)=>buffer.push(user),_=>false} {return;}
     let xs=rxSubscribers(users);
     if xs.is_empty() {
-        rxUsers(id,.Small(Vec<i64>(user)));
+        rxUsers(id,.Small(Vec::<i64>(user)));
     } else {
         rxUsers(id,.Shared(Ref(xs.push(user))));
     }
@@ -124,7 +124,7 @@ fn rxDetach(id:i64) {
     for input in inputs {
         rxUnlink(input,id);
     }
-    rxInputs(id,Vec<i64>());
+    rxInputs(id,Vec::<i64>());
     let edges=rxContext().edges;
     edges.set(edges.get()-inputs.len());
 }
@@ -206,7 +206,7 @@ fn rxInvalidate(users:Vec<i64>,pending:&mut Vec<i64>) {
             }
         }
         if match later {.Empty=>true,_=>false} {return;}
-        level=match later {.First(xs)=>xs,.Next(xs)=>xs.get(),_=>Vec<i64>()};
+        level=match later {.First(xs)=>xs,.Next(xs)=>xs.get(),_=>Vec::<i64>()};
     }
 }
 enum RxQueue { Empty, First(Vec<i64>), Next(&mut Vec<i64>) }
@@ -243,7 +243,7 @@ fn flush_effects() {
     if ctx.depth.get()!=0 || ctx.active.get()!=0 {return;}
     let xs=ctx.pending.get();
     if xs.is_empty() {return;}
-    ctx.pending.set(Vec<i64>());
+    ctx.pending.set(Vec::<i64>());
     let ordered=if xs.len()==1 {xs} else {xs.sort()};
     for id in ordered {
         let node=poolAt(id).get();

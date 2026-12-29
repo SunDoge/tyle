@@ -163,7 +163,7 @@ fn sdk_completion_includes_prelude_names_enum_variants_and_constructor_methods()
     let sdk = r#"
 pub enum Arg { Literal(str), Input(str), Output }
 pub struct Inputs { pub deps: Vec<str> }
-pub fn inputs() -> Inputs { Inputs { deps: Vec<str>() } }
+pub fn inputs() -> Inputs { Inputs { deps: Vec::<str>() } }
 impl Inputs {
     pub fn with_deps(self, deps: Vec<str>) -> Inputs { Inputs { deps: deps } }
     pub fn with_env(self) -> Inputs { self }

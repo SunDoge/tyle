@@ -47,23 +47,17 @@ impl Snapshot<'_> {
             return self.pack(ty, data, depth);
         }
         match self.types.descriptor(ty).map(|d| &d.kind) {
-            Some(Kind::Array(_)) => {
-                let mut args = vec![];
+            Some(kind @ (Kind::Array(_) | Kind::Map(..))) => {
+                let native = if matches!(kind, Kind::Array(_)) {
+                    Native::Array(ty)
+                } else {
+                    Native::Map(ty)
+                };
+                let mut args = Vec::with_capacity(data.len());
                 for &value in data {
                     args.push(self.save(value, depth + 1)?);
                 }
-                self.emit(ty, |r| Op::Native(r, Native::Array(ty), args.into()))
-            }
-            Some(Kind::Map(..)) => {
-                let mut map = self.emit(ty, |r| Op::Native(r, Native::Map(ty), Box::new([])))?;
-                for pair in data.as_chunks::<2>().0 {
-                    let key = self.save(pair[0], depth + 1)?;
-                    let value = self.save(pair[1], depth + 1)?;
-                    map = self.emit(ty, |r| {
-                        Op::Native(r, Native::Put, Box::new([map, key, value]))
-                    })?;
-                }
-                Ok(map)
+                self.emit(ty, |r| Op::Native(r, native, args.into()))
             }
             _ => Err(invalid()),
         }

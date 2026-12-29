@@ -2,6 +2,28 @@
 //! vector is ordered by declaration. Patterns reuse matching without defaults.
 use super::*;
 
+// Labels are ASCII. Bound diagnostic work even for very long identifiers.
+fn close_label(a: &str, b: &str) -> bool {
+    if a.len().max(b.len()) > 128 || a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (a, b) = if a.len() >= b.len() {
+        (a.as_bytes(), b.as_bytes())
+    } else {
+        (b.as_bytes(), a.as_bytes())
+    };
+    let i = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    if a.len() != b.len() {
+        return a[i + 1..] == b[i..];
+    }
+    i < b.len()
+        && (a[i + 1..] == b[i + 1..]
+            || (i + 1 < b.len()
+                && a[i] == b[i + 1]
+                && a[i + 1] == b[i]
+                && a[i + 2..] == b[i + 2..]))
+}
+
 pub(super) type Plan<'e, 'a> = Vec<(usize, &'e Expr<'a>)>;
 
 #[derive(Clone, Copy)]
@@ -53,6 +75,11 @@ pub(super) fn plan<'e, 'a, 'n>(
                     span: label.span,
                     message: {
                         let mut message = format!("unknown or repeated {kind} `{}`", label.text);
+                        if let Some(name) =
+                            remaining.keys().find(|name| close_label(label.text, name))
+                        {
+                            message.push_str(&format!(". Did you mean `{name}`?"));
+                        }
                         let candidates = remaining
                             .keys()
                             .copied()

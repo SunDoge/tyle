@@ -58,8 +58,8 @@ fn strings_and_arrays() {
     assert_eq!(
         run(
             r#"fn main()->str{
-        let xs=Vec<i64>(3,2,5,1).sort().slice(1,3);
-        let m=Map<str,i64>().put("x",3).put("y",5).remove("x");
+        let xs=Vec::<i64>(3,2,5,1).sort().slice(1,3);
+        let m=Map::<str,i64>().put("x",3).put("y",5).remove("x");
         "${xs[0]} ${xs.contains(3)} ${m.contains_key("x")} ${m.values()[0]}"
     }"#,
             5000
@@ -100,11 +100,11 @@ fn combinators_only_invoke_selected_callback() {
     assert_eq!(
         run(
             r#"fn main()->str{
-        let m=Map<str,i64>().put("a",20);
-        let x=m.entry("a").map(|x|x*2).and_then(|n|Option<i64>::Some(n+2));
+        let m=Map::<str,i64>().put("a",20);
+        let x=m.entry("a").map(|x|x*2).and_then(|n|Option::<i64>::Some(n+2));
         let y=m.entry("b").map(|x|x/0).unwrap_or(7);
-        let r=Result<i64,str>::Err("oops").map(|x|x/0).map_err(|e|e.len());
-        let s=Result<i64,str>::Ok(42).and_then(|x|Result<str,str>::Ok(fmt::display(x)));
+        let r=Result::<i64,str>::Err("oops").map(|x|x/0).map_err(|e|e.len());
+        let s=Result::<i64,str>::Ok(42).and_then(|x|Result::<str,str>::Ok(fmt::display(x)));
         "${x.unwrap_or(0)} ${y} ${r.is_err()} ${s.unwrap_or("missing")}"
     }"#,
             10000
@@ -124,7 +124,7 @@ fn iterator_predicates_stop_before_traps_and_zip_stops_at_shorter_input() {
         let b=(0..3).all(|x| 0 < 1/(x-1));
         let found=(0..10).find(|x|3<x).unwrap_or(0);
         let mut total=0;
-        for (x,y) in xs.iter().zip(Vec<i64>(1,2)){total=total+x*y;}
+        for (x,y) in xs.iter().zip(Vec::<i64>(1,2)){total=total+x*y;}
         "${a} ${b} ${found} ${total} ${(0..8).take(0).sum()}"
     }"#,
             10000
@@ -140,7 +140,7 @@ fn json_round_trip_nested_values_and_exact_integers() {
         enum Tag { Idle, Count(i64), Pair(i64,bool), Named { count:i64 } }
         struct Row { name:str, tags:Vec<Tag>, extra:Option<i64>, meta:Map<str,u64> }
         fn main()->str{
-            let row=Row{name:"a\"\n中",tags:Vec<Tag>(Tag::Idle,Tag::Count(3),Tag::Pair(4,true),Tag::Named{count:5}),extra:Option<i64>::None,meta:Map<str,u64>().put("x",18446744073709551615)};
+            let row=Row{name:"a\"\n中",tags:Vec::<Tag>(Tag::Idle,Tag::Count(3),Tag::Pair(4,true),Tag::Named{count:5}),extra:Option::<i64>::None,meta:Map::<str,u64>().put("x",18446744073709551615)};
             let text=json::encode(row).unwrap_or("bad");
             let again=json::decode(Row,text).unwrap_or(row);
             if json::decode(Row,text).is_err(){return "failed";}
@@ -191,8 +191,8 @@ fn rename_round_trips_and_validation_reports_the_wire_field() {
         fn main()->str {
             let text=json::encode(Item{key:0}).unwrap_or("");
             match json::decode(Item,text){
-                Result<Item,str>::Ok(_) => "unexpected",
-                Result<Item,str>::Err(e) => "${text} ${e}",
+                Result::<Item,str>::Ok(_) => "unexpected",
+                Result::<Item,str>::Err(e) => "${text} ${e}",
             }
         }"#;
     assert_eq!(
@@ -274,7 +274,7 @@ fn validation_can_return_the_checked_type_or_an_error() {
         #[pure]
         fn validate<T>(kind: Type<T>, data: T) -> Result<type, str> {
             let _ = schema::validate(data)?;
-            Result<type, str>::Ok(kind)
+            Result::<type, str>::Ok(kind)
         }
         #[pure] fn positive(v: i64) -> bool { 0 < v }
         struct Settings { #[json(validate=positive)] volume: i64 }
@@ -376,8 +376,8 @@ fn result_recovery_can_change_error_type() {
             let a:Result<i64,str> = .Ok(42);
             let b:Result<i64,str> = .Err("bad");
             let c = b.or_else(recover);
-            let d = a.or_else(|e| Result<i64,bool>::Err(1/0 == 1));
-            let f = b.or_else(|e| Result<i64,i64>::Err(e.len()+1));
+            let d = a.or_else(|e| Result::<i64,bool>::Err(1/0 == 1));
+            let f = b.or_else(|e| Result::<i64,i64>::Err(e.len()+1));
             "${a.err().is_none()} ${b.ok().is_none()} ${a.unwrap_or_else(|_| 1/0)} ${b.unwrap_or_else(|e| e.len())} ${c.unwrap_or(0)} ${d.unwrap_or(0)} ${f.err().unwrap_or(0)}"
         }"#;
     assert_eq!(run(src, 10000).unwrap(), "true true 42 3 3 42 4");
@@ -414,10 +414,10 @@ fn transpose_swaps_option_and_result_in_both_directions() {
 #[test]
 fn eager_errors_and_selected_callbacks_propagate_traps() {
     for expr in [
-        "Option<i64>::Some(1).ok_or(1/0)",
-        "Option<i64>::None.ok_or_else(|| 1/0)",
-        "Option<i64>::None.unwrap_or_else(|| 1/0)",
-        "Result<i64,str>::Err(\"err\").or_else(|_| Result<i64,str>::Ok(1/0))",
+        "Option::<i64>::Some(1).ok_or(1/0)",
+        "Option::<i64>::None.ok_or_else(|| 1/0)",
+        "Option::<i64>::None.unwrap_or_else(|| 1/0)",
+        "Result::<i64,str>::Err(\"err\").or_else(|_| Result::<i64,str>::Ok(1/0))",
     ] {
         assert_eq!(
             run(&format!("fn main()->str{{let _={expr}; \"\"}}"), 1000),
@@ -431,20 +431,20 @@ fn invalid_combinators_are_rejected_even_on_unselected_paths() {
     for expr in [
         "a.filter(|x| x)",
         "a.unwrap_or_else(|x| x)",
-        "a.or_else(|| Option<str>::None)",
+        "a.or_else(|| Option::<str>::None)",
         "a.ok_or_else(|x| x)",
         "a.err()",
         "a.flatten()",
         "a.transpose()",
         "b.unwrap_or_else(|| 1)",
         "b.unwrap_or_else(|x| x)",
-        "b.or_else(|_| Result<bool,str>::Ok(true))",
+        "b.or_else(|_| Result::<bool,str>::Ok(true))",
         "b.ok(1)",
         "b.ok_or(2)",
         "b.filter(|_| true)",
         "b.flatten()",
         "b.transpose()",
-        "Result<Result<i64,bool>,str>::Err(\"e\").flatten()",
+        "Result::<Result<i64,bool>,str>::Err(\"e\").flatten()",
     ] {
         let src = format!("fn f(a:Option<i64>,b:Result<i64,str>){{let _={expr};}}");
         assert!(compile(src.as_bytes()).is_err(), "{expr}");

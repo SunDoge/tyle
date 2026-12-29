@@ -105,7 +105,7 @@ fn reply_survives_lane_rotation_and_gc() {
     let m = compile(
         br#"
         fn churn(){for i in 0..1000 {let _="temp ${i}";}}
-        fn main()->str{task churn();let text:str=yield 1;text}
+        fn main()->str{spawn churn();let text:str=yield 1;text}
     "#,
     )
     .unwrap();

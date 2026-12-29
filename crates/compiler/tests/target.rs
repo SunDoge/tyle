@@ -72,5 +72,5 @@ fn host_default_and_spans() {
     assert!(compile(b"fn main()->usize {-1usize}").is_err());
     assert!(compile(b"fn main()->isize {1usize}").is_err());
     assert!(compile(b"fn usize() {}").is_err());
-    assert!(compile(b"fn main()->bool {type_of(Vec<usize>())==Vec<usize>}").is_ok());
+    assert!(compile(b"fn main()->bool {type_of(Vec::<usize>())==Vec::<usize>}").is_ok());
 }

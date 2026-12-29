@@ -138,7 +138,9 @@ fn walk<'a>(
         let f = &fs[id];
         if live.insert(f.name.as_ref()) {
             for inst in &f.code {
-                if let Op::Call(_, callee, _) | Op::Spawn(callee, _) = inst.op {
+                if let Op::Call(_, callee, _) | Op::Spawn(callee, _) | Op::Fork(_, callee, _) =
+                    inst.op
+                {
                     work.push(callee);
                 }
             }
@@ -234,8 +236,8 @@ pub fn analyze<'a>(module: &'a VerifiedModule, roots: &[&str]) -> Result<Report<
                 });
             };
             match &i.op {
-                Op::Call(_, to, args) | Op::Spawn(to, args) => {
-                    let kind = if matches!(i.op, Op::Spawn(..)) {
+                Op::Call(_, to, args) | Op::Spawn(to, args) | Op::Fork(_, to, args) => {
+                    let kind = if matches!(i.op, Op::Spawn(..) | Op::Fork(..)) {
                         "spawn"
                     } else {
                         "call"
@@ -276,6 +278,7 @@ pub fn analyze<'a>(module: &'a VerifiedModule, roots: &[&str]) -> Result<Report<
                 Op::Move(d, s) => known[*d] = known[*s],
                 Op::Binary(d, ..)
                 | Op::Exchange(d, _)
+                | Op::Fork(d, ..)
                 | Op::Neg(d, ..)
                 | Op::Convert(d, ..)
                 | Op::TypeOf(d, ..)

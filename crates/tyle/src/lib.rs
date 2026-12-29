@@ -3,11 +3,11 @@ use std::{marker::PhantomData, sync::Arc};
 #[cfg(feature = "incremental")]
 pub use tyle_compiler::IncrementalStats;
 #[cfg(feature = "compiler")]
-pub use tyle_compiler::extension;
-#[cfg(feature = "compiler")]
 pub use tyle_compiler::{
     Diagnostic, Loader, MAX_BYTES, Project, Sources, Target, Width, bundle::Bundle,
 };
+#[cfg(feature = "compiler")]
+pub use tyle_compiler::{extension, vfs};
 mod imports;
 pub use imports::{ImportError, Imported, Imports};
 pub use tyle_macros::{Tyle, export, import, model};
@@ -23,11 +23,21 @@ macro_rules! exports {
         [$($($name)::+::binding($cost)),+]
     };
 }
+#[cfg(feature = "compiler")]
+mod config;
 mod convert;
 #[cfg(feature = "compiler")]
 mod host;
 #[cfg(feature = "compiler")]
+pub use config::*;
+#[cfg(feature = "compiler")]
+extern crate self as tyle;
+#[cfg(feature = "compiler")]
+mod instance;
+#[cfg(feature = "compiler")]
 mod isolate;
+#[cfg(feature = "compiler")]
+pub use instance::{Instance, Method, TaskHandle};
 #[cfg(feature = "compiler")]
 pub use isolate::{Message, Route};
 pub use vm::MessageLimits;
@@ -49,6 +59,8 @@ pub struct Declarations {
     seen: std::collections::BTreeMap<String, &'static str>,
     checks: Vec<CheckType>,
     text: String,
+    #[cfg(feature = "compiler")]
+    public: Vec<fn() -> String>,
     conflict: Option<String>,
 }
 impl Declarations {
@@ -66,6 +78,8 @@ impl Declarations {
             // Stop cycles before visiting children. T::ty checks the resolved
             // layout even for a type used only on the entry point.
             self.checks.push(T::ty);
+            #[cfg(feature = "compiler")]
+            self.public.push(T::public_declaration);
             self.text.push_str(&declaration);
             self.text.push('\n');
         }
@@ -131,7 +145,7 @@ impl Module {
         convert()
     }
 
-    fn public_entry(&self, name: &str) -> Result<usize, Trap> {
+    fn entry_index(&self, name: &str) -> Result<usize, Trap> {
         let name_at = |i| self.signature(i).unwrap().0;
         let index = &self.0.by_name;
         let id = if index.is_empty() {
@@ -144,6 +158,10 @@ impl Module {
                 .map_err(|_| Trap::UnknownFunction)?;
             index[pos]
         };
+        Ok(id)
+    }
+    fn public_entry(&self, name: &str) -> Result<usize, Trap> {
+        let id = self.entry_index(name)?;
         if !self.registry().is_public(name) {
             return Err(Trap::PermissionDenied);
         }

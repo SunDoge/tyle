@@ -66,6 +66,7 @@ impl RootMap {
                     | Read(d, ..)
                     | Pack(d, ..)
                     | Native(d, ..)
+                    | Fork(d, ..)
                     | Exchange(d, _)
                     | Call(d, ..) => next[d / 64] &= !(1 << (d % 64)),
                     Yield(_) | Spawn(..) | SetField(..) => {}
@@ -90,9 +91,11 @@ impl RootMap {
                         read(*a);
                         read(*b);
                     }
-                    Pack(_, _, args) | Native(_, _, args) | Call(_, _, args) | Spawn(_, args) => {
-                        args.iter().copied().for_each(read)
-                    }
+                    Pack(_, _, args)
+                    | Native(_, _, args)
+                    | Call(_, _, args)
+                    | Spawn(_, args)
+                    | Fork(_, _, args) => args.iter().copied().for_each(read),
                     Select(cases, _) => cases
                         .iter()
                         .flat_map(|c| c.args.iter().copied())

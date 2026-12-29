@@ -267,7 +267,7 @@ fn cancellation_drops_all_parked_futures_and_rolls_back_actions() {
         block::declaration()
             + r#"
         fn child()->void{block();}
-        pub fn wait()->void{let _=build::action("begin",""); task child();task child();}
+        pub fn wait()->void{let _=build::action("begin",""); spawn child();spawn child();}
         pub fn reuse()->void{return;}
     "#,
     )
@@ -319,7 +319,7 @@ fn borrowed_export_and_runtime_binding() {
 #[test]
 fn shared_payload_cannot_expand_without_limit() {
     let m = Module::compile(
-        "pub fn repeat(s:str)->Vec<str>{return Vec<str>(s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s);}",
+        "pub fn repeat(s:str)->Vec<str>{return Vec::<str>(s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s,s);}",
     )
     .unwrap();
     machine!(m, vm);
@@ -407,7 +407,7 @@ fn mapped_array_borrows_strings_from_the_vm() {
         text: &'a str,
     }
     let module = Module::compile(format!(
-        "{}\npub fn rows() -> Vec<Row> {{ let text = \"é 中文\"; Vec<Row>(Row {{text: text}}, Row {{text: text}}) }}",
+        "{}\npub fn rows() -> Vec<Row> {{ let text = \"é 中文\"; Vec::<Row>(Row {{text: text}}, Row {{text: text}}) }}",
         Row::declaration()
     ))
     .unwrap();
@@ -968,7 +968,7 @@ fn select_with_exported_futures_and_retained_request() {
             + &deadline::declaration()
             + r#"
         pub fn load() -> str {
-            let reply = task fetch("hello");
+            let reply = spawn fetch("hello");
             let code = select {
                 _ = reply => 200,
                 timeout = deadline() => timeout,
@@ -1018,7 +1018,7 @@ fn workspace_load_and_limits() {
     ));
     let mut tasks = Host::new()
         .task_limit(1)
-        .load("fn child(){} pub fn run(){task child();}")
+        .load("fn child(){} pub fn run(){spawn child();}")
         .unwrap();
     assert_eq!(
         tasks.call::<()>("run", ()).unwrap_err().trap,

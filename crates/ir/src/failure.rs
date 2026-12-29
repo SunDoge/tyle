@@ -20,6 +20,9 @@ pub enum Trap {
     Decode,
     HostError,
     OutOfMemory,
+    Deadlock,
+    ChannelClosed,
+    Cancelled,
 }
 impl Trap {
     /// Stable diagnostic identifier shared by the CLI and language bindings.
@@ -43,6 +46,9 @@ impl Trap {
             Trap::DeferLimit => "T019",
             Trap::OutOfMemory => "T016",
             Trap::HostError => "T015",
+            Trap::Deadlock => "T020",
+            Trap::ChannelClosed => "T021",
+            Trap::Cancelled => "T022",
             Trap::Overflow => "T007",
         }
     }

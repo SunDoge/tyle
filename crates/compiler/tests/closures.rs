@@ -51,7 +51,7 @@ fn captured_adapters_and_temporary_blocks() {
  fn main()->i64{
    let x=3;
    let f=[x] |n:i64| n*x;
-   let xs=Vec<i64>(1,2,3);
+   let xs=Vec::<i64>(1,2,3);
    let y=xs.iter().map(f).map([x] |n| n+x).filter([] |n| 6<n).fold(0,[] |a,b| a+b);
    return y + now() |v| {v+x};
  }"#),

@@ -23,34 +23,34 @@ fn host_memory_only() {
         import fn echo(x:str)->str;
         fn load(s:str)->str{
             return match json::decode(Bundle,s){
-                Result<Bundle,str>::Ok(b)=>b.items[0].name,
-                Result<Bundle,str>::Err(e)=>e
+                Result::<Bundle,str>::Ok(b)=>b.items[0].name,
+                Result::<Bundle,str>::Err(e)=>e
             };
         }
         enum Status {Ready,Waiting{count:Option<u8>}}
         fn statuses()->i64{
             let r=try {
-                let table=json::decode(Map<str,Status>,"{\"z\":{\"Waiting\":{}},\"a\":\"Ready\"}")?;
+                let table=json::decode(Map::<str,Status>,"{\"z\":{\"Waiting\":{}},\"a\":\"Ready\"}")?;
                 let ordered=table.keys();
                 match table[ordered[0]]{
-                    Status::Waiting{count:Option<u8>::None}=>1,
+                    Status::Waiting{count:Option::<u8>::None}=>1,
                     _=>0,
                 }
             };
-            return match r{ Result<i64,str>::Ok(n)=>n,_=>0 };
+            return match r{ Result::<i64,str>::Ok(n)=>n,_=>0 };
         }
         fn work(x:str)->str{
-            let wide=Vec<str>(x,x,x,x,x,x);
+            let wide=Vec::<str>(x,x,x,x,x,x);
             let key=wide[5].intern();
-            let m=Map<atom,str>().put(key,x+"!");
-            let a=Vec<i64>(1,2,3,4,5,6);
+            let m=Map::<atom,str>().put(key,x+"!");
+            let a=Vec::<i64>(1,2,3,4,5,6);
             let _=build::action("compile",m[key]);
             let _=type_info(Item).fields;
             let _=type_info(Bundle).variants;
             if a[5]==6{return echo(m[key]);}
             return "";
         }
-        fn render()->str{let xs=Vec<i64>(3,1).sort();return "${json::encode(xs).unwrap_or("")}:${xs[0]:04x}";}
+        fn render()->str{let xs=Vec::<i64>(3,1).sort();return "${json::encode(xs).unwrap_or("")}:${xs[0]:04x}";}
         fn fail()->i64{let _=build::action("rollback","x");return 1/0;}
     "#,
     )

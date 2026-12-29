@@ -64,6 +64,7 @@ RUNS=10000 ./scripts/fuzz.sh
 [release-plz 配置](../release-plz.toml) 使用 Git-only 模式。向 main 推送后，[CI](../.github/workflows/ci.yml) 的五项检查全部通过才会调用[发布工作流](../.github/workflows/release-plz.yml)，为同一提交发布版本并维护 `release-plz-tyle` 分支的版本 PR。生成版本更新后如 Cargo.toml 有变化，会再次测试更新后的工作区。PR 和手动运行 CI 都不会触发发布。需在 GitHub Actions 设置中允许工作流创建 PR，并允许工作流写入版本标签。保留 `release-plz-` 分支前缀给版本 PR 使用。
 
 - 首次合并版本 PR 生成 `v0.1.0`。后续根据 Conventional Commits 更新共享版本、精确依赖、锁文件和根目录 CHANGELOG.md。所有 crate 由 tyle-cli 统一创建一个标签。
+- 版本 PR 标题和提交信息使用 `chore(release): vX.Y.Z`。正文从根目录 CHANGELOG.md 提取对应版本的完整章节，缺少该章节或内容为空时工作流会报错。运行 `python3 scripts/release-pr-body.py X.Y.Z` 可预览正文。
 - 合并前检查版本、变更记录和发布说明。独立的 Web、GUI、fuzz、GC 和 JIT 实验项目只同步路径依赖锁文件，单独修改这些项目不会触发根工作区升版。
 - 合并版本 PR 后，tyle-cli 为工作区创建一个 GitHub Release，名称与标签均为 `vX.Y.Z`，发布说明来自根目录 CHANGELOG.md。不发布到 crates.io，也不上传二进制附件。手动构建候选包仍使用 `./scripts/release.sh`。
 - 在带完整标签的干净临时克隆中运行 `./scripts/prepare-release.sh` 可预览文件变化。脚本依赖 jq 和 release-plz 0.4.3。上次共享标签中缺少的 crate 在本轮按首次发布处理，下一次共享标签包含这些 crate 后自动恢复常规比较。
